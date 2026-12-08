@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/app_version.dart';
 
 void main() {
   test('server URL keeps reverse proxy path', () {
@@ -45,7 +46,7 @@ void main() {
     expect(authorization, contains('Client="Jellyfin Cinema"'));
     expect(authorization, contains('Device="Windows Desktop"'));
     expect(authorization, contains('DeviceId="test-device"'));
-    expect(authorization, contains('Version="1.0.0-rc.1"'));
+    expect(authorization, contains('Version="$appVersion"'));
     expect(authorization, isNot(contains('Token=')));
     expect(sentRequest.headers.containsKey('x-emby-authorization'), isFalse);
     expect(jsonDecode(sentRequest.body), {

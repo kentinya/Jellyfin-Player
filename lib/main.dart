@@ -10,9 +10,11 @@ import 'jellyfin_api.dart';
 import 'session_store.dart';
 import 'queue_controller.dart';
 
-const _bg = Color(0xFF0B0E17);
-const _panel = Color(0xFF161B2A);
-const _accent = Color(0xFF9674FF);
+const _bg = Color(0xFF101115);
+const _panel = Color(0xFF191B21);
+const _accent = Color(0xFFA9A0FF);
+const _line = Color(0xFF292C34);
+const _muted = Color(0xFFA0A3AD);
 
 // Session-only setting until preferences storage is introduced.
 class PlaybackPreferences {
@@ -24,6 +26,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   await windowManager.ensureInitialized();
+  await windowManager.setMinimumSize(const Size(860, 560));
+  await windowManager.setTitleBarStyle(TitleBarStyle.hidden, windowButtonVisibility: false);
   runApp(const JellyfinCinemaApp());
 }
 
@@ -39,16 +43,100 @@ class JellyfinCinemaApp extends StatelessWidget {
       colorScheme: ColorScheme.fromSeed(seedColor: _accent, brightness: Brightness.dark,
           surface: _panel),
       inputDecorationTheme: InputDecorationTheme(
-        filled: true, fillColor: const Color(0xFF1B2030),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        filled: true, fillColor: _panel,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: _line)),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: _line)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: _accent)),
       ),
     ),
-    builder: (context, child) => Column(children: [
-      Expanded(child: child ?? const SizedBox.shrink()),
-      AnimatedBuilder(animation: audioSession, builder: (context, _) =>
+    builder: (context, child) => DesktopShell(child: child ?? const SizedBox.shrink()),
+    home: const CinemaHome(),
+  );
+}
+
+/// One continuous application frame shared by all routes.
+class DesktopShell extends StatefulWidget {
+  final Widget child;
+  const DesktopShell({super.key, required this.child});
+
+  @override
+  State<DesktopShell> createState() => _DesktopShellState();
+}
+
+class _DesktopShellState extends State<DesktopShell> with WindowListener {
+  bool maximized = false;
+  bool fullscreen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    windowManager.addListener(this);
+    unawaited(_syncWindow());
+  }
+
+  Future<void> _syncWindow() async {
+    final max = await windowManager.isMaximized();
+    final full = await windowManager.isFullScreen();
+    if (mounted) setState(() { maximized = max; fullscreen = full; });
+  }
+
+  @override
+  void onWindowMaximize() => unawaited(_syncWindow());
+  @override
+  void onWindowUnmaximize() => unawaited(_syncWindow());
+  @override
+  void onWindowEnterFullScreen() => unawaited(_syncWindow());
+  @override
+  void onWindowLeaveFullScreen() => unawaited(_syncWindow());
+
+  @override
+  void dispose() {
+    windowManager.removeListener(this);
+    super.dispose();
+  }
+
+  Widget _captionButton(String tooltip, IconData icon, VoidCallback action,
+      {bool close = false}) => Tooltip(
+    message: tooltip,
+    child: InkWell(
+      onTap: action,
+      hoverColor: close ? const Color(0xFFD83B42) : Colors.white12,
+      child: SizedBox(width: 46, height: 40, child: Icon(icon, size: 17)),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: _bg,
+    child: Column(children: [
+      if (!fullscreen) Container(
+        height: 40,
+        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: _line))),
+        child: Row(children: [
+          Expanded(child: DragToMoveArea(child: Row(children: [
+            const SizedBox(width: 17),
+            const Icon(Icons.play_circle_outline_rounded, color: _accent, size: 20),
+            const SizedBox(width: 9),
+            const Text('Jellyfin Cinema', style: TextStyle(
+              fontSize: 12, fontWeight: FontWeight.w600, color: _muted)),
+            const Spacer(),
+          ]))),
+          _captionButton('最小化', Icons.remove_rounded,
+            () => unawaited(windowManager.minimize())),
+          _captionButton(maximized ? '还原' : '最大化',
+            maximized ? Icons.filter_none_rounded : Icons.crop_square_rounded,
+            () => unawaited(maximized ? windowManager.unmaximize() : windowManager.maximize())),
+          _captionButton('关闭', Icons.close_rounded,
+            () => unawaited(windowManager.close()), close: true),
+        ]),
+      ),
+      Expanded(child: widget.child),
+      if (!fullscreen) AnimatedBuilder(animation: audioSession, builder: (context, _) =>
         audioSession.current == null ? const SizedBox.shrink() : const MiniPlayer()),
     ]),
-    home: const CinemaHome(),
   );
 }
 
@@ -314,20 +402,24 @@ class _CinemaHomeState extends State<CinemaHome> {
     };
     final term = search.text.trim().toLowerCase();
     final filtered = term.isEmpty ? grouped : searchResults;
+    final featured = resumeItems.isNotEmpty ? resumeItems.first :
+        all.where((item) => item.type == 'Movie' || item.type == 'Series').firstOrNull;
     return CallbackShortcuts(bindings: {
       const SingleActivator(LogicalKeyboardKey.keyF, control: true): () => searchFocus.requestFocus(),
       const SingleActivator(LogicalKeyboardKey.f5): () { unawaited(refresh()); },
     }, child: Focus(autofocus: true, child: Scaffold(body: LayoutBuilder(builder: (context, size) {
-      final compact = size.maxWidth < 850;
+      final compact = size.maxWidth < 980;
       return Row(children: [
-      SizedBox(width: compact ? 76 : 220, child: Container(color: const Color(0xFF101421),
-          padding: const EdgeInsets.fromLTRB(14, 24, 14, 20), child: Column(
+      SizedBox(width: compact ? 76 : 216, child: Container(
+          decoration: const BoxDecoration(color: _bg,
+            border: Border(right: BorderSide(color: _line))),
+          padding: const EdgeInsets.fromLTRB(12, 22, 12, 16), child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               if (!compact) const Padding(padding: EdgeInsets.only(left: 12, bottom: 26), child: Row(children: [
-                Icon(Icons.live_tv_rounded, color: _accent, size: 25), SizedBox(width: 8),
-                Text('CINEMA', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.5, fontSize: 18)),
+                Icon(Icons.play_circle_outline_rounded, color: _accent, size: 23), SizedBox(width: 9),
+                Text('CINEMA', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2, fontSize: 16)),
               ])),
-              _nav(0, Icons.dashboard_outlined, '全部媒体', compact: compact),
+              _nav(0, Icons.home_rounded, '首页', compact: compact),
               _nav(1, Icons.movie_outlined, '电影', compact: compact),
               _nav(2, Icons.tv_outlined, '电视剧', compact: compact),
               _nav(3, Icons.album_outlined, '音乐专辑', compact: compact),
@@ -350,12 +442,12 @@ class _CinemaHomeState extends State<CinemaHome> {
           ))),
       Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Padding(padding: const EdgeInsets.fromLTRB(28, 24, 28, 12), child: Row(children: [
-          Expanded(child: Text(['全部媒体', '电影', '电视剧', '音乐'][tab],
+          Expanded(child: Text(term.isNotEmpty ? '搜索结果' : ['发现', '电影', '电视剧', '音乐'][tab],
               style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold))),
           SizedBox(width: compact ? 160 : 280, child: TextField(controller: search, focusNode: searchFocus,
               onChanged: _searchChanged,
               decoration: const InputDecoration(prefixIcon: Icon(Icons.search),
-                  hintText: '搜索 Jellyfin 服务器', isDense: true))),
+                  hintText: '搜索影视与音乐', isDense: true))),
           const SizedBox(width: 8),
           IconButton(tooltip: '刷新媒体库', onPressed: busy ? null : refresh,
               icon: const Icon(Icons.refresh)),
@@ -377,13 +469,23 @@ class _CinemaHomeState extends State<CinemaHome> {
           if (tab == 0 && term.isEmpty) ...[
             if (dashboardWarning != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 28),
                 child: Text(dashboardWarning!, style: const TextStyle(color: Colors.amber))),
+            if (featured != null) _featuredHero(featured, fromResume: resumeItems.isNotEmpty),
             if (resumeItems.isNotEmpty) _dashboardRow('继续观看', resumeItems),
             if (nextUpItems.isNotEmpty) _dashboardRow('接下来播放', nextUpItems),
           ],
+          if (filtered.isNotEmpty) Padding(
+            padding: const EdgeInsets.fromLTRB(28, 22, 28, 0),
+            child: Row(children: [
+              Expanded(child: Text(term.isNotEmpty ? '匹配媒体' :
+                tab == 0 ? '媒体库' : ['媒体库', '全部电影', '全部剧集', '全部专辑'][tab],
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700))),
+              Text('${filtered.length} 项', style: const TextStyle(color: _muted, fontSize: 12)),
+            ]),
+          ),
           if (filtered.isEmpty && !searching && searchError == null) Padding(padding: const EdgeInsets.all(32),
               child: Center(child: Text(term.isEmpty ? '暂无媒体，请刷新或切换分类' : '服务器上没有匹配的媒体')))
-          else Padding(padding: const EdgeInsets.all(28), child: LayoutBuilder(builder: (context, constraints) {
-            final columns = (constraints.maxWidth / 185).floor().clamp(1, 8);
+          else Padding(padding: const EdgeInsets.fromLTRB(28, 16, 28, 28), child: LayoutBuilder(builder: (context, constraints) {
+            final columns = (constraints.maxWidth / 168).floor().clamp(1, 9);
             return GridView.builder(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: columns, childAspectRatio: .61,
@@ -409,10 +511,65 @@ class _CinemaHomeState extends State<CinemaHome> {
     }),)));
   }
 
+  Widget _featuredHero(JellyfinItem item, {required bool fromResume}) => Padding(
+    padding: const EdgeInsets.fromLTRB(28, 10, 28, 20),
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: SizedBox(height: 292, child: Stack(fit: StackFit.expand, children: [
+        const ColoredBox(color: _panel),
+        Positioned.fill(left: 110, child: Image.network(
+          api.endpoint('Items/${item.id}/Images/Backdrop/0',
+            {'maxWidth': '1280', 'quality': '85'}).toString(),
+          headers: api.mediaHeaders, fit: BoxFit.cover, alignment: Alignment.centerRight,
+          errorBuilder: (context, error, stackTrace) => Image.network(
+            api.imageUrl(item.id, width: 850).toString(), headers: api.mediaHeaders,
+            fit: BoxFit.cover, alignment: Alignment.topCenter,
+            errorBuilder: (context, error, stackTrace) => const ColoredBox(color: _panel)),
+        )),
+        const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+          colors: [Color(0xFF131419), Color(0xED131419), Color(0x66131419), Color(0x11131419)],
+          stops: [0, .35, .7, 1])),
+        ),
+        const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+          begin: Alignment.bottomCenter, end: Alignment.topCenter,
+          colors: [Color(0x99101115), Colors.transparent]))),
+        Positioned(left: 28, top: 25, right: 24, bottom: 25,
+          child: Align(alignment: Alignment.centerLeft, child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center, children: [
+                Text(fromResume ? '继续你的故事' : '为你推荐',
+                  style: const TextStyle(color: _accent, fontSize: 12,
+                    fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                const SizedBox(height: 12),
+                Text(item.name, maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 32, height: 1.12, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 10),
+                Text(item.subtitle, style: const TextStyle(color: _muted, fontWeight: FontWeight.w500)),
+                if (item.overview?.isNotEmpty == true) ...[
+                  const SizedBox(height: 10),
+                  Text(item.overview!, maxLines: 2, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white70, height: 1.5)),
+                ],
+                const SizedBox(height: 22),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: Colors.white,
+                    foregroundColor: _bg, padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14)),
+                  onPressed: () => openItem(item),
+                  icon: Icon(fromResume ? Icons.play_arrow_rounded : Icons.info_outline_rounded),
+                  label: Text(fromResume ? '继续观看' : '查看详情')),
+              ],
+            ),
+          )),
+        ),
+      ])),
+    ),
+  );
+
   Widget _dashboardRow(String title, List<JellyfinItem> items) => Padding(
     padding: const EdgeInsets.fromLTRB(28, 12, 28, 12),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(title, style: Theme.of(context).textTheme.titleLarge),
+      Text(title, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
       const SizedBox(height: 14),
       SizedBox(height: 248, child: ListView.separated(scrollDirection: Axis.horizontal,
         itemCount: items.length, separatorBuilder: (context, index) => const SizedBox(width: 18),
@@ -436,14 +593,25 @@ class _CinemaHomeState extends State<CinemaHome> {
   );
 }
 
-class MediaTile extends StatelessWidget {
+class MediaTile extends StatefulWidget {
   final JellyfinApi api;
   final JellyfinItem item;
   final VoidCallback onTap;
   const MediaTile({super.key, required this.api, required this.item, required this.onTap});
   @override
+  State<MediaTile> createState() => _MediaTileState();
+}
+
+class _MediaTileState extends State<MediaTile> {
+  bool hovered = false;
+  JellyfinApi get api => widget.api;
+  JellyfinItem get item => widget.item;
+
+  @override
   Widget build(BuildContext context) => InkWell(
-    borderRadius: BorderRadius.circular(12), onTap: onTap,
+    borderRadius: BorderRadius.circular(10), onTap: widget.onTap,
+    onHover: (value) => setState(() => hovered = value),
+    mouseCursor: SystemMouseCursors.click,
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Expanded(child: Stack(fit: StackFit.expand, children: [
         ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.network(
@@ -452,6 +620,18 @@ class MediaTile extends StatelessWidget {
             color: _panel, child: Icon(item.type == 'MusicAlbum' ? Icons.album : Icons.movie,
                 size: 54, color: Colors.white24)),
         )),
+        if (hovered) Positioned.fill(child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border.all(color: _accent, width: 2),
+            borderRadius: BorderRadius.circular(12),
+            gradient: const LinearGradient(begin: Alignment.topCenter,
+              end: Alignment.bottomCenter, colors: [Colors.transparent, Color(0xA6000000)]),
+          ),
+          child: Align(alignment: Alignment.bottomRight, child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Icon(item.playable ? Icons.play_circle_fill_rounded : Icons.arrow_circle_right_rounded,
+              size: 38, color: Colors.white))),
+        )),
         if (item.playbackPositionTicks > 0 && item.runTimeTicks != null && item.runTimeTicks! > 0)
           Positioned(left: 0, right: 0, bottom: 0, child: LinearProgressIndicator(
               value: (item.playbackPositionTicks / item.runTimeTicks!).clamp(0.0, 1.0),
@@ -459,7 +639,7 @@ class MediaTile extends StatelessWidget {
       ])),
       const SizedBox(height: 9),
       Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontWeight: FontWeight.w700)),
+          style: TextStyle(fontWeight: FontWeight.w600, color: hovered ? _accent : Colors.white)),
       Text(item.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
           style: const TextStyle(color: Colors.white54, fontSize: 12)),
     ]),
@@ -605,12 +785,28 @@ class _PlaybackPageState extends State<PlaybackPage> {
   String? error;
   bool ready = false;
   String? syncError;
+  bool controlsVisible = true;
+  Timer? controlsTimer;
+
+  void _revealControls() {
+    controlsTimer?.cancel();
+    if (!controlsVisible && mounted) setState(() => controlsVisible = true);
+    controlsTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && player.state.playing) setState(() => controlsVisible = false);
+    });
+  }
+
+  Future<void> _backFromPlayer() async {
+    if (await windowManager.isFullScreen()) await windowManager.setFullScreen(false);
+    if (mounted) Navigator.of(context).maybePop();
+  }
 
   @override
   void initState() {
     super.initState();
     // Avoid simultaneous audio from the persistent mini-player and a video.
     unawaited(audioSession.stop());
+    subscriptions.add(player.stream.playing.listen((_) => _revealControls()));
     subscriptions.add(player.stream.error.listen((message) {
       if (plan?.canFallback == true && !fallbackAttempted && !disposed) {
         fallbackAttempted = true;
@@ -709,6 +905,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   void dispose() {
     disposed = true;
+    controlsTimer?.cancel();
     heartbeat?.cancel();
     // Stop report is best effort; routes can close even when network is down.
     if (sessionStarted && plan != null) {
@@ -856,20 +1053,60 @@ class _PlaybackPageState extends State<PlaybackPage> {
     const SingleActivator(LogicalKeyboardKey.arrowDown): () => unawaited(player.setVolume(
       (player.state.volume - 5).clamp(0, 100).toDouble())),
     const SingleActivator(LogicalKeyboardKey.f11): () => unawaited(_toggleFullscreen()),
+    const SingleActivator(LogicalKeyboardKey.escape): () async {
+      if (await windowManager.isFullScreen()) await windowManager.setFullScreen(false);
+      _revealControls();
+    },
   }, child: Focus(autofocus: true, child: Scaffold(
-    appBar: AppBar(title: Text(activeItem.name), backgroundColor: _bg,
-      actions: [IconButton(tooltip: '全屏 F11', onPressed: _toggleFullscreen,
-        icon: const Icon(Icons.fullscreen))]),
-    body: Column(children: [
-      Expanded(child: Center(child: activeItem.isAudio
+    backgroundColor: Colors.black,
+    body: MouseRegion(onHover: (_) => _revealControls(), child: Stack(children: [
+      Positioned.fill(child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () { _revealControls(); unawaited(player.playOrPause()); },
+        onDoubleTap: _toggleFullscreen,
+        child: Center(child: activeItem.isAudio
           ? Column(mainAxisAlignment: MainAxisAlignment.center, children: [
               const Icon(Icons.album_rounded, size: 150, color: _accent),
               const SizedBox(height: 20), Text(activeItem.name,
                   style: Theme.of(context).textTheme.headlineSmall),
               const SizedBox(height: 8), Text(activeItem.subtitle),
             ])
-          : AspectRatio(aspectRatio: 16 / 9, child: Video(controller: video))),
-      ),
+          : Video(controller: video, fit: BoxFit.contain, controls: NoVideoControls)),
+      )),
+      Positioned(top: 0, left: 0, right: 0, child: IgnorePointer(
+        ignoring: !controlsVisible && error == null,
+        child: AnimatedOpacity(duration: const Duration(milliseconds: 180),
+          opacity: controlsVisible || error != null ? 1 : 0,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(12, 12, 20, 25),
+            decoration: const BoxDecoration(gradient: LinearGradient(
+              begin: Alignment.topCenter, end: Alignment.bottomCenter,
+              colors: [Color(0xD9000000), Colors.transparent])),
+            child: Row(children: [
+              IconButton(tooltip: '返回', onPressed: _backFromPlayer,
+                icon: const Icon(Icons.arrow_back_rounded)),
+              const SizedBox(width: 8),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('正在播放', style: TextStyle(color: _muted, fontSize: 11)),
+                Text(activeItem.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+              ])),
+              IconButton(tooltip: '全屏 / 退出全屏 F11', onPressed: _toggleFullscreen,
+                icon: const Icon(Icons.fullscreen_rounded)),
+            ]),
+          ),
+        ),
+      )),
+      Positioned(left: 0, right: 0, bottom: 0, child: IgnorePointer(
+        ignoring: !controlsVisible && error == null && ready,
+        child: AnimatedOpacity(duration: const Duration(milliseconds: 180),
+          opacity: controlsVisible || error != null || !ready ? 1 : 0,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(18, 24, 18, 10),
+            decoration: const BoxDecoration(gradient: LinearGradient(
+              begin: Alignment.topCenter, end: Alignment.bottomCenter,
+              colors: [Colors.transparent, Color(0xE6000000), Colors.black])),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
       if (!ready && error == null) const LinearProgressIndicator(minHeight: 2),
       if (error != null) Padding(padding: const EdgeInsets.all(12),
         child: Row(children: [
@@ -903,8 +1140,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
                   );
                 });
           }),
-      Padding(padding: const EdgeInsets.only(bottom: 20), child: Row(
-        mainAxisAlignment: MainAxisAlignment.center, children: [
+      Padding(padding: const EdgeInsets.only(bottom: 4), child: Wrap(
+        alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center, spacing: 4, children: [
           IconButton(tooltip: '后退 10 秒', icon: const Icon(Icons.replay_10, size: 30),
               onPressed: () { final target = player.state.position - const Duration(seconds: 10);
                 player.seek(target.isNegative ? Duration.zero : target); }),
@@ -912,7 +1149,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           StreamBuilder<bool>(stream: player.stream.playing, builder: (context, snapshot) =>
               IconButton(tooltip: snapshot.data == true ? '暂停' : '播放',
                 icon: Icon(snapshot.data == true ? Icons.pause_circle_filled : Icons.play_circle_fill,
-                    size: 52, color: _accent), onPressed: () => player.playOrPause())),
+                    size: 46, color: Colors.white), onPressed: () => player.playOrPause())),
           const SizedBox(width: 16),
           if (activeItem.isAudio && playQueue.length > 1)
             IconButton(tooltip: '上一首', icon: const Icon(Icons.skip_previous),
@@ -949,12 +1186,19 @@ class _PlaybackPageState extends State<PlaybackPage> {
           const SizedBox(width: 16),
           IconButton(tooltip: '前进 10 秒', icon: const Icon(Icons.forward_10, size: 30),
               onPressed: () => player.seek(player.state.position + const Duration(seconds: 10))),
+          IconButton(tooltip: '全屏 / 退出全屏 F11', onPressed: _toggleFullscreen,
+            icon: const Icon(Icons.fullscreen_rounded)),
         ],
       )),
-    ]),
+            ]),
+          ),
+        ),
+      )),
+    ])),
   )));
 
   Future<void> _toggleFullscreen() async {
+    _revealControls();
     await windowManager.setFullScreen(!(await windowManager.isFullScreen()));
   }
 }

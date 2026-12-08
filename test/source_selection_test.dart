@@ -53,7 +53,9 @@ void main() {
     final content = await api.downloadSubtitle(ExternalSubtitle(
       label: 'English', uri: api.resolveMediaUrl('/subtitle.srt')));
     expect(content, contains('Hello'));
-    expect(seen.last.headers['X-Emby-Token'], 'secret');
+    expect(seen.last.headers.entries
+        .firstWhere((entry) => entry.key.toLowerCase() == 'authorization')
+        .value, contains('Token="secret"'));
     expect(seen.last.url.queryParameters.containsKey('api_key'), false);
     await expectLater(api.downloadSubtitle(ExternalSubtitle(
       label: 'redirect', uri: api.resolveMediaUrl('/redirect'))),

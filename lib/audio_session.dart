@@ -67,7 +67,7 @@ class AudioSession extends ChangeNotifier {
       final plan = sources.first;
       _plan = plan;
       Future<void> openUrl(Uri url) async {
-        await player.open(Media(url.toString(), httpHeaders: api.headers));
+        await player.open(Media(url.toString(), httpHeaders: api.mediaHeaders));
       }
       try {
         await openUrl(plan.preferredUrl);

@@ -436,7 +436,7 @@ class MediaTile extends StatelessWidget {
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Expanded(child: Stack(fit: StackFit.expand, children: [
         ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.network(
-          api.imageUrl(item.id).toString(), headers: api.headers,
+          api.imageUrl(item.id).toString(), headers: api.mediaHeaders,
           fit: BoxFit.cover, errorBuilder: (_context, _error, _stackTrace) => Container(
             color: _panel, child: Icon(item.type == 'MusicAlbum' ? Icons.album : Icons.movie,
                 size: 54, color: Colors.white24)),
@@ -520,7 +520,7 @@ class _DetailPageState extends State<DetailPage> {
           crossAxisAlignment: CrossAxisAlignment.start, children: [
             SizedBox(width: 225, child: AspectRatio(aspectRatio: 2 / 3,
               child: Image.network(widget.api.imageUrl(item.id).toString(),
-                headers: widget.api.headers,
+                headers: widget.api.mediaHeaders,
                 fit: BoxFit.cover, errorBuilder: (_context, _error, _stackTrace) => const ColoredBox(
                   color: _panel, child: Icon(Icons.movie, size: 72))))),
             const SizedBox(width: 30),
@@ -657,7 +657,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (mounted) setState(() { ready = false; error = null; });
     try {
       await player.open(Media(target.toString(), httpHeaders: {
-        ...widget.api.headers,
+        ...widget.api.mediaHeaders,
       }));
       if (disposed) return;
       if (seekTo > Duration.zero) await player.seek(seekTo);

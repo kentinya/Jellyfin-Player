@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'audio_session.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'jellyfin_api.dart';
@@ -404,7 +404,7 @@ class _CinemaHomeState extends State<CinemaHome> {
       Text(title, style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: 14),
       SizedBox(height: 248, child: ListView.separated(scrollDirection: Axis.horizontal,
-        itemCount: items.length, separatorBuilder: (_, _) => const SizedBox(width: 18),
+        itemCount: items.length, separatorBuilder: (_context, _index) => const SizedBox(width: 18),
         itemBuilder: (_, index) => SizedBox(width: 150,
           child: MediaTile(api: api, item: items[index], onTap: () => openItem(items[index])))),
       ),
@@ -413,12 +413,14 @@ class _CinemaHomeState extends State<CinemaHome> {
 
   Widget _nav(int index, IconData icon, String name, {bool compact = false}) => Padding(
     padding: const EdgeInsets.only(bottom: 6),
-    child: ListTile(selected: tab == index, selectedTileColor: _accent.withValues(alpha: .14),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      leading: Icon(icon, color: tab == index ? _accent : Colors.white60),
-      title: compact ? null : Text(name, style: TextStyle(color: tab == index ? Colors.white : Colors.white70)),
-      tooltip: name,
-      onTap: () { _clearSearch(); setState(() { tab = index; search.clear(); }); },
+    child: Tooltip(
+      message: name,
+      child: ListTile(selected: tab == index, selectedTileColor: _accent.withValues(alpha: .14),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        leading: Icon(icon, color: tab == index ? _accent : Colors.white60),
+        title: compact ? null : Text(name, style: TextStyle(color: tab == index ? Colors.white : Colors.white70)),
+        onTap: () { _clearSearch(); setState(() { tab = index; search.clear(); }); },
+      ),
     ),
   );
 }
@@ -434,8 +436,8 @@ class MediaTile extends StatelessWidget {
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Expanded(child: Stack(fit: StackFit.expand, children: [
         ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.network(
-          api.imageUrl(item.id).toString(), headers: {'X-Emby-Token': api.token ?? ''},
-          fit: BoxFit.cover, errorBuilder: (_, _, _) => Container(
+          api.imageUrl(item.id).toString(), headers: api.headers,
+          fit: BoxFit.cover, errorBuilder: (_context, _error, _stackTrace) => Container(
             color: _panel, child: Icon(item.type == 'MusicAlbum' ? Icons.album : Icons.movie,
                 size: 54, color: Colors.white24)),
         )),
@@ -518,8 +520,8 @@ class _DetailPageState extends State<DetailPage> {
           crossAxisAlignment: CrossAxisAlignment.start, children: [
             SizedBox(width: 225, child: AspectRatio(aspectRatio: 2 / 3,
               child: Image.network(widget.api.imageUrl(item.id).toString(),
-                headers: {'X-Emby-Token': widget.api.token ?? ''},
-                fit: BoxFit.cover, errorBuilder: (_, _, _) => const ColoredBox(
+                headers: widget.api.headers,
+                fit: BoxFit.cover, errorBuilder: (_context, _error, _stackTrace) => const ColoredBox(
                   color: _panel, child: Icon(Icons.movie, size: 72))))),
             const SizedBox(width: 30),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -655,7 +657,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (mounted) setState(() { ready = false; error = null; });
     try {
       await player.open(Media(target.toString(), httpHeaders: {
-        'X-Emby-Token': widget.api.token ?? '',
+        ...widget.api.headers,
       }));
       if (disposed) return;
       if (seekTo > Duration.zero) await player.seek(seekTo);

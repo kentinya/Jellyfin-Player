@@ -1,0 +1,544 @@
+import 'dart:convert';
+import 'dart:math';
+import 'dart:async';
+import 'package:http/http.dart' as http;
+
+/// Typed models for Jellyfin's /Users/{id}/Items responses.
+class JellyfinItem {
+  final String id, name, type;
+  final int? year, indexNumber, parentIndexNumber;
+  final String? overview, album, artist, seriesId;
+  final List<String> genres;
+  final int playbackPositionTicks;
+  final int? runTimeTicks;
+  const JellyfinItem({
+    required this.id, required this.name, required this.type,
+    this.year, this.overview, this.album, this.artist, this.indexNumber,
+    this.parentIndexNumber, this.playbackPositionTicks = 0, this.runTimeTicks,
+    this.seriesId, this.genres = const [],
+  });
+
+  factory JellyfinItem.fromJson(Map<String, dynamic> json) {
+    final userData = json['UserData'];
+    final data = userData is Map<String, dynamic> ? userData : <String, dynamic>{};
+    final artists = json['Artists'];
+    return JellyfinItem(
+      id: (json['Id'] ?? '').toString(),
+      name: (json['Name'] ?? '未命名').toString(),
+      type: (json['Type'] ?? '').toString(),
+      year: (json['ProductionYear'] as num?)?.toInt(),
+      overview: json['Overview'] as String?,
+      album: json['Album'] as String?,
+      artist: artists is List && artists.isNotEmpty ? artists.first.toString() : null,
+      seriesId: json['SeriesId']?.toString(),
+      genres: (json['Genres'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+      indexNumber: (json['IndexNumber'] as num?)?.toInt(),
+      parentIndexNumber: (json['ParentIndexNumber'] as num?)?.toInt(),
+      playbackPositionTicks: (data['PlaybackPositionTicks'] as num?)?.toInt() ?? 0,
+      runTimeTicks: (json['RunTimeTicks'] as num?)?.toInt(),
+    );
+  }
+
+  bool get playable => type == 'Movie' || type == 'Episode' || type == 'Audio';
+  bool get isAudio => type == 'Audio';
+  bool get hasResume => playable && playbackPositionTicks > 0 &&
+      (runTimeTicks == null || playbackPositionTicks < runTimeTicks! * .95);
+  Duration get resumeAt => Duration(microseconds: playbackPositionTicks ~/ 10);
+  String get subtitle {
+    switch (type) {
+      case 'Movie': return year == null ? '电影' : '电影 · $year';
+      case 'Series': return year == null ? '电视剧' : '电视剧 · $year';
+      case 'Season': return '第 ${indexNumber ?? 0} 季';
+      case 'Episode': return '第 ${parentIndexNumber ?? 0} 季 · 第 ${indexNumber ?? 0} 集';
+      case 'MusicAlbum': return '专辑${year == null ? '' : ' · $year'}';
+      case 'Audio': return artist ?? album ?? '音乐';
+      default: return type;
+    }
+  }
+}
+
+enum JellyfinFailureKind { network, timeout, unauthorized, server, invalidResponse }
+
+class JellyfinApiException implements Exception {
+  final String message;
+  final JellyfinFailureKind kind;
+  final int? statusCode;
+  const JellyfinApiException(this.message,
+      {this.kind = JellyfinFailureKind.server, this.statusCode});
+  bool get isAuthenticationFailure => kind == JellyfinFailureKind.unauthorized;
+  bool get isRetryable => kind == JellyfinFailureKind.network ||
+      kind == JellyfinFailureKind.timeout ||
+      (statusCode != null && {429, 502, 503, 504}.contains(statusCode));
+  @override
+  String toString() => message;
+}
+
+class JellyfinApi {
+  final http.Client _client;
+  final String deviceId;
+  Uri? _base;
+  String? token, userId;
+  String? serverName, username;
+
+  JellyfinApi({http.Client? client, String? deviceId})
+      : _client = client ?? http.Client(),
+        deviceId = deviceId ?? _generateDeviceId();
+
+  static String _generateDeviceId() {
+    final random = Random.secure();
+    return List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  String get baseUrl => _base?.toString().replaceFirst(RegExp(r'/$'), '') ?? '';
+
+  void setServer(String input) {
+    final value = input.trim().replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.tryParse(value);
+    if (uri == null || !{'http', 'https'}.contains(uri.scheme) ||
+        uri.host.isEmpty || uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
+      throw const FormatException('服务器地址应为 http(s)://主机:端口，支持反向代理路径');
+    }
+    _base = uri;
+  }
+
+  Uri endpoint(String path, [Map<String, String>? query]) {
+    final base = _base;
+    if (base == null) throw StateError('尚未设置服务器地址');
+    final prefix = base.path.replaceAll(RegExp(r'/+$'), '');
+    return base.replace(path: '$prefix/${path.replaceFirst(RegExp(r"^/+"), "")}',
+        queryParameters: query);
+  }
+
+  /// Jellyfin 10.11+/12 reads client identity from the standard Authorization
+  /// header. The legacy X-Emby-Authorization header is ignored when legacy
+  /// authorization is disabled, leaving AuthenticationRequest.App null.
+  ///
+  /// Keep the token in the same MediaBrowser header so authenticated requests
+  /// also work when legacy X-Emby-Token support is disabled.
+  String get _authorizationHeader => 'MediaBrowser ${[
+    'Client="Jellyfin Cinema"',
+    'Device="Windows Desktop"',
+    'DeviceId="$deviceId"',
+    'Version="1.0.0-rc.1"',
+    if (token != null) 'Token="$token"',
+  ].join(', ')}';
+
+  Map<String, String> get headers => {
+    'Accept': 'application/json',
+    'Authorization': _authorizationHeader,
+  };
+
+  /// GET is safe to retry. POST requests (login, playback events, etc.) are
+  /// never retried automatically, preventing duplicate side effects.
+  Future<Map<String, dynamic>> _request(String path, {Map<String, String>? query,
+      Map<String, dynamic>? payload}) async {
+    final uri = endpoint(path, query);
+    final maxAttempts = payload == null ? 3 : 1;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      http.Response response;
+      try {
+        response = await (payload == null
+            ? _client.get(uri, headers: headers)
+            : _client.post(uri, headers: {...headers, 'Content-Type': 'application/json'},
+                body: jsonEncode(payload)))
+            .timeout(const Duration(seconds: 15));
+      } on TimeoutException {
+        if (attempt < maxAttempts) {
+          await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
+          continue;
+        }
+        throw const JellyfinApiException('服务器连接超时，请稍后重试',
+            kind: JellyfinFailureKind.timeout);
+      } catch (_) {
+        if (attempt < maxAttempts) {
+          await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
+          continue;
+        }
+        throw const JellyfinApiException('无法连接服务器，请检查网络、地址或证书',
+            kind: JellyfinFailureKind.network);
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw JellyfinApiException('认证失败或登录已失效',
+            kind: JellyfinFailureKind.unauthorized, statusCode: response.statusCode);
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        if (attempt < maxAttempts &&
+            {429, 502, 503, 504}.contains(response.statusCode)) {
+          await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
+          continue;
+        }
+        throw JellyfinApiException('服务器请求失败：HTTP ${response.statusCode}',
+            statusCode: response.statusCode);
+      }
+      if (response.body.isEmpty) return {};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      } on FormatException {
+        // Keep the response parse error separate from a network outage.
+      }
+      throw const JellyfinApiException('服务器返回了无法解析的数据',
+          kind: JellyfinFailureKind.invalidResponse);
+    }
+    throw StateError('Unexpected request retry state');
+  }
+
+  /// Restore a previously saved token; caller must verify it by fetching data.
+  void restoreSession({required String serverUrl, required String savedToken,
+      required String savedUserId, required String savedUsername}) {
+    setServer(serverUrl);
+    if (savedToken.isEmpty || savedUserId.isEmpty) {
+      throw const FormatException('保存的会话信息不完整');
+    }
+    token = savedToken;
+    userId = savedUserId;
+    username = savedUsername;
+    serverName = Uri.parse(baseUrl).host;
+  }
+
+  Future<void> login(String user, String password) async {
+    final data = await _request('Users/AuthenticateByName',
+        payload: {'Username': user, 'Pw': password});
+    final receivedToken = data['AccessToken'] as String?;
+    final receivedUser = data['User'];
+    final id = receivedUser is Map<String, dynamic> ? receivedUser['Id'] as String? : null;
+    if (receivedToken == null || id == null) {
+      throw const FormatException('登录响应缺少 AccessToken 或 User.Id');
+    }
+    token = receivedToken;
+    userId = id;
+    username = user;
+    serverName = (data['ServerName'] as String?) ?? Uri.parse(baseUrl).host;
+  }
+
+  /// Server-side search so results are not limited to the initial 500 items.
+  /// Returns an explicit page; the caller controls incremental loading.
+  Future<SearchPage> searchItems(String term, {String types = 'Movie,Series,MusicAlbum,Audio',
+      int startIndex = 0, int limit = 48}) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final query = term.trim();
+    if (query.isEmpty) return const SearchPage(items: [], total: 0);
+    if (startIndex < 0 || limit < 1 || limit > 100) {
+      throw ArgumentError('无效的搜索分页参数');
+    }
+    final result = await _request('Users/$id/Items', query: {
+      'SearchTerm': query,
+      'Recursive': 'true',
+      'IncludeItemTypes': types,
+      'StartIndex': '$startIndex',
+      'Limit': '$limit',
+      'EnableUserData': 'true',
+      'Fields': 'Overview,ProductionYear,RunTimeTicks,Genres',
+      'EnableTotalRecordCount': 'true',
+    });
+    return SearchPage(items: _itemsFromResponse(result),
+      total: (result['TotalRecordCount'] as num?)?.toInt());
+  }
+
+  Future<List<JellyfinItem>> fetchItems({String types = 'Movie,Series,MusicAlbum',
+      String? parentId, int limit = 500}) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final query = <String, String>{
+      'Recursive': parentId == null ? 'true' : 'false',
+      'Fields': 'Overview,ProductionYear,RunTimeTicks,ParentId,Genres',
+      'SortBy': types == 'Audio' ? 'IndexNumber' : types == 'Episode' ? 'IndexNumber' : 'SortName',
+      'SortOrder': 'Ascending',
+      'Limit': '$limit',
+      'EnableUserData': 'true',
+      if (types.isNotEmpty) 'IncludeItemTypes': types,
+      if (parentId != null) 'ParentId': parentId,
+    };
+    final data = await _request('Users/$id/Items', query: query);
+    return ((data['Items'] as List<dynamic>?) ?? [])
+        .whereType<Map<String, dynamic>>()
+        .map(JellyfinItem.fromJson)
+        .where((item) => item.id.isNotEmpty)
+        .toList();
+  }
+
+  List<JellyfinItem> _itemsFromResponse(Map<String, dynamic> response) =>
+      (response['Items'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(JellyfinItem.fromJson)
+          .where((item) => item.id.isNotEmpty)
+          .toList();
+
+  /// Resume list is server-side, so episodes absent from the initial library
+  /// query can still appear on the dashboard.
+  Future<List<JellyfinItem>> fetchResume({int limit = 24}) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final data = await _request('Users/$id/Items/Resume', query: {
+      'Limit': '$limit', 'Recursive': 'true', 'IncludeItemTypes': 'Movie,Episode',
+      'Fields': 'Overview,Genres,RunTimeTicks,ProductionYear',
+    });
+    return _itemsFromResponse(data);
+  }
+
+  Future<List<JellyfinItem>> fetchNextUp({String? seriesId, int limit = 24}) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final data = await _request('Shows/NextUp', query: {
+      'UserId': id, 'Limit': '$limit', 'EnableUserData': 'true',
+      'Fields': 'Overview,Genres,RunTimeTicks,ProductionYear',
+      if (seriesId != null) 'SeriesId': seriesId,
+    });
+    return _itemsFromResponse(data);
+  }
+
+  /// Returns the next episode in season/episode order, irrespective of
+  /// whether episodes are displayed on the root dashboard.
+  Future<JellyfinItem?> fetchNextEpisode(JellyfinItem current) async {
+    final seriesId = current.seriesId;
+    if (current.type != 'Episode' || seriesId == null) return null;
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final data = await _request('Shows/$seriesId/Episodes', query: {
+      'UserId': id, 'AdjacentTo': current.id, 'Fields': 'Overview,RunTimeTicks',
+      'Limit': '10',
+    });
+    final episodes = _itemsFromResponse(data);
+    // AdjacentTo is not guaranteed to return only later episodes.
+    final currentSeason = current.parentIndexNumber ?? -1;
+    final currentIndex = current.indexNumber ?? -1;
+    for (final episode in episodes) {
+      if (episode.id == current.id) continue;
+      final season = episode.parentIndexNumber ?? -1;
+      final index = episode.indexNumber ?? -1;
+      if (season > currentSeason || (season == currentSeason && index > currentIndex)) {
+        return episode;
+      }
+    }
+    return null;
+  }
+
+  Future<JellyfinItem> fetchDetail(String itemId) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    return JellyfinItem.fromJson(await _request('Users/$id/Items/$itemId'));
+  }
+
+  Future<List<JellyfinItem>> children(JellyfinItem parent) async {
+    final types = switch (parent.type) {
+      'Series' => 'Season',
+      'Season' => 'Episode',
+      'MusicAlbum' => 'Audio',
+      _ => '',
+    };
+    return fetchItems(types: types, parentId: parent.id);
+  }
+
+  Uri imageUrl(String id, {int width = 450}) => endpoint(
+      'Items/$id/Images/Primary', {'maxWidth': '$width', 'quality': '85'});
+
+  /// Direct stream only.  A later version must negotiate PlaybackInfo/transcoding.
+  Uri streamUrl(JellyfinItem item) => item.isAudio
+      ? endpoint('Audio/${item.id}/stream', {'static': 'true'})
+      : endpoint('Videos/${item.id}/stream', {'static': 'true'});
+
+  /// Accept only same-origin URLs for media returned by the server. For
+  /// relative paths, preserve reverse-proxy prefixes without duplicating them.
+  Uri resolveMediaUrl(String raw) {
+    final base = _base;
+    if (base == null) throw StateError('尚未设置服务器地址');
+    final parsed = Uri.parse(raw);
+    if (parsed.userInfo.isNotEmpty || parsed.hasFragment ||
+        (parsed.hasAuthority && (parsed.scheme != base.scheme ||
+            parsed.host != base.host || parsed.port != base.port))) {
+      throw const JellyfinApiException('服务器返回了不可信任的跨站播放地址');
+    }
+    if (parsed.hasAuthority) return parsed;
+    if (raw.startsWith('//') || parsed.scheme.isNotEmpty ||
+        parsed.path.contains(r'\')) {
+      throw const JellyfinApiException('服务器返回了无效的媒体地址');
+    }
+    final prefix = base.path.replaceAll(RegExp(r'/+$'), '');
+    final path = prefix.isNotEmpty &&
+        (parsed.path == prefix || parsed.path.startsWith('$prefix/'))
+        ? parsed.path : '$prefix/${parsed.path.replaceFirst(RegExp(r"^/+"), "")}';
+    return base.replace(path: path, query: parsed.query.isEmpty ? null : parsed.query);
+  }
+
+  /// Fetch every source so that users can choose the edition / bitrate.
+  /// Source selection stays explicit; switching to a transcode URL is possible
+  /// only when the server returns that URL.
+  Future<List<PlaybackPlan>> negotiateSources(JellyfinItem item) async {
+    final currentUser = userId;
+    if (currentUser == null || token == null) throw StateError('请先登录');
+    final result = await _request('Items/${item.id}/PlaybackInfo',
+      query: {'UserId': currentUser, 'StartTimeTicks': '${item.playbackPositionTicks}',
+        'IsPlayback': 'true'},
+      payload: {
+        'DeviceProfile': {
+          'Name': 'Jellyfin Cinema Windows',
+          'MaxStreamingBitrate': 120000000,
+          'DirectPlayProfiles': [
+            {'Type': 'Video', 'Container': 'mp4,mkv,webm,mov,avi,ts,m2ts'},
+            {'Type': 'Audio', 'Container': 'mp3,flac,ogg,opus,m4a,aac,wav'},
+          ],
+          'TranscodingProfiles': [
+            {'Type': 'Video', 'Container': 'ts', 'Protocol': 'hls',
+             'VideoCodec': 'h264', 'AudioCodec': 'aac', 'Context': 'Streaming'},
+            {'Type': 'Audio', 'Container': 'mp3', 'AudioCodec': 'mp3',
+             'Context': 'Streaming'},
+          ],
+          'SubtitleProfiles': [
+            {'Format': 'srt', 'Method': 'External'},
+            {'Format': 'vtt', 'Method': 'External'},
+            {'Format': 'ass', 'Method': 'Embed'},
+            {'Format': 'ssa', 'Method': 'Embed'},
+            {'Format': 'sub', 'Method': 'Embed'},
+          ],
+        },
+      },
+    );
+    if (result['ErrorCode'] != null) {
+      throw JellyfinApiException('服务器不允许播放：${result['ErrorCode']}');
+    }
+    final sources = (result['MediaSources'] as List<dynamic>? ?? [])
+        .whereType<Map<String, dynamic>>().toList();
+    if (sources.isEmpty) throw const JellyfinApiException('服务器未返回可播放的媒体源');
+    final results = <PlaybackPlan>[];
+    for (var i = 0; i < sources.length; i++) {
+      final source = sources[i];
+      final sourceId = source['Id']?.toString() ?? item.id;
+      final transcode = source['TranscodingUrl']?.toString();
+      final supportsDirect = source['SupportsDirectPlay'] == true ||
+          source['SupportsDirectStream'] == true;
+      final direct = item.isAudio
+          ? endpoint('Audio/${item.id}/stream', {'static': 'true', 'mediaSourceId': sourceId})
+          : endpoint('Videos/${item.id}/stream', {'static': 'true', 'mediaSourceId': sourceId});
+      final transcodeUri = transcode != null && transcode.isNotEmpty
+          ? resolveMediaUrl(transcode) : null;
+      if (!supportsDirect && transcodeUri == null) continue;
+      final subtitles = <ExternalSubtitle>[];
+      final tracks = (source['MediaStreams'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>();
+      for (final track in tracks) {
+        if (track['Type'] != 'Subtitle' || track['IsExternal'] != true) continue;
+        final raw = track['DeliveryUrl']?.toString();
+        if (raw == null || raw.isEmpty) continue;
+        try {
+          final uri = resolveMediaUrl(raw);
+          subtitles.add(ExternalSubtitle(
+            label: (track['DisplayTitle'] ?? track['Title'] ??
+                track['Language'] ?? '外置字幕').toString(),
+            uri: uri,
+          ));
+        } on FormatException {
+          // Jellyfin can provide server-local filesystem paths for .strm.
+          // These cannot be downloaded by the Windows client.
+        } on JellyfinApiException {
+          // Never send auth credentials to an untrusted subtitle origin.
+        }
+      }
+      results.add(PlaybackPlan(item: item, mediaSourceId: sourceId,
+        name: (source['Name'] ?? '媒体源 ${i + 1}').toString(),
+        container: source['Container']?.toString(),
+        bitrate: (source['Bitrate'] as num?)?.toInt(),
+        playSessionId: result['PlaySessionId']?.toString(),
+        directUrl: supportsDirect ? direct : null,
+        transcodeUrl: transcodeUri, externalSubtitles: subtitles));
+    }
+    if (results.isEmpty) throw const JellyfinApiException('所有媒体源均不可用');
+    return results;
+  }
+
+  Future<PlaybackPlan> negotiatePlayback(JellyfinItem item) async =>
+      (await negotiateSources(item)).first;
+
+  /// Download same-origin subtitles without exposing the access token in URLs.
+  /// Redirects are disabled so credentials cannot be forwarded to other hosts.
+  Future<String> downloadSubtitle(ExternalSubtitle subtitle) async {
+    final uri = resolveMediaUrl(subtitle.uri.toString());
+    final request = http.Request('GET', uri)..headers.addAll(headers);
+    request.followRedirects = false;
+    final http.StreamedResponse response;
+    try {
+      response = await _client.send(request).timeout(const Duration(seconds: 20));
+    } catch (_) {
+      throw const JellyfinApiException('字幕下载失败：网络连接异常');
+    }
+    if (response.statusCode != 200) {
+      throw JellyfinApiException('字幕下载失败：HTTP ${response.statusCode}');
+    }
+    const maxBytes = 2 * 1024 * 1024;
+    final bytes = <int>[];
+    await for (final chunk in response.stream.timeout(const Duration(seconds: 20))) {
+      if (bytes.length + chunk.length > maxBytes) {
+        throw const JellyfinApiException('字幕文件超过 2 MB 限制');
+      }
+      bytes.addAll(chunk);
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
+  static int durationTicks(Duration duration) => duration.inMicroseconds * 10;
+
+  Future<void> reportPlayback(String event, PlaybackPlan plan,
+      {required Duration position, bool paused = false,
+       String? playMethod, bool failed = false}) async {
+    if (!{'start', 'progress', 'stopped'}.contains(event)) throw ArgumentError.value(event);
+    final path = switch (event) {
+      'start' => 'Sessions/Playing',
+      'progress' => 'Sessions/Playing/Progress',
+      _ => 'Sessions/Playing/Stopped',
+    };
+    await _request(path, payload: {
+      'ItemId': plan.item.id,
+      'MediaSourceId': plan.mediaSourceId,
+      if (plan.playSessionId != null) 'PlaySessionId': plan.playSessionId,
+      'PositionTicks': durationTicks(position),
+      if (event != 'stopped') ...{
+        'CanSeek': true,
+        'IsPaused': paused,
+        'IsMuted': false,
+        'PlayMethod': playMethod ?? 'DirectPlay',
+      },
+      if (event == 'stopped') 'Failed': failed,
+    });
+  }
+
+  void logout() {
+    token = null;
+    userId = null;
+    username = null;
+    serverName = null;
+  }
+
+  void dispose() => _client.close();
+}
+
+class ExternalSubtitle {
+  final String label;
+  final Uri uri;
+  const ExternalSubtitle({required this.label, required this.uri});
+}
+
+class PlaybackPlan {
+  final JellyfinItem item;
+  final String mediaSourceId, name;
+  final String? container;
+  final int? bitrate;
+  final String? playSessionId;
+  final Uri? directUrl, transcodeUrl;
+  final List<ExternalSubtitle> externalSubtitles;
+  const PlaybackPlan({required this.item, required this.mediaSourceId,
+    this.name = '默认媒体源', this.container, this.bitrate,
+    this.playSessionId, this.directUrl, this.transcodeUrl,
+    this.externalSubtitles = const []});
+  Uri get preferredUrl => directUrl ?? transcodeUrl!;
+  bool get transcodeFirst => directUrl == null;
+  bool get canFallback => directUrl != null && transcodeUrl != null;
+  String get displayName => '$name${container == null ? '' : ' · $container'}'
+      '${bitrate == null ? '' : ' · ${(bitrate! / 1000000).toStringAsFixed(1)} Mbps'}';
+}
+
+/// A page of search results; total can be unknown on older server versions.
+class SearchPage {
+  final List<JellyfinItem> items;
+  final int? total;
+  const SearchPage({required this.items, required this.total});
+}

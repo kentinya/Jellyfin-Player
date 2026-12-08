@@ -154,12 +154,12 @@ class JellyfinApi {
         }
         throw const JellyfinApiException('服务器连接超时，请稍后重试',
             kind: JellyfinFailureKind.timeout);
-      } catch (_) {
+      } catch (error) {
         if (attempt < maxAttempts) {
           await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
           continue;
         }
-        throw const JellyfinApiException('无法连接服务器，请检查网络、地址或证书',
+        throw JellyfinApiException('无法连接服务器，请检查网络、地址或证书：$error',
             kind: JellyfinFailureKind.network);
       }
       if (response.statusCode == 401 || response.statusCode == 403) {

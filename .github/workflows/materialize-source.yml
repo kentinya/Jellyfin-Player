@@ -1,0 +1,44 @@
+name: Materialize RC1 source
+
+on:
+  push:
+    branches:
+      - fix/jellyfin-modern-auth-header
+    paths:
+      - source/JellyfinCinema_RC1_source.tar.xz
+
+permissions:
+  contents: write
+
+jobs:
+  materialize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Extract source archive
+        run: |
+          python - <<'PY'
+          import tarfile
+          from pathlib import Path
+
+          source = Path("source/JellyfinCinema_RC1_source.tar.xz")
+          with tarfile.open(source, "r:xz") as archive:
+              archive.extractall(".", filter="data")
+          PY
+      - name: Commit extracted project files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Source files are already materialized."
+            exit 0
+          fi
+          git commit -m "chore: materialize RC1 source [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

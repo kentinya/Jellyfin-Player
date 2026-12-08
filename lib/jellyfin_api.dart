@@ -128,6 +128,11 @@ class JellyfinApi {
     'Authorization': _authorizationHeader,
   };
 
+  /// Headers for image and media requests; avoid forcing a JSON Accept type.
+  Map<String, String> get mediaHeaders => {
+    'Authorization': _authorizationHeader,
+  };
+
   /// GET is safe to retry. POST requests (login, playback events, etc.) are
   /// never retried automatically, preventing duplicate side effects.
   Future<Map<String, dynamic>> _request(String path, {Map<String, String>? query,

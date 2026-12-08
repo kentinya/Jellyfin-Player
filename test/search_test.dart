@@ -28,7 +28,9 @@ void main() {
     expect(request.url.queryParameters['StartIndex'], '48');
     expect(request.url.queryParameters['Limit'], '48');
     expect(request.url.queryParameters['IncludeItemTypes'], 'Movie');
-    expect(request.headers['X-Emby-Token'], 'secret');
+    expect(request.headers.entries
+        .firstWhere((entry) => entry.key.toLowerCase() == 'authorization')
+        .value, contains('Token="secret"'));
     api.dispose();
   });
 

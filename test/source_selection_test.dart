@@ -20,7 +20,7 @@ void main() {
         {'Id':'b','Name':'1080p', 'SupportsDirectPlay':false,
          'TranscodingUrl':'/Videos/item/master.m3u8?session=abc'},
         {'Id':'c','SupportsDirectPlay':false}
-      ]}), 200);
+      ]}), 200, headers: {'content-type': 'application/json; charset=utf-8'});
     }));
     api.setServer('https://jellyfin.test/proxy');
     await api.login('name', 'pw');
@@ -29,6 +29,7 @@ void main() {
     expect(plans.length, 2);
     expect(plans.first.displayName, contains('35.0 Mbps'));
     expect(plans.first.externalSubtitles.length, 1);
+    expect(plans.first.externalSubtitles.first.label, '中文 SRT');
     expect(plans.first.externalSubtitles.first.uri.path,
         '/proxy/Videos/item/a/Subtitles/0/Stream.srt');
     expect(plans.last.transcodeFirst, isTrue);

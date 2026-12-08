@@ -26,7 +26,9 @@ class SecureSessionStore implements SessionStore {
     final username = data['jf_username'];
     final token = data['jf_token'];
     if (server == null || userId == null || username == null || token == null ||
-        server.isEmpty || userId.isEmpty || token.isEmpty) return null;
+        server.isEmpty || userId.isEmpty || token.isEmpty) {
+      return null;
+    }
     return SavedSession(serverUrl: server, userId: userId, username: username, token: token);
   }
 

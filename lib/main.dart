@@ -402,8 +402,9 @@ class _CinemaHomeState extends State<CinemaHome> {
     };
     final term = search.text.trim().toLowerCase();
     final filtered = term.isEmpty ? grouped : searchResults;
+    final candidates = all.where((item) => item.type == 'Movie' || item.type == 'Series');
     final featured = resumeItems.isNotEmpty ? resumeItems.first :
-        all.where((item) => item.type == 'Movie' || item.type == 'Series').firstOrNull;
+        candidates.isNotEmpty ? candidates.first : null;
     return CallbackShortcuts(bindings: {
       const SingleActivator(LogicalKeyboardKey.keyF, control: true): () => searchFocus.requestFocus(),
       const SingleActivator(LogicalKeyboardKey.f5): () { unawaited(refresh()); },
@@ -538,7 +539,7 @@ class _CinemaHomeState extends State<CinemaHome> {
             constraints: const BoxConstraints(maxWidth: 380),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center, children: [
-                Text(fromResume ? '继续你的故事' : '为你推荐',
+                Text(fromResume ? '继续观看' : '精选媒体',
                   style: const TextStyle(color: _accent, fontSize: 12,
                     fontWeight: FontWeight.w700, letterSpacing: 1.2)),
                 const SizedBox(height: 12),
@@ -555,9 +556,17 @@ class _CinemaHomeState extends State<CinemaHome> {
                 FilledButton.icon(
                   style: FilledButton.styleFrom(backgroundColor: Colors.white,
                     foregroundColor: _bg, padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14)),
-                  onPressed: () => openItem(item),
-                  icon: Icon(fromResume ? Icons.play_arrow_rounded : Icons.info_outline_rounded),
-                  label: Text(fromResume ? '继续观看' : '查看详情')),
+                  onPressed: () {
+                    if (fromResume && item.playable && !item.isAudio) {
+                      Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
+                        PlaybackPage(api: api, item: item)));
+                    } else {
+                      openItem(item);
+                    }
+                  },
+                  icon: Icon(fromResume && item.playable && !item.isAudio
+                    ? Icons.play_arrow_rounded : Icons.info_outline_rounded),
+                  label: Text(fromResume && item.playable && !item.isAudio ? '继续观看' : '查看详情')),
               ],
             ),
           )),
@@ -789,6 +798,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Timer? controlsTimer;
 
   void _revealControls() {
+    if (disposed || !mounted) return;
     controlsTimer?.cancel();
     if (!controlsVisible && mounted) setState(() => controlsVisible = true);
     controlsTimer = Timer(const Duration(seconds: 4), () {
@@ -1091,8 +1101,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
                 Text(activeItem.name, maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
               ])),
-              IconButton(tooltip: '全屏 / 退出全屏 F11', onPressed: _toggleFullscreen,
-                icon: const Icon(Icons.fullscreen_rounded)),
             ]),
           ),
         ),
@@ -1186,6 +1194,23 @@ class _PlaybackPageState extends State<PlaybackPage> {
           const SizedBox(width: 16),
           IconButton(tooltip: '前进 10 秒', icon: const Icon(Icons.forward_10, size: 30),
               onPressed: () => player.seek(player.state.position + const Duration(seconds: 10))),
+          StreamBuilder<double>(stream: player.stream.volume, builder: (context, snapshot) {
+            final volume = (snapshot.data ?? player.state.volume).clamp(0.0, 100.0).toDouble();
+            return Row(mainAxisSize: MainAxisSize.min, children: [
+              IconButton(tooltip: volume == 0 ? '恢复音量' : '静音',
+                icon: Icon(volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded),
+                onPressed: () => player.setVolume(volume == 0 ? 70 : 0)),
+              SizedBox(width: 96, child: Slider(
+                value: volume, max: 100, onChanged: player.setVolume)),
+            ]);
+          }),
+          PopupMenuButton<double>(tooltip: '播放速度', icon: const Icon(Icons.speed_rounded),
+            initialValue: player.state.rate,
+            onSelected: player.setRate,
+            itemBuilder: (context) => [
+              for (final speed in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
+                PopupMenuItem(value: speed, child: Text('${speed}x')),
+            ]),
           IconButton(tooltip: '全屏 / 退出全屏 F11', onPressed: _toggleFullscreen,
             icon: const Icon(Icons.fullscreen_rounded)),
         ],

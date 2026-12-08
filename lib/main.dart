@@ -1,0 +1,1007 @@
+import 'dart:async';
+import 'package:flutter/services.dart';
+import 'package:window_manager/window_manager.dart';
+import 'audio_session.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'jellyfin_api.dart';
+import 'session_store.dart';
+import 'queue_controller.dart';
+
+const _bg = Color(0xFF0B0E17);
+const _panel = Color(0xFF161B2A);
+const _accent = Color(0xFF9674FF);
+
+// Session-only setting until preferences storage is introduced.
+class PlaybackPreferences {
+  static bool hardwareAcceleration = true;
+}
+
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
+  await windowManager.ensureInitialized();
+  runApp(const JellyfinCinemaApp());
+}
+
+final audioSession = AudioSession();
+
+class JellyfinCinemaApp extends StatelessWidget {
+  const JellyfinCinemaApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Jellyfin Cinema', debugShowCheckedModeBanner: false,
+    theme: ThemeData(
+      useMaterial3: true, scaffoldBackgroundColor: _bg,
+      colorScheme: ColorScheme.fromSeed(seedColor: _accent, brightness: Brightness.dark,
+          surface: _panel),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true, fillColor: const Color(0xFF1B2030),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    ),
+    builder: (context, child) => Column(children: [
+      Expanded(child: child ?? const SizedBox.shrink()),
+      AnimatedBuilder(animation: audioSession, builder: (context, _) =>
+        audioSession.current == null ? const SizedBox.shrink() : const MiniPlayer()),
+    ]),
+    home: const CinemaHome(),
+  );
+}
+
+class CinemaHome extends StatefulWidget {
+  const CinemaHome({super.key});
+  @override
+  State<CinemaHome> createState() => _CinemaHomeState();
+}
+
+class _CinemaHomeState extends State<CinemaHome> {
+  final api = JellyfinApi();
+  final SessionStore sessions = const SecureSessionStore();
+  bool rememberLogin = true;
+  bool restoring = true;
+  final server = TextEditingController(text: 'http://localhost:8096');
+  final username = TextEditingController();
+  final password = TextEditingController();
+  final search = TextEditingController();
+  final searchFocus = FocusNode();
+  List<JellyfinItem>? library;
+  List<JellyfinItem> resumeItems = [];
+  List<JellyfinItem> nextUpItems = [];
+  String? dashboardWarning;
+  bool connectionProblem = false;
+  String? error;
+  bool busy = false;
+  int tab = 0;
+  Timer? _searchDebounce;
+  int _searchVersion = 0;
+  bool searching = false;
+  bool searchMoreBusy = false;
+  String? searchError;
+  List<JellyfinItem> searchResults = [];
+  int? searchTotal;
+
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_restoreLogin());
+  }
+
+  Future<void> _restoreLogin() async {
+    try {
+      final saved = await sessions.load();
+      if (saved == null) return;
+      api.restoreSession(serverUrl: saved.serverUrl, savedToken: saved.token,
+        savedUserId: saved.userId, savedUsername: saved.username);
+      server.text = saved.serverUrl;
+      username.text = saved.username;
+      final items = await api.fetchItems(); // Reject stale tokens before opening UI.
+      if (mounted) setState(() { library = items; connectionProblem = false; });
+      await _loadDashboard();
+    } on JellyfinApiException catch (e) {
+      // A transient network outage is not evidence of an invalid token.
+      if (e.isAuthenticationFailure) {
+        await sessions.clear();
+        api.logout();
+      } else if (mounted) {
+        setState(() { error = '自动登录暂不可用：$e'; connectionProblem = true; });
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = '恢复会话失败：$e');
+    } finally {
+      if (mounted) setState(() => restoring = false);
+    }
+  }
+
+  Future<void> signOut() async {
+    try { await sessions.clear(); } catch (e) {
+      if (mounted) setState(() => error = '清除登录信息失败：$e');
+      return;
+    }
+    _clearSearch();
+    await audioSession.stop();
+    api.logout();
+    if (mounted) {
+      setState(() {
+        library = null; resumeItems = []; nextUpItems = [];
+        tab = 0; search.clear(); password.clear(); error = null;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    api.dispose(); server.dispose(); username.dispose(); password.dispose(); search.dispose(); searchFocus.dispose();
+    super.dispose();
+  }
+
+  Future<void> connect() async {
+    setState(() { busy = true; error = null; });
+    try {
+      api.setServer(server.text);
+      await api.login(username.text.trim(), password.text);
+      final items = await api.fetchItems();
+      try {
+        if (rememberLogin) {
+          await sessions.save(SavedSession(serverUrl: api.baseUrl,
+            userId: api.userId!, username: username.text.trim(), token: api.token!));
+        } else {
+          await sessions.clear();
+        }
+      } catch (storageError) {
+        if (mounted) setState(() => error = '登录成功，但保存偏好失败：$storageError');
+      }
+      if (mounted) setState(() { library = items; connectionProblem = false; });
+      await _loadDashboard();
+    } catch (e) {
+      if (mounted) setState(() { error = e.toString(); connectionProblem = true; });
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> refresh() async {
+    setState(() { busy = true; error = null; });
+    try {
+      final items = await api.fetchItems();
+      if (mounted) setState(() { library = items; connectionProblem = false; });
+      await _loadDashboard();
+    } catch (e) {
+      if (mounted) setState(() { error = e.toString(); connectionProblem = true; });
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _loadDashboard() async {
+    try {
+      final results = await Future.wait([api.fetchResume(), api.fetchNextUp()]);
+      if (mounted) {
+        setState(() {
+          resumeItems = results[0]; nextUpItems = results[1]; dashboardWarning = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => dashboardWarning = '部分首页推荐加载失败：$e');
+    }
+  }
+
+  void _clearSearch() {
+    _searchDebounce?.cancel();
+    _searchVersion++;
+    searchResults = [];
+    searchError = null;
+    searchTotal = null;
+    searching = false;
+    searchMoreBusy = false;
+  }
+
+  void _searchChanged(String value) {
+    _clearSearch();
+    setState(() {});
+    if (value.trim().isEmpty) return;
+    final version = _searchVersion;
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+      unawaited(_fetchSearchPage(version: version, reset: true));
+    });
+  }
+
+  Future<void> _fetchSearchPage({required int version, required bool reset}) async {
+    if (version != _searchVersion || api.userId == null) return;
+    if (!reset && (searching || searchMoreBusy)) return;
+    final term = search.text.trim();
+    if (term.isEmpty) return;
+    final offset = reset ? 0 : searchResults.length;
+    setState(() {
+      if (reset) {
+        searching = true;
+      } else {
+        searchMoreBusy = true;
+      }
+      searchError = null;
+    });
+    try {
+      final page = await api.searchItems(term, startIndex: offset,
+        types: switch (tab) {
+          1 => 'Movie', 2 => 'Series', 3 => 'MusicAlbum,Audio',
+          _ => 'Movie,Series,MusicAlbum,Audio',
+        });
+      if (!mounted || version != _searchVersion) return;
+      setState(() {
+        if (reset) {
+          searchResults = page.items;
+        } else {
+          final ids = searchResults.map((i) => i.id).toSet();
+          searchResults = [...searchResults, ...page.items.where((i) => ids.add(i.id))];
+        }
+        searchTotal = page.total ?? (page.items.length < 48 ? searchResults.length : null);
+      });
+    } catch (e) {
+      if (mounted && version == _searchVersion) setState(() => searchError = '服务器搜索失败：$e');
+    } finally {
+      if (mounted && version == _searchVersion) {
+        setState(() {
+          searching = false;
+          searchMoreBusy = false;
+        });
+      }
+    }
+  }
+
+  void openItem(JellyfinItem item) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
+        DetailPage(api: api, item: item)));
+  }
+
+  @override
+  Widget build(BuildContext context) => restoring
+      ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+      : library == null ? _loginPage() : _libraryPage();
+
+  Widget _loginPage() => Scaffold(
+    body: Center(child: SingleChildScrollView(child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 450),
+      child: Padding(padding: const EdgeInsets.all(28), child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Icon(Icons.live_tv_rounded, color: _accent, size: 70),
+          const SizedBox(height: 20),
+          Text('JELLYFIN CINEMA', textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 8),
+          const Text('你的私人影视与音乐中心', textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white60)),
+          const SizedBox(height: 35),
+          TextField(controller: server, decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.dns_outlined), labelText: '服务器地址')),
+          const SizedBox(height: 13),
+          TextField(controller: username, decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.person_outline), labelText: '用户名')),
+          const SizedBox(height: 13),
+          TextField(controller: password, obscureText: true, onSubmitted: (_) { if (!busy) connect(); },
+              decoration: const InputDecoration(prefixIcon: Icon(Icons.lock_outline), labelText: '密码')),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('记住登录状态（Windows 安全存储）'),
+            value: rememberLogin,
+            onChanged: (value) => setState(() => rememberLogin = value ?? false),
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(onPressed: busy ? null : connect,
+              icon: const Icon(Icons.login_rounded), label: Padding(
+                padding: const EdgeInsets.all(12), child: Text(busy ? '正在连接…' : '连接 Jellyfin'))),
+          if (error != null) Padding(padding: const EdgeInsets.only(top: 16),
+              child: Text(error!, style: const TextStyle(color: Colors.redAccent))),
+          const SizedBox(height: 16),
+          const Text('密码不会保存；勾选后仅访问令牌写入系统保护的安全存储。',
+              textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.white38)),
+        ],
+      )),
+    ))),
+  );
+
+  Widget _libraryPage() {
+    final all = library!;
+    final grouped = switch (tab) {
+      1 => all.where((i) => i.type == 'Movie').toList(),
+      2 => all.where((i) => i.type == 'Series').toList(),
+      3 => all.where((i) => i.type == 'MusicAlbum').toList(),
+      _ => all,
+    };
+    final term = search.text.trim().toLowerCase();
+    final filtered = term.isEmpty ? grouped : searchResults;
+    return CallbackShortcuts(bindings: {
+      const SingleActivator(LogicalKeyboardKey.keyF, control: true): () => searchFocus.requestFocus(),
+      const SingleActivator(LogicalKeyboardKey.f5): () { unawaited(refresh()); },
+    }, child: Focus(autofocus: true, child: Scaffold(body: LayoutBuilder(builder: (context, size) {
+      final compact = size.maxWidth < 850;
+      return Row(children: [
+      SizedBox(width: compact ? 76 : 220, child: Container(color: const Color(0xFF101421),
+          padding: const EdgeInsets.fromLTRB(14, 24, 14, 20), child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (!compact) const Padding(padding: EdgeInsets.only(left: 12, bottom: 26), child: Row(children: [
+                Icon(Icons.live_tv_rounded, color: _accent, size: 25), SizedBox(width: 8),
+                Text('CINEMA', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.5, fontSize: 18)),
+              ])),
+              _nav(0, Icons.dashboard_outlined, '全部媒体', compact: compact),
+              _nav(1, Icons.movie_outlined, '电影', compact: compact),
+              _nav(2, Icons.tv_outlined, '电视剧', compact: compact),
+              _nav(3, Icons.album_outlined, '音乐专辑', compact: compact),
+              const Spacer(),
+              if (!compact) SwitchListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                title: const Text('硬件解码', style: TextStyle(fontSize: 13)),
+                subtitle: const Text('切换后对新播放生效', style: TextStyle(fontSize: 10)),
+                value: PlaybackPreferences.hardwareAcceleration,
+                onChanged: (v) => setState(() => PlaybackPreferences.hardwareAcceleration = v),
+              ),
+              if (!compact) Padding(padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(api.serverName ?? 'Jellyfin', maxLines: 1,
+                      overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white54))),
+              const SizedBox(height: 8),
+              if (compact) IconButton(tooltip: '退出登录', onPressed: signOut, icon: const Icon(Icons.logout))
+              else TextButton.icon(onPressed: signOut, icon: const Icon(Icons.logout), label: const Text('退出登录')),
+            ],
+          ))),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(padding: const EdgeInsets.fromLTRB(28, 24, 28, 12), child: Row(children: [
+          Expanded(child: Text(['全部媒体', '电影', '电视剧', '音乐'][tab],
+              style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold))),
+          SizedBox(width: compact ? 160 : 280, child: TextField(controller: search, focusNode: searchFocus,
+              onChanged: _searchChanged,
+              decoration: const InputDecoration(prefixIcon: Icon(Icons.search),
+                  hintText: '搜索 Jellyfin 服务器', isDense: true))),
+          const SizedBox(width: 8),
+          IconButton(tooltip: '刷新媒体库', onPressed: busy ? null : refresh,
+              icon: const Icon(Icons.refresh)),
+        ])),
+        if (busy) const LinearProgressIndicator(minHeight: 2),
+        if (error != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Row(children: [
+            const Icon(Icons.wifi_off_rounded, size: 18, color: Colors.orangeAccent),
+            const SizedBox(width: 8),
+            Expanded(child: Text(error!, style: const TextStyle(color: Colors.orangeAccent))),
+            TextButton.icon(onPressed: busy ? null : refresh,
+              icon: const Icon(Icons.refresh), label: const Text('重试连接')),
+          ])),
+        if (searching) const LinearProgressIndicator(minHeight: 2),
+        if (searchError != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Row(children: [Expanded(child: Text(searchError!, style: const TextStyle(color: Colors.orangeAccent))),
+          TextButton(onPressed: () => _fetchSearchPage(version: _searchVersion, reset: true), child: const Text('重试'))])),
+        Expanded(child: ListView(children: [
+          if (tab == 0 && term.isEmpty) ...[
+            if (dashboardWarning != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: Text(dashboardWarning!, style: const TextStyle(color: Colors.amber))),
+            if (resumeItems.isNotEmpty) _dashboardRow('继续观看', resumeItems),
+            if (nextUpItems.isNotEmpty) _dashboardRow('接下来播放', nextUpItems),
+          ],
+          if (filtered.isEmpty && !searching && searchError == null) Padding(padding: const EdgeInsets.all(32),
+              child: Center(child: Text(term.isEmpty ? '暂无媒体，请刷新或切换分类' : '服务器上没有匹配的媒体')))
+          else Padding(padding: const EdgeInsets.all(28), child: LayoutBuilder(builder: (context, constraints) {
+            final columns = (constraints.maxWidth / 185).floor().clamp(1, 8);
+            return GridView.builder(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns, childAspectRatio: .61,
+                  mainAxisSpacing: 24, crossAxisSpacing: 18),
+              itemCount: filtered.length,
+              itemBuilder: (_, index) => MediaTile(api: api, item: filtered[index],
+                  onTap: () => openItem(filtered[index])),
+            );
+          })),
+          if (term.isNotEmpty && filtered.isNotEmpty) Padding(
+            padding: const EdgeInsets.fromLTRB(28, 0, 28, 28),
+            child: Center(child: searchMoreBusy
+              ? const CircularProgressIndicator()
+              : TextButton.icon(
+                  onPressed: searchTotal != null && filtered.length >= searchTotal!
+                    ? null : () => _fetchSearchPage(version: _searchVersion, reset: false),
+                  icon: const Icon(Icons.expand_more),
+                  label: Text(searchTotal == null ? '加载更多结果' :
+                    '已显示 ${filtered.length} / $searchTotal · 加载更多')))),
+        ])),
+      ])),
+    ]);
+    }),)));
+  }
+
+  Widget _dashboardRow(String title, List<JellyfinItem> items) => Padding(
+    padding: const EdgeInsets.fromLTRB(28, 12, 28, 12),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(title, style: Theme.of(context).textTheme.titleLarge),
+      const SizedBox(height: 14),
+      SizedBox(height: 248, child: ListView.separated(scrollDirection: Axis.horizontal,
+        itemCount: items.length, separatorBuilder: (context, index) => const SizedBox(width: 18),
+        itemBuilder: (_, index) => SizedBox(width: 150,
+          child: MediaTile(api: api, item: items[index], onTap: () => openItem(items[index])))),
+      ),
+    ]),
+  );
+
+  Widget _nav(int index, IconData icon, String name, {bool compact = false}) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Tooltip(
+      message: name,
+      child: ListTile(selected: tab == index, selectedTileColor: _accent.withValues(alpha: .14),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        leading: Icon(icon, color: tab == index ? _accent : Colors.white60),
+        title: compact ? null : Text(name, style: TextStyle(color: tab == index ? Colors.white : Colors.white70)),
+        onTap: () { _clearSearch(); setState(() { tab = index; search.clear(); }); },
+      ),
+    ),
+  );
+}
+
+class MediaTile extends StatelessWidget {
+  final JellyfinApi api;
+  final JellyfinItem item;
+  final VoidCallback onTap;
+  const MediaTile({super.key, required this.api, required this.item, required this.onTap});
+  @override
+  Widget build(BuildContext context) => InkWell(
+    borderRadius: BorderRadius.circular(12), onTap: onTap,
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Expanded(child: Stack(fit: StackFit.expand, children: [
+        ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.network(
+          api.imageUrl(item.id).toString(), headers: api.mediaHeaders,
+          fit: BoxFit.cover, errorBuilder: (context, error, stackTrace) => Container(
+            color: _panel, child: Icon(item.type == 'MusicAlbum' ? Icons.album : Icons.movie,
+                size: 54, color: Colors.white24)),
+        )),
+        if (item.playbackPositionTicks > 0 && item.runTimeTicks != null && item.runTimeTicks! > 0)
+          Positioned(left: 0, right: 0, bottom: 0, child: LinearProgressIndicator(
+              value: (item.playbackPositionTicks / item.runTimeTicks!).clamp(0.0, 1.0),
+              minHeight: 4, backgroundColor: Colors.black54)),
+      ])),
+      const SizedBox(height: 9),
+      Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w700)),
+      Text(item.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white54, fontSize: 12)),
+    ]),
+  );
+}
+
+class CollectionPage extends StatefulWidget {
+  final JellyfinApi api;
+  final JellyfinItem item;
+  const CollectionPage({super.key, required this.api, required this.item});
+  @override
+  State<CollectionPage> createState() => _CollectionPageState();
+}
+
+class _CollectionPageState extends State<CollectionPage> {
+  late Future<List<JellyfinItem>> future;
+  @override
+  void initState() { super.initState(); future = widget.api.children(widget.item); }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(widget.item.name), backgroundColor: _bg),
+    body: FutureBuilder<List<JellyfinItem>>(future: future, builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (snapshot.hasError) return Center(child: Text('加载失败：${snapshot.error}'));
+      final children = snapshot.data ?? [];
+      if (children.isEmpty) return const Center(child: Text('这里暂时没有内容'));
+      return ListView.builder(padding: const EdgeInsets.all(24), itemCount: children.length,
+        itemBuilder: (context, index) {
+          final item = children[index];
+          return Card(color: _panel, child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+            leading: Icon(item.type == 'Audio' ? Icons.music_note :
+                item.playable ? Icons.play_circle_outline : Icons.folder_open, color: _accent),
+            title: Text(item.name),
+            subtitle: Text(item.subtitle, style: const TextStyle(color: Colors.white54)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => item.isAudio
+                ? audioSession.start(widget.api, item, children)
+                : Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
+                    DetailPage(api: widget.api, item: item))),
+          ));
+        },
+      );
+    }),
+  );
+}
+
+class DetailPage extends StatefulWidget {
+  final JellyfinApi api;
+  final JellyfinItem item;
+  const DetailPage({super.key, required this.api, required this.item});
+  @override
+  State<DetailPage> createState() => _DetailPageState();
+}
+
+class _DetailPageState extends State<DetailPage> {
+  late final Future<JellyfinItem> detail = widget.api.fetchDetail(widget.item.id);
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(widget.item.name), backgroundColor: _bg),
+    body: FutureBuilder<JellyfinItem>(future: detail, builder: (context, snapshot) {
+      // An unavailable details endpoint must not prevent opening the item.
+      final item = snapshot.data ?? widget.item;
+      return SingleChildScrollView(child: Padding(padding: const EdgeInsets.all(28),
+        child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1000), child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start, children: [
+            SizedBox(width: 225, child: AspectRatio(aspectRatio: 2 / 3,
+              child: Image.network(widget.api.imageUrl(item.id).toString(),
+                headers: widget.api.mediaHeaders,
+                fit: BoxFit.cover, errorBuilder: (context, error, stackTrace) => const ColoredBox(
+                  color: _panel, child: Icon(Icons.movie, size: 72))))),
+            const SizedBox(width: 30),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(item.name, style: Theme.of(context).textTheme.headlineMedium),
+              const SizedBox(height: 10),
+              Text(item.subtitle, style: const TextStyle(color: Colors.white60)),
+              if (item.genres.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10),
+                child: Text(item.genres.join(' · '))),
+              const SizedBox(height: 18),
+              Text(item.overview?.isNotEmpty == true ? item.overview! : '暂无剧情介绍'),
+              const SizedBox(height: 24),
+              if (item.playable) FilledButton.icon(
+                onPressed: () => item.isAudio
+                    ? audioSession.start(widget.api, item, [item])
+                    : Navigator.push(context, MaterialPageRoute(builder: (_) =>
+                        PlaybackPage(api: widget.api, item: item))),
+                icon: const Icon(Icons.play_arrow),
+                label: Text(item.hasResume ? '继续播放' : '立即播放')),
+              if (!item.playable) FilledButton.icon(
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) =>
+                  CollectionPage(api: widget.api, item: item))),
+                icon: const Icon(Icons.view_list), label: Text(
+                  item.type == 'MusicAlbum' ? '查看曲目' : '浏览内容')),
+              if (snapshot.hasError) const Padding(padding: EdgeInsets.only(top: 12),
+                child: Text('详细元数据暂不可用，显示媒体库中的资料',
+                  style: TextStyle(color: Colors.amber))),
+            ])),
+          ],
+        ))));
+    }),
+  );
+}
+
+class PlaybackPage extends StatefulWidget {
+  final JellyfinApi api;
+  final JellyfinItem item;
+  final List<JellyfinItem> queue;
+  const PlaybackPage({super.key, required this.api, required this.item,
+      this.queue = const []});
+  @override
+  State<PlaybackPage> createState() => _PlaybackPageState();
+}
+
+class _PlaybackPageState extends State<PlaybackPage> {
+  late final Player player = Player();
+  late JellyfinItem activeItem = widget.item;
+  late final List<JellyfinItem> playQueue = widget.queue.isNotEmpty
+      ? widget.queue : [widget.item];
+  late final MusicQueueController musicQueue = MusicQueueController(
+    length: playQueue.length,
+    index: playQueue.indexWhere((i) => i.id == widget.item.id).clamp(0, playQueue.length - 1),
+  );
+  int get queueIndex => musicQueue.index;
+  bool advancing = false;
+  bool freshItem = true;
+  bool restartFromBeginning = false;
+  late final VideoController video = VideoController(player,
+    configuration: VideoControllerConfiguration(
+      hwdec: PlaybackPreferences.hardwareAcceleration ? 'auto' : 'no',
+      enableHardwareAcceleration: PlaybackPreferences.hardwareAcceleration,
+    ));
+  final subscriptions = <StreamSubscription<dynamic>>[];
+  Timer? heartbeat;
+  PlaybackPlan? plan;
+  List<PlaybackPlan> sources = [];
+  bool usingTranscode = false;
+  bool fallbackAttempted = false;
+  bool sessionStarted = false;
+  bool disposed = false;
+  String? error;
+  bool ready = false;
+  String? syncError;
+
+  @override
+  void initState() {
+    super.initState();
+    // Avoid simultaneous audio from the persistent mini-player and a video.
+    unawaited(audioSession.stop());
+    subscriptions.add(player.stream.error.listen((message) {
+      if (plan?.canFallback == true && !fallbackAttempted && !disposed) {
+        fallbackAttempted = true;
+        unawaited(_openPlan(forceTranscode: true));
+      } else if (mounted) {
+        setState(() => error = message);
+      }
+    }));
+    subscriptions.add(player.stream.completed.listen((completed) {
+      if (completed && !disposed && !advancing) unawaited(_advance(completed: true));
+    }));
+    _start();
+  }
+
+  Future<void> _start() async {
+    try {
+      sources = await widget.api.negotiateSources(activeItem);
+      plan = sources.first;
+      await _openPlan();
+    } catch (e) {
+      if (mounted) setState(() => error = '$e');
+    }
+  }
+
+  Future<void> _advance({bool backwards = false, bool completed = false}) async {
+    if (advancing || disposed) return;
+    advancing = true;
+    try {
+      JellyfinItem? target;
+      if (activeItem.isAudio) {
+        final next = backwards ? musicQueue.previous() : musicQueue.next(completed: completed);
+        if (next != null) target = playQueue[next];
+      } else if (!backwards && activeItem.type == 'Episode') {
+        target = await widget.api.fetchNextEpisode(activeItem);
+      }
+      if (target == null || disposed) return;
+      await _switchTo(target, restart: completed && activeItem.isAudio &&
+        musicQueue.repeat == RepeatMode.one);
+    } catch (e) {
+      if (mounted) setState(() => error = '切换下一项失败：$e');
+    } finally {
+      advancing = false;
+    }
+  }
+
+  Future<void> _openPlan({bool forceTranscode = false}) async {
+    final selection = plan;
+    if (selection == null || disposed) return;
+    final target = forceTranscode ? selection.transcodeUrl : selection.preferredUrl;
+    if (target == null) throw StateError('当前没有可用转码地址');
+    final previous = player.state.position;
+    final seekTo = restartFromBeginning ? Duration.zero :
+        (!freshItem && previous > Duration.zero ? previous : activeItem.resumeAt);
+    usingTranscode = forceTranscode || selection.transcodeFirst;
+    if (mounted) setState(() { ready = false; error = null; });
+    try {
+      await player.open(Media(target.toString(), httpHeaders: {
+        ...widget.api.mediaHeaders,
+      }));
+      if (disposed) return;
+      if (seekTo > Duration.zero) await player.seek(seekTo);
+      freshItem = false;
+      restartFromBeginning = false;
+      if (!sessionStarted) {
+        await widget.api.reportPlayback('start', selection,
+          position: player.state.position, playMethod: usingTranscode ? 'Transcode' : 'DirectPlay');
+        sessionStarted = true;
+      }
+      heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_report('progress')));
+      if (mounted) setState(() => ready = true);
+    } catch (e) {
+      if (!usingTranscode && selection.canFallback && !fallbackAttempted) {
+        fallbackAttempted = true;
+        await _openPlan(forceTranscode: true);
+      } else if (mounted) {
+        setState(() => error = '$e');
+      }
+    }
+  }
+
+  Future<void> _report(String event) async {
+    final selection = plan;
+    if (selection == null || !sessionStarted) return;
+    try {
+      await widget.api.reportPlayback(event, selection,
+        position: player.state.position, paused: !player.state.playing,
+        playMethod: usingTranscode ? 'Transcode' : 'DirectPlay');
+      if (syncError != null && mounted) setState(() => syncError = null);
+    } catch (_) {
+      if (mounted && syncError == null) {
+        setState(() => syncError = '播放进度暂时无法同步到 Jellyfin');
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    heartbeat?.cancel();
+    // Stop report is best effort; routes can close even when network is down.
+    if (sessionStarted && plan != null) {
+      unawaited(widget.api.reportPlayback('stopped', plan!,
+        position: player.state.position).catchError((Object _) {}));
+    }
+    for (final subscription in subscriptions) { subscription.cancel(); }
+    player.dispose();
+    super.dispose();
+  }
+
+  Future<void> _showQueue() async {
+    final selected = await showModalBottomSheet<int>(context: context,
+      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
+        const ListTile(title: Text('当前专辑播放队列')),
+        for (var i = 0; i < playQueue.length; i++)
+          ListTile(selected: i == queueIndex,
+            leading: Text('${i + 1}'), title: Text(playQueue[i].name),
+            onTap: () => Navigator.pop(ctx, i)),
+      ])));
+    if (selected == null || selected == queueIndex || !mounted) return;
+    musicQueue.select(selected);
+    // A direct track selection should use the same session-stop/start flow.
+    await _switchTo(playQueue[selected]);
+  }
+
+  Future<void> _switchTo(JellyfinItem target, {bool restart = false}) async {
+    if (sessionStarted && plan != null) {
+      try { await widget.api.reportPlayback('stopped', plan!,
+        position: player.state.position); } catch (_) { /* best effort */ }
+    }
+    sessionStarted = false;
+    activeItem = target;
+    freshItem = true;
+    restartFromBeginning = restart;
+    fallbackAttempted = false;
+    usingTranscode = false;
+    sources = await widget.api.negotiateSources(activeItem);
+    plan = sources.first;
+    if (mounted) setState(() { error = null; ready = false; });
+    await _openPlan();
+  }
+
+  Future<void> _chooseSource() async {
+    if (sources.length <= 1) return;
+    final choice = await showModalBottomSheet<PlaybackPlan>(context: context,
+      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
+        const ListTile(title: Text('切换媒体源')),
+        for (final option in sources) ListTile(
+          selected: option.mediaSourceId == plan?.mediaSourceId,
+          title: Text(option.displayName),
+          subtitle: Text(option.transcodeFirst ? '服务器转码' : '支持直接播放'),
+          onTap: () => Navigator.pop(ctx, option),
+        ),
+      ])));
+    if (choice == null || !mounted || choice.mediaSourceId == plan?.mediaSourceId) return;
+    final old = plan;
+    if (old != null && sessionStarted) {
+      try { await widget.api.reportPlayback('stopped', old,
+        position: player.state.position); } catch (_) { /* best effort */ }
+    }
+    sessionStarted = false;
+    plan = choice;
+    fallbackAttempted = false;
+    await _openPlan();
+  }
+
+  Future<void> _chooseExternalSubtitle() async {
+    final selection = plan;
+    if (selection == null || selection.externalSubtitles.isEmpty) return;
+    final picked = await showModalBottomSheet<ExternalSubtitle>(context: context,
+      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
+        const ListTile(title: Text('Jellyfin 外置字幕')),
+        for (final track in selection.externalSubtitles)
+          ListTile(title: Text(track.label),
+            onTap: () => Navigator.pop(ctx, track)),
+      ])));
+    if (picked == null || !mounted) return;
+    try {
+      final content = await widget.api.downloadSubtitle(picked);
+      await player.setSubtitleTrack(SubtitleTrack.data(content, title: picked.label));
+    } catch (e) {
+      if (mounted) setState(() => error = '外置字幕加载失败：$e');
+    }
+  }
+
+  Future<void> _chooseAudioTrack() async {
+    final available = player.state.tracks.audio;
+    await showModalBottomSheet<void>(context: context, builder: (ctx) => SafeArea(
+      child: ListView(shrinkWrap: true, children: [
+        const ListTile(title: Text('选择音轨')),
+        ListTile(title: const Text('自动'), onTap: () async {
+          await player.setAudioTrack(AudioTrack.auto());
+          if (ctx.mounted) Navigator.pop(ctx);
+        }),
+        for (var i = 0; i < available.length; i++)
+          ListTile(title: Text('音轨 ${i + 1} · ${available[i].title ?? available[i].language ?? "未知"}'),
+            onTap: () async {
+              await player.setAudioTrack(available[i]);
+              if (ctx.mounted) Navigator.pop(ctx);
+            }),
+      ]),
+    ));
+  }
+
+  Future<void> _chooseSubtitleTrack() async {
+    final available = player.state.tracks.subtitle;
+    await showModalBottomSheet<void>(context: context, builder: (ctx) => SafeArea(
+      child: ListView(shrinkWrap: true, children: [
+        const ListTile(title: Text('选择字幕')),
+        ListTile(title: const Text('关闭字幕'), onTap: () async {
+          await player.setSubtitleTrack(SubtitleTrack.no());
+          if (ctx.mounted) Navigator.pop(ctx);
+        }),
+        ListTile(title: const Text('自动'), onTap: () async {
+          await player.setSubtitleTrack(SubtitleTrack.auto());
+          if (ctx.mounted) Navigator.pop(ctx);
+        }),
+        for (var i = 0; i < available.length; i++)
+          ListTile(title: Text('字幕 ${i + 1} · ${available[i].title ?? available[i].language ?? "未知"}'),
+            onTap: () async {
+              await player.setSubtitleTrack(available[i]);
+              if (ctx.mounted) Navigator.pop(ctx);
+            }),
+      ]),
+    ));
+  }
+
+  String _format(Duration duration) {
+    final hours = duration.inHours;
+    final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:$minutes:$seconds' : '${duration.inMinutes}:$seconds';
+  }
+
+  @override
+  Widget build(BuildContext context) => CallbackShortcuts(bindings: {
+    const SingleActivator(LogicalKeyboardKey.space): () => unawaited(player.playOrPause()),
+    const SingleActivator(LogicalKeyboardKey.arrowLeft): () => unawaited(player.seek(
+      player.state.position - const Duration(seconds: 10))),
+    const SingleActivator(LogicalKeyboardKey.arrowRight): () => unawaited(player.seek(
+      player.state.position + const Duration(seconds: 10))),
+    const SingleActivator(LogicalKeyboardKey.arrowUp): () => unawaited(player.setVolume(
+      (player.state.volume + 5).clamp(0, 100).toDouble())),
+    const SingleActivator(LogicalKeyboardKey.arrowDown): () => unawaited(player.setVolume(
+      (player.state.volume - 5).clamp(0, 100).toDouble())),
+    const SingleActivator(LogicalKeyboardKey.f11): () => unawaited(_toggleFullscreen()),
+  }, child: Focus(autofocus: true, child: Scaffold(
+    appBar: AppBar(title: Text(activeItem.name), backgroundColor: _bg,
+      actions: [IconButton(tooltip: '全屏 F11', onPressed: _toggleFullscreen,
+        icon: const Icon(Icons.fullscreen))]),
+    body: Column(children: [
+      Expanded(child: Center(child: activeItem.isAudio
+          ? Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              const Icon(Icons.album_rounded, size: 150, color: _accent),
+              const SizedBox(height: 20), Text(activeItem.name,
+                  style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 8), Text(activeItem.subtitle),
+            ])
+          : AspectRatio(aspectRatio: 16 / 9, child: Video(controller: video))),
+      ),
+      if (!ready && error == null) const LinearProgressIndicator(minHeight: 2),
+      if (error != null) Padding(padding: const EdgeInsets.all(12),
+        child: Row(children: [
+          Expanded(child: Text('播放失败：$error\n请检查网络或服务器转码配置。',
+              style: const TextStyle(color: Colors.redAccent))),
+          TextButton.icon(onPressed: () { fallbackAttempted = false; unawaited(_start()); },
+              icon: const Icon(Icons.refresh), label: const Text('重试播放')),
+        ])),
+      if (syncError != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Text(syncError!, style: const TextStyle(color: Colors.amberAccent))),
+      if (ready) Padding(padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Align(alignment: Alignment.centerRight, child: Text(
+          '${usingTranscode ? "服务器转码" : "直接播放"} · ${plan?.displayName ?? ""} · ${PlaybackPreferences.hardwareAcceleration ? "硬解自动" : "软件解码"}', 
+          style: const TextStyle(color: Colors.white54, fontSize: 12)))),
+      StreamBuilder<Duration>(stream: player.stream.position,
+          builder: (context, posSnapshot) {
+            final position = posSnapshot.data ?? Duration.zero;
+            return StreamBuilder<Duration>(stream: player.stream.duration,
+                builder: (context, durationSnapshot) {
+                  final duration = durationSnapshot.data ?? Duration.zero;
+                  return Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+                    child: Row(children: [
+                      Text(_format(position)),
+                      Expanded(child: Slider(value: position.inMilliseconds
+                          .clamp(0, duration.inMilliseconds > 0 ? duration.inMilliseconds : 1).toDouble(),
+                        max: (duration.inMilliseconds > 0 ? duration.inMilliseconds : 1).toDouble(),
+                        onChanged: duration.inMilliseconds > 0
+                            ? (value) => player.seek(Duration(milliseconds: value.toInt())) : null)),
+                      Text(_format(duration)),
+                    ]),
+                  );
+                });
+          }),
+      Padding(padding: const EdgeInsets.only(bottom: 20), child: Row(
+        mainAxisAlignment: MainAxisAlignment.center, children: [
+          IconButton(tooltip: '后退 10 秒', icon: const Icon(Icons.replay_10, size: 30),
+              onPressed: () { final target = player.state.position - const Duration(seconds: 10);
+                player.seek(target.isNegative ? Duration.zero : target); }),
+          const SizedBox(width: 16),
+          StreamBuilder<bool>(stream: player.stream.playing, builder: (context, snapshot) =>
+              IconButton(tooltip: snapshot.data == true ? '暂停' : '播放',
+                icon: Icon(snapshot.data == true ? Icons.pause_circle_filled : Icons.play_circle_fill,
+                    size: 52, color: _accent), onPressed: () => player.playOrPause())),
+          const SizedBox(width: 16),
+          if (activeItem.isAudio && playQueue.length > 1)
+            IconButton(tooltip: '上一首', icon: const Icon(Icons.skip_previous),
+              onPressed: musicQueue.canGoPrevious ? () => _advance(backwards: true) : null),
+          if (activeItem.isAudio && playQueue.length > 1)
+            IconButton(tooltip: '下一首', icon: const Icon(Icons.skip_next),
+              onPressed: musicQueue.canGoNext ? _advance : null),
+          if (activeItem.isAudio && playQueue.length > 1) ...[
+            IconButton(tooltip: musicQueue.shuffle ? '关闭随机播放' : '开启随机播放',
+              icon: Icon(Icons.shuffle, color: musicQueue.shuffle ? _accent : null),
+              onPressed: () => setState(() => musicQueue.shuffle = !musicQueue.shuffle)),
+            IconButton(tooltip: '循环模式：${musicQueue.repeat.name}',
+              icon: Icon(musicQueue.repeat == RepeatMode.one ? Icons.repeat_one : Icons.repeat,
+                color: musicQueue.repeat == RepeatMode.off ? null : _accent),
+              onPressed: () => setState(() => musicQueue.repeat =
+                RepeatMode.values[(musicQueue.repeat.index + 1) % RepeatMode.values.length])),
+            IconButton(tooltip: '播放队列', icon: const Icon(Icons.queue_music),
+              onPressed: _showQueue),
+          ],
+          if (activeItem.type == 'Episode')
+            IconButton(tooltip: '下一集', icon: const Icon(Icons.skip_next),
+              onPressed: _advance),
+          IconButton(tooltip: '媒体源', icon: const Icon(Icons.video_settings_outlined),
+              onPressed: ready && sources.length > 1 ? _chooseSource : null),
+          IconButton(tooltip: '音轨', icon: const Icon(Icons.audiotrack),
+              onPressed: ready ? _chooseAudioTrack : null),
+          if (!activeItem.isAudio) ...[
+            IconButton(tooltip: '内嵌字幕', icon: const Icon(Icons.subtitles_outlined),
+                onPressed: ready ? _chooseSubtitleTrack : null),
+            IconButton(tooltip: '外置字幕', icon: const Icon(Icons.closed_caption_outlined),
+                onPressed: ready && plan?.externalSubtitles.isNotEmpty == true
+                    ? _chooseExternalSubtitle : null),
+          ],
+          const SizedBox(width: 16),
+          IconButton(tooltip: '前进 10 秒', icon: const Icon(Icons.forward_10, size: 30),
+              onPressed: () => player.seek(player.state.position + const Duration(seconds: 10))),
+        ],
+      )),
+    ]),
+  )));
+
+  Future<void> _toggleFullscreen() async {
+    await windowManager.setFullScreen(!(await windowManager.isFullScreen()));
+  }
+}
+
+/// Pinned above every route through MaterialApp.builder.
+class MiniPlayer extends StatelessWidget {
+  const MiniPlayer({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final audio = audioSession;
+    final item = audio.current;
+    if (item == null) return const SizedBox.shrink();
+    return Material(color: _panel, child: SafeArea(top: false, child: Column(
+      mainAxisSize: MainAxisSize.min, children: [
+        if (audio.duration > Duration.zero) SizedBox(height: 3, child: LinearProgressIndicator(
+          value: (audio.position.inMilliseconds / audio.duration.inMilliseconds).clamp(0.0, 1.0),
+          color: _accent, backgroundColor: Colors.white12)),
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          child: Row(children: [
+            const Icon(Icons.album, color: _accent), const SizedBox(width: 12),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+              Text(audio.error ?? item.subtitle, maxLines: 1,
+                style: TextStyle(fontSize: 11, color: audio.error == null ? Colors.white54 : Colors.redAccent)),
+            ])),
+            IconButton(tooltip: '随机播放', icon: Icon(Icons.shuffle,
+              color: audio.controller?.shuffle == true ? _accent : null), onPressed: audio.toggleShuffle),
+            IconButton(tooltip: '上一首', onPressed: () => audio.previous(), icon: const Icon(Icons.skip_previous)),
+            IconButton(tooltip: audio.playing ? '暂停' : '播放', icon: Icon(
+              audio.playing ? Icons.pause_circle : Icons.play_circle, color: _accent, size: 30),
+              onPressed: audio.loading ? null : () => audio.player.playOrPause()),
+            IconButton(tooltip: '下一首', onPressed: () => audio.next(), icon: const Icon(Icons.skip_next)),
+            IconButton(tooltip: '循环播放', icon: Icon(audio.controller?.repeat == RepeatMode.one
+              ? Icons.repeat_one : Icons.repeat,
+              color: audio.controller?.repeat == RepeatMode.off ? null : _accent),
+              onPressed: audio.cycleRepeat),
+            IconButton(tooltip: '播放队列', icon: const Icon(Icons.queue_music), onPressed: () =>
+              showModalBottomSheet<void>(context: context, builder: (sheetContext) =>
+                SafeArea(child: ListView(shrinkWrap: true, children: [
+                  const ListTile(title: Text('音乐播放队列')),
+                  for (var i = 0; i < audio.queue.length; i++)
+                    ListTile(title: Text(audio.queue[i].name),
+                      selected: audio.controller?.index == i,
+                      onTap: () { Navigator.pop(sheetContext); audio.select(i); }),
+                ])))),
+            IconButton(tooltip: '停止音乐', onPressed: () => audio.stop(), icon: const Icon(Icons.close)),
+          ])),
+      ])));
+  }
+}

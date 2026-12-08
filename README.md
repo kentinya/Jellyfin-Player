@@ -1,14 +1,12 @@
 # Jellyfin Cinema 1.0.0 RC1 — Windows release candidate
 
-A Windows-first Flutter/Jellyfin client focused on cinema-style browsing of films, TV series and music. This repository is being initialized from the RC1 source package; it is source code, not a compiled or validated EXE.
-
-## Source package
-
-The complete source tree is stored in `source/JellyfinCinema_RC1_source.tar.xz`. A repository workflow materializes the archive into normal source files after it is pushed to the compatibility-fix branch.
+A Windows-first Flutter/Jellyfin client focused on cinema-style browsing of films, TV series and music. This package carries forward the V0.9 implementation and adds build artifact verification and formal release gates. **It is source code, not a compiled or validated EXE.**
 
 ## Build on Windows
 
 Prerequisites: Flutter stable SDK, Visual Studio with **Desktop development with C++**, and (for an installer) Inno Setup 6.
+
+Run the following commands from the extracted project directory in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tool/check_windows.ps1
@@ -16,12 +14,28 @@ powershell -ExecutionPolicy Bypass -File tool/package_windows.ps1 -RequireInstal
 powershell -ExecutionPolicy Bypass -File tool/verify_release.ps1
 ```
 
-To package a portable ZIP without the optional installer, omit `-RequireInstaller`.
+To package a **portable ZIP without the optional installer**, omit `-RequireInstaller`.
+
+Expected outputs **only after a successful Windows build**:
+
+- `build/windows/x64/runner/Release/` — full application directory including runtime DLLs and data.
+- `dist/Jellyfin-Cinema-1.0.0-rc.1-Windows-x64-portable.zip`
+- `dist/Jellyfin-Cinema-1.0.0-rc.1-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
+- `dist/SHA256SUMS.txt` — actual SHA-256 checksums of produced packages.
+
+GitHub Actions workflow: `.github/workflows/windows-build.yml`. Once committed to your GitHub repository, it can validate, build and upload the **candidate** portable archive; it does not publish a production release.
 
 ## Jellyfin authentication compatibility
 
-The API client uses the standard `Authorization: MediaBrowser ...` header for client identity and access tokens. Newer Jellyfin servers may ignore legacy `X-Emby-Authorization` headers when legacy authorization is disabled, leaving `request.App` null during login.
+The API client sends client identity and access tokens through the standard
+`Authorization: MediaBrowser ...` header. This is required by newer Jellyfin
+servers when legacy `X-Emby-*` authorization headers are disabled (including
+the `request.App` null failure seen with older clients).
 
-## Verification status
+## Features inherited from V0.9
 
-Flutter analyzer/tests, Windows packaging, and live-server login still need to be run in an environment with the Flutter SDK and a Jellyfin server.
+Secure token storage, Jellyfin server sign-in, films, TV seasons/episodes, music queue and mini-player, resume/next-up, external subtitles, playback media-source negotiation, Windows shortcuts, remote search/pagination and network error classification.
+
+## Not yet verified
+
+Flutter analyzer and tests, actual Windows builds, real Jellyfin playback and transcoding, 4K/HDR output, installer/uninstaller, antivirus scanning and signing. See `RELEASE_CHECKLIST.md` for required sign-off. A release-candidate version is **not** a promise of stability or device support.

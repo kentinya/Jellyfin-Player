@@ -15,14 +15,7 @@ Invoke-Checked 'Resolve dependencies' @('pub','get')
 Invoke-Checked 'Static analysis' @('analyze')
 if (-not $SkipTests) { Invoke-Checked 'Unit tests' @('test') }
 $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
-if ($versionLine -notmatch '^version:\s*([^+\s]+)\+(\d+)\s*
-$release = Join-Path (Get-Location) 'build/windows/x64/runner/Release'
-if (-not (Test-Path $release)) { throw "Release folder not found: $release" }
-$exe = Join-Path $release 'jellyfin_universal_player.exe'
-if (-not (Test-Path $exe)) { throw "Executable missing: $exe" }
-Write-Host "Release validated at: $release"
-Write-Host 'Distribute all files in the Release directory (including DLLs and data).'
-) { throw 'Invalid pubspec version' }
+if ($versionLine -notmatch '^version:\s*([^+\s]+)\+(\d+)\s*$') { throw 'Invalid pubspec version' }
 $version = $Matches[1]
 $buildNumber = $Matches[2]
 Invoke-Checked 'Build Windows Release' @('build','windows','--release', "--build-name=$version", "--build-number=$buildNumber", "--dart-define=APP_VERSION=$version")

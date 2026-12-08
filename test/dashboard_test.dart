@@ -33,7 +33,9 @@ void main() {
     expect(next.single.seriesId, 's1');
     expect(calls[1].url.path, '/jellyfin/Users/user/Items/Resume');
     expect(calls[2].url.queryParameters['UserId'], 'user');
-    expect(calls[1].headers['X-Emby-Token'], 'token');
+    expect(calls[1].headers.entries
+        .firstWhere((entry) => entry.key.toLowerCase() == 'authorization')
+        .value, contains('Token="token"'));
     api.dispose();
   });
 

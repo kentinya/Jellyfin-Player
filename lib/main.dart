@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'audio_session.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -124,10 +125,12 @@ class _CinemaHomeState extends State<CinemaHome> {
     _clearSearch();
     await audioSession.stop();
     api.logout();
-    if (mounted) setState(() {
-      library = null; resumeItems = []; nextUpItems = [];
-      tab = 0; search.clear(); password.clear(); error = null;
-    });
+    if (mounted) {
+      setState(() {
+        library = null; resumeItems = []; nextUpItems = [];
+        tab = 0; search.clear(); password.clear(); error = null;
+      });
+    }
   }
 
   @override
@@ -178,9 +181,11 @@ class _CinemaHomeState extends State<CinemaHome> {
   Future<void> _loadDashboard() async {
     try {
       final results = await Future.wait([api.fetchResume(), api.fetchNextUp()]);
-      if (mounted) setState(() {
-        resumeItems = results[0]; nextUpItems = results[1]; dashboardWarning = null;
-      });
+      if (mounted) {
+        setState(() {
+          resumeItems = results[0]; nextUpItems = results[1]; dashboardWarning = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => dashboardWarning = '部分首页推荐加载失败：$e');
     }
@@ -213,8 +218,11 @@ class _CinemaHomeState extends State<CinemaHome> {
     if (term.isEmpty) return;
     final offset = reset ? 0 : searchResults.length;
     setState(() {
-      if (reset) searching = true;
-      else searchMoreBusy = true;
+      if (reset) {
+        searching = true;
+      } else {
+        searchMoreBusy = true;
+      }
       searchError = null;
     });
     try {
@@ -225,8 +233,9 @@ class _CinemaHomeState extends State<CinemaHome> {
         });
       if (!mounted || version != _searchVersion) return;
       setState(() {
-        if (reset) searchResults = page.items;
-        else {
+        if (reset) {
+          searchResults = page.items;
+        } else {
           final ids = searchResults.map((i) => i.id).toSet();
           searchResults = [...searchResults, ...page.items.where((i) => ids.add(i.id))];
         }
@@ -235,10 +244,12 @@ class _CinemaHomeState extends State<CinemaHome> {
     } catch (e) {
       if (mounted && version == _searchVersion) setState(() => searchError = '服务器搜索失败：$e');
     } finally {
-      if (mounted && version == _searchVersion) setState(() {
-        searching = false;
-        searchMoreBusy = false;
-      });
+      if (mounted && version == _searchVersion) {
+        setState(() {
+          searching = false;
+          searchMoreBusy = false;
+        });
+      }
     }
   }
 
@@ -404,7 +415,7 @@ class _CinemaHomeState extends State<CinemaHome> {
       Text(title, style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: 14),
       SizedBox(height: 248, child: ListView.separated(scrollDirection: Axis.horizontal,
-        itemCount: items.length, separatorBuilder: (_context, _index) => const SizedBox(width: 18),
+        itemCount: items.length, separatorBuilder: (context, index) => const SizedBox(width: 18),
         itemBuilder: (_, index) => SizedBox(width: 150,
           child: MediaTile(api: api, item: items[index], onTap: () => openItem(items[index])))),
       ),
@@ -437,7 +448,7 @@ class MediaTile extends StatelessWidget {
       Expanded(child: Stack(fit: StackFit.expand, children: [
         ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.network(
           api.imageUrl(item.id).toString(), headers: api.mediaHeaders,
-          fit: BoxFit.cover, errorBuilder: (_context, _error, _stackTrace) => Container(
+          fit: BoxFit.cover, errorBuilder: (context, error, stackTrace) => Container(
             color: _panel, child: Icon(item.type == 'MusicAlbum' ? Icons.album : Icons.movie,
                 size: 54, color: Colors.white24)),
         )),
@@ -521,7 +532,7 @@ class _DetailPageState extends State<DetailPage> {
             SizedBox(width: 225, child: AspectRatio(aspectRatio: 2 / 3,
               child: Image.network(widget.api.imageUrl(item.id).toString(),
                 headers: widget.api.mediaHeaders,
-                fit: BoxFit.cover, errorBuilder: (_context, _error, _stackTrace) => const ColoredBox(
+                fit: BoxFit.cover, errorBuilder: (context, error, stackTrace) => const ColoredBox(
                   color: _panel, child: Icon(Icons.movie, size: 72))))),
             const SizedBox(width: 30),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

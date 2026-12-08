@@ -6,6 +6,7 @@ on:
       - fix/jellyfin-modern-auth-header
     paths:
       - source/JellyfinCinema_RC1_source.tar.xz.b64
+      - .github/workflows/materialize-source.yml
 
 permissions:
   contents: write
@@ -34,6 +35,10 @@ jobs:
           archive_bytes = lzma.decompress(base64.b64decode(encoded))
           with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:") as archive:
               archive.extractall(".", filter="data")
+
+          # The GitHub App token cannot push workflow files; add the Windows
+          # build workflow separately through the repository Contents API.
+          Path(".github/workflows/windows-build.yml").unlink(missing_ok=True)
 
           def replace_once(path, old, new):
               file = Path(path)

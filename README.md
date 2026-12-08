@@ -1,4 +1,4 @@
-# Jellyfin Cinema 1.0.0 RC1 — Windows release candidate
+# Jellyfin Cinema 1.0.0 RC2 — Windows release candidate
 
 A Windows-first Flutter/Jellyfin client focused on cinema-style browsing of films, TV series and music. This package carries forward the V0.9 implementation and adds build artifact verification and formal release gates. **It is source code, not a compiled or validated EXE.**
 
@@ -19,8 +19,8 @@ To package a **portable ZIP without the optional installer**, omit `-RequireInst
 Expected outputs **only after a successful Windows build**:
 
 - `build/windows/x64/runner/Release/` — full application directory including runtime DLLs and data.
-- `dist/Jellyfin-Cinema-1.0.0-rc.1-Windows-x64-portable.zip`
-- `dist/Jellyfin-Cinema-1.0.0-rc.1-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
+- `dist/Jellyfin-Cinema-1.0.0-rc.2-Windows-x64-portable.zip`
+- `dist/Jellyfin-Cinema-1.0.0-rc.2-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
 - `dist/SHA256SUMS.txt` — actual SHA-256 checksums of produced packages.
 
 GitHub Actions workflow: `.github/workflows/windows-build.yml`. Once committed to your GitHub repository, it can validate, build and upload the **candidate** portable archive; it does not publish a production release.

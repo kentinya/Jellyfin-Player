@@ -5,6 +5,23 @@ import 'package:http/testing.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 void main() {
+  test('refresh playback item reads current user progress before negotiation', () async {
+    final api = JellyfinApi(deviceId: 'resume', client: MockClient((request) async {
+      if (request.url.path.endsWith('AuthenticateByName')) {
+        return http.Response(jsonEncode({'AccessToken':'secret','User':{'Id':'u'}}), 200);
+      }
+      expect(request.url.queryParameters['EnableUserData'], 'true');
+      return http.Response(jsonEncode({'Id':'movie','Type':'Movie','Name':'Test',
+        'RunTimeTicks': 36000000000, 'UserData': {'PlaybackPositionTicks': 1230000000}}), 200);
+    }));
+    api.setServer('https://example.test');
+    await api.login('user', 'pw');
+    const old = JellyfinItem(id:'movie', name:'Test', type:'Movie');
+    final latest = await api.refreshPlaybackItem(old);
+    expect(latest.resumeAt, const Duration(seconds: 123));
+    api.dispose();
+  });
+
   test('PlaybackInfo negotiation preserves reverse-proxy prefix and session', () async {
     final requests = <http.Request>[];
     final api = JellyfinApi(deviceId: 'test-device', client: MockClient((request) async {

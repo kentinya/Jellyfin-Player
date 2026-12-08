@@ -1,5 +1,7 @@
 #define MyAppName "Jellyfin Cinema"
-#define MyAppVersion "1.0.0-rc.1"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0-rc.2"
+#endif
 #define MyAppExeName "jellyfin_universal_player.exe"
 [Setup]
 AppId={{B8C82F4A-784B-4F48-A8EA-1B50B29B7118}
@@ -8,7 +10,7 @@ AppVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\Jellyfin Cinema
 DefaultGroupName={#MyAppName}
 OutputDir=..\dist
-OutputBaseFilename=Jellyfin-Cinema-1.0.0-rc.1-Windows-x64-Setup
+OutputBaseFilename=Jellyfin-Cinema-{#MyAppVersion}-Windows-x64-Setup
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible

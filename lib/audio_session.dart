@@ -67,7 +67,7 @@ class AudioSession extends ChangeNotifier {
       final plan = sources.first;
       _plan = plan;
       Future<void> openUrl(Uri url) async {
-        await player.open(Media(url.toString(), httpHeaders: {'X-Emby-Token': api.token ?? ''}));
+        await player.open(Media(url.toString(), httpHeaders: api.headers));
       }
       try {
         await openUrl(plan.preferredUrl);

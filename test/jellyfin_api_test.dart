@@ -38,7 +38,9 @@ void main() {
 
     await api.login('alice', 'secret');
 
-    final authorization = sentRequest.headers['authorization']!;
+    final authorization = sentRequest.headers.entries
+        .firstWhere((entry) => entry.key.toLowerCase() == 'authorization')
+        .value;
     expect(authorization, contains('MediaBrowser'));
     expect(authorization, contains('Client="Jellyfin Cinema"'));
     expect(authorization, contains('Device="Windows Desktop"'));

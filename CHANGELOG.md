@@ -1,5 +1,15 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0-rc.3
+
+- Replace custom caption buttons with the window manager caption widget for reliable window controls.
+- Rework playback controls and track selectors into a cinematic control dock and readable track cards.
+- Raise subtitle rendering above the visible control dock and improve CJK font, outline and shadow defaults.
+- Expand Jellyfin playback capability negotiation, distinguish DirectPlay from DirectStream, and request high-bitrate source playback before transcoding.
+- Preserve Jellyfin track metadata including language, codec, channel layout, sample rate, forced/default flags, dimensions, frame rate and HDR color metadata.
+- Configure libmpv for safe automatic hardware decoding, HDR color-space signaling, automatic output channel layout and improved subtitle rendering.
+- Pass the latest resume position to PlaybackInfo and libmpv Media.start; report the actual playback method.
+
 ## 1.0.0-rc.2
 
 - Fix custom caption close hit target and flush playback progress before closing.

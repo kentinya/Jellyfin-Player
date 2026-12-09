@@ -5,7 +5,7 @@ String? localizedLanguage(String? raw) {
   final code = value.toLowerCase().replaceAll('_', '-');
   if (['und', 'unknown', 'none', 'null'].contains(code)) return null;
   const aliases = <String, String>{
-    'zh': '中文', 'chi': '中文', 'zho': '中文', 'cmn': '普通话',
+    'zh': '中文', 'chi': '中文', 'zho': '中文', 'chinese': '中文', 'cmn': '普通话', 'mandarin': '普通话', 'cantonese': '粤语',
     'zh-cn': '简体中文', 'zh-hans': '简体中文', 'zh-sg': '简体中文',
     'zh-tw': '繁体中文', 'zh-hant': '繁体中文', 'zh-hk': '繁体中文',
     'yue': '粤语', 'en': '英语', 'eng': '英语', 'english': '英语',

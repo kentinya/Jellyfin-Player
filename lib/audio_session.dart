@@ -16,15 +16,17 @@ class AudioSession extends ChangeNotifier {
   bool playing = false;
   String? error;
   Duration position = Duration.zero;
+  Duration _resumeOffset = Duration.zero;
   Duration duration = Duration.zero;
   Timer? _heartbeat;
   final List<StreamSubscription<dynamic>> _subs = [];
   int _generation = 0;
   bool _started = false;
+  String? _activePlayMethod;
   bool _disposed = false;
 
   AudioSession() {
-    _subs.add(player.stream.position.listen((value) { position = value; notifyListeners(); }));
+    _subs.add(player.stream.position.listen((value) { position = _resumeOffset + value; notifyListeners(); }));
     _subs.add(player.stream.duration.listen((value) { duration = value; notifyListeners(); }));
     _subs.add(player.stream.playing.listen((value) { playing = value; notifyListeners(); }));
     _subs.add(player.stream.completed.listen((done) {
@@ -67,19 +69,29 @@ class AudioSession extends ChangeNotifier {
       if (sources.isEmpty) throw StateError('没有可播放的音频源');
       final plan = sources.first;
       _plan = plan;
+      var usingTranscode = false;
+      _resumeOffset = Duration.zero;
+      await player.handle;
+      final nativePlayer = player.platform;
+      if (nativePlayer is NativePlayer) await nativePlayer.setProperty('audio-channels', 'auto');
       Future<void> openUrl(Uri url) async {
         await player.open(Media(url.toString(), httpHeaders: api.mediaHeaders,
-          start: latest.resumeAt > Duration.zero ? latest.resumeAt : null));
+          start: !usingTranscode && latest.resumeAt > Duration.zero ? latest.resumeAt : null));
       }
       try {
         await openUrl(plan.preferredUrl);
       } catch (_) {
         if (!plan.canFallback || plan.transcodeUrl == null) rethrow;
+        usingTranscode = true;
+        _resumeOffset = latest.resumeAt;
         await openUrl(plan.transcodeUrl!);
       }
       if (generation != _generation) return;
+      _activePlayMethod = usingTranscode ? 'Transcode' : plan.playMethod;
+      if (!usingTranscode) _resumeOffset = Duration.zero;
+      position = _resumeOffset + player.state.position;
       await api.reportPlayback('start', plan, position: latest.resumeAt > Duration.zero
-        ? latest.resumeAt : player.state.position);
+        ? latest.resumeAt : player.state.position, playMethod: _activePlayMethod);
       _started = true;
       _heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_progress()));
     } catch (e) {
@@ -92,8 +104,8 @@ class AudioSession extends ChangeNotifier {
   Future<void> _progress() async {
     if (!_started || _plan == null || _api == null) return;
     try {
-      await _api!.reportPlayback('progress', _plan!, position: player.state.position,
-        paused: !player.state.playing);
+      await _api!.reportPlayback('progress', _plan!, position: _resumeOffset + player.state.position,
+        paused: !player.state.playing, playMethod: _activePlayMethod ?? _plan!.playMethod);
     } catch (_) { /* Restore on the next heartbeat; keep playback uninterrupted. */ }
   }
 
@@ -120,7 +132,7 @@ class AudioSession extends ChangeNotifier {
     _heartbeat?.cancel(); _heartbeat = null;
     await _stopReport();
     await player.stop();
-    current = null; queue = []; controller = null; _plan = null; _api = null;
+    current = null; queue = []; controller = null; _plan = null; _api = null; _activePlayMethod = null;
     notifyListeners();
   }
   @override

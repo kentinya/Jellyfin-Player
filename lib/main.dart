@@ -775,7 +775,7 @@ class PlaybackPage extends StatefulWidget {
   State<PlaybackPage> createState() => _PlaybackPageState();
 }
 
-class _PlaybackPageState extends State<PlaybackPage> {
+class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver {
   late final Player player = Player(configuration: const PlayerConfiguration(libass: true));
   late JellyfinItem activeItem = widget.item;
   late final List<JellyfinItem> playQueue = widget.queue.isNotEmpty
@@ -799,6 +799,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   List<PlaybackPlan> sources = [];
   bool usingTranscode = false;
   bool fallbackAttempted = false;
+  bool softwareFallbackAttempted = false;
   bool sessionStarted = false;
   bool disposed = false;
   String? error;
@@ -864,12 +865,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Avoid simultaneous audio from the persistent mini-player and a video.
     unawaited(audioSession.stop());
     _flushVideoProgress = _stopAndSave;
     subscriptions.add(player.stream.playing.listen((_) => _revealControls()));
     subscriptions.add(player.stream.error.listen((message) {
-      if (plan?.canFallback == true && !fallbackAttempted && !disposed) {
+      if (opening || disposed) return;
+      if (PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
+        softwareFallbackAttempted = true;
+        PlaybackPreferences.hardwareAcceleration = false;
+        unawaited(_setEngineProperty('hwdec', 'no').then((_) => _openPlan()));
+      } else if (plan?.canFallback == true && !fallbackAttempted) {
         fallbackAttempted = true;
         unawaited(_openPlan(forceTranscode: true));
       } else if (mounted) {
@@ -957,7 +964,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (mounted) setState(() => ready = true);
     } catch (e) {
       opening = false;
-      if (!usingTranscode && selection.canFallback && !fallbackAttempted) {
+      if (PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
+        softwareFallbackAttempted = true;
+        PlaybackPreferences.hardwareAcceleration = false;
+        await _setEngineProperty('hwdec', 'no');
+        await _openPlan(forceTranscode: forceTranscode);
+      } else if (!usingTranscode && selection.canFallback && !fallbackAttempted) {
         fallbackAttempted = true;
         await _openPlan(forceTranscode: true);
       } else if (mounted) {
@@ -1005,8 +1017,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      unawaited(_report('progress'));
+    } else if (state == AppLifecycleState.resumed) {
+      _revealControls();
+    }
+  }
+
+  @override
   void dispose() {
     disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _flushVideoProgress = null;
     controlsTimer?.cancel();
     heartbeat?.cancel();
@@ -1042,6 +1064,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     freshItem = true;
     restartFromBeginning = restart;
     fallbackAttempted = false;
+    softwareFallbackAttempted = false;
     usingTranscode = false;
     sources = await widget.api.negotiateSources(activeItem);
     plan = sources.first;
@@ -1173,7 +1196,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Widget _subtitleTrackTile(BuildContext ctx, SubtitleTrack track, int number, String selectedId) {
     final metadata = usingTranscode ? null : plan?.matchTrack('Subtitle',
       title: track.title, language: track.language, codec: track.codec);
-    final name = trackName(title: track.title ?? metadata?.title ?? metadata?.displayTitle,
+    final name = trackName(title: metadata?.displayTitle ?? track.title ?? metadata?.title,
       language: track.language ?? metadata?.language, fallback: '未标注语言');
     final details = [
       if ((track.codec ?? metadata?.codec)?.isNotEmpty == true)

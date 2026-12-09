@@ -73,7 +73,6 @@ class DesktopShell extends StatefulWidget {
 }
 
 class _DesktopShellState extends State<DesktopShell> with WindowListener {
-  bool maximized = false;
   bool fullscreen = false;
   bool closing = false;
 
@@ -85,9 +84,8 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   }
 
   Future<void> _syncWindow() async {
-    final max = await windowManager.isMaximized();
     final full = await windowManager.isFullScreen();
-    if (mounted) setState(() { maximized = max; fullscreen = full; });
+    if (mounted) setState(() => fullscreen = full);
   }
 
   Future<void> _close() async {
@@ -105,10 +103,6 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   @override
   void onWindowClose() => unawaited(_close());
 
-  @override
-  void onWindowMaximize() => unawaited(_syncWindow());
-  @override
-  void onWindowUnmaximize() => unawaited(_syncWindow());
   @override
   void onWindowEnterFullScreen() => unawaited(_syncWindow());
   @override
@@ -1102,25 +1096,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     plan = choice;
     fallbackAttempted = false;
     await _openPlan();
-  }
-
-  Future<void> _chooseExternalSubtitle() async {
-    final selection = plan;
-    if (selection == null || selection.externalSubtitles.isEmpty) return;
-    final picked = await showModalBottomSheet<ExternalSubtitle>(context: context,
-      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Jellyfin 外置字幕')),
-        for (final track in selection.externalSubtitles)
-          ListTile(title: Text(track.label),
-            onTap: () => Navigator.pop(ctx, track)),
-      ])));
-    if (picked == null || !mounted) return;
-    try {
-      final content = await widget.api.downloadSubtitle(picked);
-      await player.setSubtitleTrack(SubtitleTrack.data(content, title: picked.label));
-    } catch (e) {
-      if (mounted) setState(() => error = '外置字幕加载失败：$e');
-    }
   }
 
   Future<void> _chooseAudioTrack() async {

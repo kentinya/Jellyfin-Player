@@ -126,7 +126,6 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
           child: WindowCaption(
             backgroundColor: _bg,
             brightness: Brightness.dark,
-            onClose: () => unawaited(_close()),
             title: const Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(Icons.play_circle_outline_rounded, color: _accent, size: 18),
               SizedBox(width: 9),

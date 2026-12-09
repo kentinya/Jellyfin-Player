@@ -1,4 +1,6 @@
 import 'dart:async';
+// Keep Material API consistent with the rest of the current Flutter app.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'jellyfin_api.dart';

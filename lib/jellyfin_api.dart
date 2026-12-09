@@ -330,7 +330,9 @@ class JellyfinApi {
       episodes.addAll(newItems.where((item) => item.type == 'Episode'));
       final total = (response['TotalRecordCount'] as num?)?.toInt();
       if (page.length < pageSize || newItems.isEmpty ||
-          (total != null && offset + page.length >= total)) break;
+          (total != null && offset + page.length >= total)) {
+        break;
+      }
     }
     return sortEpisodes(episodes);
   }

@@ -1647,7 +1647,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
                   onSelected: player.setRate,
                   itemBuilder: (context) => [
                     for (final speed in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
-                      PopupMenuItem(value: speed, child: Text('${speed}×')),
+                      PopupMenuItem(value: speed, child: Text('$speed×')),
                   ]),
               ]),
             ]),

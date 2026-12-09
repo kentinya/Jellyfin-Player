@@ -1288,6 +1288,25 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       ),
     );
 
+  Future<void> _chooseAudioOutput() async {
+    final devices = player.state.audioDevices;
+    final selected = player.state.audioDevice.name;
+    await showModalBottomSheet<void>(context: context, isScrollControlled: true,
+      backgroundColor: Colors.transparent, barrierColor: Colors.black87,
+      builder: (ctx) => _trackSheet(ctx, title: '音频输出', subtitle: '选择扬声器、耳机或 HDMI / AVR 设备',
+        children: [
+          _trackOption(ctx, title: '系统默认设备', detail: '跟随 Windows 当前默认输出',
+            icon: Icons.speaker_rounded, selected: selected == 'auto',
+            onTap: () async { await player.setAudioDevice(AudioDevice.auto()); if (ctx.mounted) Navigator.pop(ctx); }),
+          for (final device in devices.where((device) => device.name != 'auto'))
+            _trackOption(ctx,
+              title: device.description.isEmpty ? device.name : device.description,
+              detail: device.name, icon: Icons.surround_sound_rounded,
+              selected: selected == device.name,
+              onTap: () async { await player.setAudioDevice(device); if (ctx.mounted) Navigator.pop(ctx); }),
+        ]));
+  }
+
   Future<void> _applyEngineSetting(String value) async {
     switch (value) {
       case 'hw:on':
@@ -1493,6 +1512,18 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
                         size: 28)))),
                 if (activeItem.isAudio && playQueue.length > 1)
                   _playerRoundButton(Icons.skip_next_rounded, '下一首', _advance),
+                if (activeItem.isAudio && playQueue.length > 1)
+                  _playerRoundButton(Icons.shuffle_rounded, musicQueue.shuffle ? '关闭随机播放' : '随机播放',
+                    () => setState(() => musicQueue.shuffle = !musicQueue.shuffle)),
+                if (activeItem.isAudio && playQueue.length > 1)
+                  _playerRoundButton(musicQueue.repeat == RepeatMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded,
+                    '循环：${musicQueue.repeat.name}',
+                    () => setState(() => musicQueue.repeat =
+                      RepeatMode.values[(musicQueue.repeat.index + 1) % RepeatMode.values.length])),
+                if (activeItem.isAudio && playQueue.length > 1)
+                  _playerRoundButton(Icons.queue_music_rounded, '播放队列', _showQueue),
+                if (activeItem.type == 'Episode')
+                  _playerRoundButton(Icons.skip_next_rounded, '下一集', _advance),
                 const Spacer(),
                 _playerRoundButton(Icons.forward_10_rounded, '前进 10 秒',
                   () => player.seek(player.state.position + const Duration(seconds: 10))),
@@ -1501,10 +1532,20 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
                   _chooseSource, enabled: ready && sources.length > 1),
                 _playerRoundButton(Icons.audiotrack_rounded, '音频',
                   _chooseAudioTrack, enabled: ready),
+                _playerRoundButton(Icons.surround_sound_rounded, '音频输出设备',
+                  _chooseAudioOutput, enabled: ready),
                 if (!activeItem.isAudio)
                   _playerRoundButton(Icons.subtitles_rounded, '字幕',
                     _chooseSubtitleTrack, enabled: ready),
                 _engineSettingsMenu(),
+                PopupMenuButton<double>(
+                  tooltip: '音量', icon: const Icon(Icons.volume_up_rounded),
+                  initialValue: player.state.volume,
+                  onSelected: player.setVolume,
+                  itemBuilder: (context) => [
+                    for (final volume in [0.0, 25.0, 50.0, 75.0, 100.0])
+                      PopupMenuItem(value: volume, child: Text('${volume.round()}%')),
+                  ]),
                 PopupMenuButton<double>(
                   tooltip: '播放速度', icon: const Icon(Icons.speed_rounded),
                   onSelected: player.setRate,

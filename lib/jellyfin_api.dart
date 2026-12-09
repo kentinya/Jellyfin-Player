@@ -444,7 +444,6 @@ class JellyfinApi {
         'EnableTranscoding': true,
         'AllowVideoStreamCopy': !forceVideoTranscode,
         'AllowAudioStreamCopy': true,
-        if (forceVideoTranscode) 'AutoOpenLiveStream': false,
         'DeviceProfile': {
           'Name': 'Jellyfin Cinema · media_kit/libmpv',
           'MaxStreamingBitrate': 200000000,

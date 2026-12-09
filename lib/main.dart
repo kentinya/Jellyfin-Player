@@ -1001,6 +1001,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _backFromPlayer() async {
     await _stopAndSave();
+    // Detach while the Windows host still exists, before popping the route.
+    final controller = hdrController;
+    if (controller != null) {
+      await controller.detach();
+      hdrController = null;
+      if (mounted) setState(() => nativeSurface = false);
+      _nativeVideoVisible.value = false;
+    }
     await _leaveFullscreen();
     if (mounted) Navigator.of(context).maybePop();
   }
@@ -1185,6 +1193,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       final native = await _prepareOutput();
       if (disposed || stopReported || _appClosing) return;
       if (!native && !usingTranscode && selection.isDolbyVision) {
+        fallbackAttempted = true;
         await _fallbackDolby(selection, seekTo);
         return;
       }
@@ -1207,6 +1216,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           await _useTexture();
           if (disposed || stopReported || _appClosing) return;
           if (selection.isDolbyVision && !usingTranscode) {
+            fallbackAttempted = true;
             await _fallbackDolby(selection, seekTo);
           } else {
             await _openPlan(forceTranscode: forceTranscode, resumeOverride: seekTo);

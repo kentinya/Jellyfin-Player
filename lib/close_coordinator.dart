@@ -1,5 +1,3 @@
-import 'dart:async';
-
 /// Hide immediately; stop reports are best effort and bounded by one shared
 /// deadline, rather than waiting for each server request sequentially.
 Future<void> closeCinemaWindow({
@@ -13,7 +11,7 @@ Future<void> closeCinemaWindow({
   }
   try {
     await attempt(hide).timeout(const Duration(milliseconds: 250), onTimeout: () {});
-    await Future.wait(flush.map(attempt)).timeout(budget, onTimeout: () => <void>[]);
+    await Future.wait(flush.map(attempt)).then<void>((_) {}).timeout(budget, onTimeout: () {});
   } finally {
     await destroy();
   }

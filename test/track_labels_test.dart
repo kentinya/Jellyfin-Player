@@ -14,6 +14,9 @@ void main() {
     expect(isRealTrack('1'), isTrue);
     expect(trackName(title: '简体双语', language: 'chi', fallback: '未知'), '中文 · 简体双语');
     expect(trackName(language: 'jpn', fallback: '未知'), '日语');
+    expect(trackDisplayTitle(title: 'AAC 5.1', language: 'zho', fallback: '音轨'), 'AAC 5.1');
+    expect(trackDisplayTitle(title: 'Unknown', language: 'zho', fallback: '音轨'), '中文');
+    expect(trackDisplayTitle(displayTitle: 'Chinese - AC3', fallback: '音轨'), 'Chinese - AC3');
   });
   test('server track matching never guesses ambiguous language', () {
     const item = JellyfinItem(id: '1', name: 'Movie', type: 'Movie');

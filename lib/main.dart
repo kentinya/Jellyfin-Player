@@ -29,7 +29,9 @@ Future<void> main() async {
   MediaKit.ensureInitialized();
   await windowManager.ensureInitialized();
   await windowManager.setMinimumSize(const Size(860, 560));
-  await windowManager.setAsFrameless();
+  // Keep the real Windows non-client frame: native caption buttons use OS
+  // hit-testing and remain clickable at every DPI / resize state.
+  await windowManager.setTitle('Jellyfin Cinema · $appVersion');
   await windowManager.setPreventClose(true);
   runApp(const JellyfinCinemaApp());
 }
@@ -71,21 +73,12 @@ class DesktopShell extends StatefulWidget {
 }
 
 class _DesktopShellState extends State<DesktopShell> with WindowListener {
-  bool maximized = false;
-  bool fullscreen = false;
   bool closing = false;
 
   @override
   void initState() {
     super.initState();
     windowManager.addListener(this);
-    unawaited(_syncWindow());
-  }
-
-  Future<void> _syncWindow() async {
-    final max = await windowManager.isMaximized();
-    final full = await windowManager.isFullScreen();
-    if (mounted) setState(() { maximized = max; fullscreen = full; });
   }
 
   Future<void> _close() async {
@@ -94,8 +87,9 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     try {
       await _flushVideoProgress?.call().timeout(const Duration(seconds: 3));
       await audioSession.stop().timeout(const Duration(seconds: 3));
-    } catch (_) { /* Closing must remain available when the server is offline. */ }
-    finally {
+    } catch (_) {
+      // The native close action must remain available when the server is offline.
+    } finally {
       await windowManager.destroy();
     }
   }
@@ -104,58 +98,17 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   void onWindowClose() => unawaited(_close());
 
   @override
-  void onWindowMaximize() => unawaited(_syncWindow());
-  @override
-  void onWindowUnmaximize() => unawaited(_syncWindow());
-  @override
-  void onWindowEnterFullScreen() => unawaited(_syncWindow());
-  @override
-  void onWindowLeaveFullScreen() => unawaited(_syncWindow());
-
-  @override
   void dispose() {
     windowManager.removeListener(this);
     super.dispose();
   }
 
-  Widget _captionButton(String tooltip, IconData icon, VoidCallback action,
-      {bool close = false}) => Tooltip(
-    message: tooltip,
-    child: InkWell(
-      onTap: action,
-      hoverColor: close ? const Color(0xFFD83B42) : Colors.white12,
-      child: SizedBox(width: 46, height: 40, child: Icon(icon, size: 17)),
-    ),
-  );
-
   @override
   Widget build(BuildContext context) => Material(
     color: _bg,
     child: Column(children: [
-      if (!fullscreen) Container(
-        height: 48,
-        padding: const EdgeInsets.only(top: 8, right: 8),
-        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: _line))),
-        child: Row(children: [
-          Expanded(child: DragToMoveArea(child: Row(children: [
-            const SizedBox(width: 17),
-            const Icon(Icons.play_circle_outline_rounded, color: _accent, size: 20),
-            const SizedBox(width: 9),
-            const Text('Jellyfin Cinema · $appVersion', style: TextStyle(
-              fontSize: 12, fontWeight: FontWeight.w600, color: _muted)),
-            const Spacer(),
-          ]))),
-          _captionButton('最小化', Icons.remove_rounded,
-            () => unawaited(windowManager.minimize())),
-          _captionButton(maximized ? '还原' : '最大化',
-            maximized ? Icons.filter_none_rounded : Icons.crop_square_rounded,
-            () => unawaited(maximized ? windowManager.unmaximize() : windowManager.maximize())),
-          _captionButton('关闭', Icons.close_rounded,
-            () => unawaited(_close()), close: true),
-        ]),
-      ),
       Expanded(child: widget.child),
-      if (!fullscreen) AnimatedBuilder(animation: audioSession, builder: (context, _) =>
+      AnimatedBuilder(animation: audioSession, builder: (context, _) =>
         audioSession.current == null ? const SizedBox.shrink() : const MiniPlayer()),
     ]),
   );
@@ -1049,16 +1002,146 @@ class _PlaybackPageState extends State<PlaybackPage> {
     await _openPlan();
   }
 
+  Widget _trackTag(String label, {bool accent = false}) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: accent ? _accent.withOpacity(.14) : Colors.white.withOpacity(.055),
+      borderRadius: BorderRadius.circular(6),
+      border: Border.all(color: accent ? _accent.withOpacity(.35) : _line),
+    ),
+    child: Text(label, style: TextStyle(
+      color: accent ? _accent : _muted, fontSize: 10, fontWeight: FontWeight.w600)),
+  );
+
+  Widget _trackOption({
+    required IconData icon,
+    required String title,
+    String? language,
+    String? details,
+    bool selected = false,
+    bool isDefault = false,
+    required VoidCallback onTap,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Material(
+      color: selected ? _accent.withOpacity(.10) : const Color(0xFF202229),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        hoverColor: _accent.withOpacity(.08),
+        splashColor: _accent.withOpacity(.12),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: selected ? _accent.withOpacity(.65) : _line),
+          ),
+          child: Row(children: [
+            Container(
+              width: 40, height: 40,
+              decoration: BoxDecoration(
+                color: selected ? _accent.withOpacity(.16) : Colors.white.withOpacity(.055),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, size: 19, color: selected ? _accent : _muted),
+            ),
+            const SizedBox(width: 12),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700,
+                  color: selected ? Colors.white : const Color(0xFFE8E9ED))),
+              const SizedBox(height: 6),
+              Wrap(spacing: 6, runSpacing: 5, children: [
+                if (language != null && language.isNotEmpty && language != title)
+                  _trackTag(language),
+                if (details != null && details.isNotEmpty)
+                  Text(details, style: const TextStyle(color: _muted, fontSize: 11)),
+                if (isDefault) _trackTag('默认'),
+              ]),
+            ])),
+            const SizedBox(width: 8),
+            if (selected) const Icon(Icons.check_circle_rounded, color: _accent, size: 21)
+            else const Icon(Icons.circle_outlined, color: Color(0xFF555A66), size: 19),
+          ]),
+        ),
+      ),
+    ),
+  );
+
+  Widget _trackPickerDialog({
+    required BuildContext dialogContext,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required List<Widget> options,
+  }) => Dialog(
+    backgroundColor: const Color(0xFF191B21),
+    surfaceTintColor: Colors.transparent,
+    insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(20),
+      side: const BorderSide(color: _line),
+    ),
+    child: SizedBox(
+      width: 510,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(dialogContext).height * .78),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 21, 18, 17),
+            child: Row(children: [
+              Container(
+                width: 42, height: 42,
+                decoration: BoxDecoration(
+                  color: _accent.withOpacity(.13), borderRadius: BorderRadius.circular(12)),
+                child: Icon(icon, color: _accent, size: 21),
+              ),
+              const SizedBox(width: 13),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 3),
+                Text(subtitle, style: const TextStyle(color: _muted, fontSize: 11)),
+              ])),
+              IconButton(
+                tooltip: '关闭',
+                onPressed: () => Navigator.pop(dialogContext),
+                icon: const Icon(Icons.close_rounded, color: _muted, size: 19),
+              ),
+            ]),
+          ),
+          const Divider(height: 1, color: _line),
+          Flexible(child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            children: options,
+          )),
+        ]),
+      ),
+    ),
+  );
+
   Future<void> _chooseExternalSubtitle() async {
     final selection = plan;
     if (selection == null || selection.externalSubtitles.isEmpty) return;
-    final picked = await showModalBottomSheet<ExternalSubtitle>(context: context,
-      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Jellyfin 外置字幕')),
-        for (final track in selection.externalSubtitles)
-          ListTile(title: Text(track.label),
-            onTap: () => Navigator.pop(ctx, track)),
-      ])));
+    final picked = await showDialog<ExternalSubtitle>(
+      context: context,
+      builder: (ctx) => _trackPickerDialog(
+        dialogContext: ctx,
+        icon: Icons.closed_caption_rounded,
+        title: '外置字幕',
+        subtitle: '${selection.externalSubtitles.length} 条来自 Jellyfin 的字幕',
+        options: [
+          for (final track in selection.externalSubtitles)
+            _trackOption(
+              icon: Icons.subtitles_rounded,
+              title: track.label,
+              details: 'Jellyfin 外置字幕',
+              onTap: () => Navigator.pop(ctx, track),
+            ),
+        ],
+      ),
+    );
     if (picked == null || !mounted) return;
     try {
       final content = await widget.api.downloadSubtitle(picked);
@@ -1071,36 +1154,59 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Future<void> _chooseAudioTrack() async {
     final available = player.state.tracks.audio.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.audio.id;
-    await showModalBottomSheet<void>(context: context, isScrollControlled: true,
-      builder: (ctx) => SafeArea(child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * .75),
-        child: ListView(shrinkWrap: true, children: [
-          const ListTile(title: Text('音轨'), subtitle: Text('语言、原始名称与音频格式')),
-          ListTile(title: const Text('自动选择'), selected: selectedId == 'auto',
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => _trackPickerDialog(
+        dialogContext: ctx,
+        icon: Icons.graphic_eq_rounded,
+        title: '选择音轨',
+        subtitle: '选择当前播放使用的音频语言和格式',
+        options: [
+          _trackOption(
+            icon: Icons.auto_awesome_rounded,
+            title: '自动选择',
+            details: '由播放器自动选择合适的音轨',
+            selected: selectedId == 'auto',
             onTap: () async {
               await player.setAudioTrack(AudioTrack.auto());
               if (ctx.mounted) Navigator.pop(ctx);
-            }),
-          if (available.isEmpty) const ListTile(title: Text('当前播放流没有可切换的音轨')),
-          for (var i = 0; i < available.length; i++)
-            _audioTrackTile(ctx, available[i], i + 1, selectedId),
-        ]),
-      )));
+            },
+          ),
+          if (available.isNotEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(3, 10, 3, 10),
+              child: Text('可用音轨', style: TextStyle(
+                color: _muted, fontSize: 11, fontWeight: FontWeight.w700)),
+            ),
+            for (final track in available) _audioTrackOption(ctx, track, selectedId),
+          ] else
+            _trackEmptyState('当前播放流没有可切换的音轨'),
+        ],
+      ),
+    );
   }
 
-  Widget _audioTrackTile(BuildContext ctx, AudioTrack track, int number, String selectedId) {
+  Widget _audioTrackOption(BuildContext ctx, AudioTrack track, String selectedId) {
     final metadata = usingTranscode ? null : plan?.matchTrack('Audio',
       title: track.title, language: track.language, codec: track.codec);
-    final name = trackName(title: track.title ?? metadata?.title ?? metadata?.displayTitle,
-      language: track.language ?? metadata?.language, fallback: '未标注语言');
-    final details = trackDetails(codec: track.codec ?? metadata?.codec,
+    final language = localizedLanguage(track.language ?? metadata?.language);
+    final name = trackDisplayTitle(
+      title: track.title,
+      displayTitle: metadata?.displayTitle ?? metadata?.title,
+      language: track.language ?? metadata?.language,
+      fallback: '未标注音轨',
+    );
+    final details = trackDetails(
+      codec: track.codec ?? metadata?.codec,
       channels: track.channels ?? (track.channelscount == null ? null : '${track.channelscount} 声道'),
-      isDefault: track.isDefault == true);
-    return ListTile(
-      leading: CircleAvatar(child: Text('$number')),
-      title: Text(name), subtitle: details.isEmpty ? null : Text(details),
+    );
+    return _trackOption(
+      icon: Icons.audiotrack_rounded,
+      title: name,
+      language: language,
+      details: details.isEmpty ? null : details,
+      isDefault: track.isDefault == true,
       selected: selectedId == track.id,
-      trailing: selectedId == track.id ? const Icon(Icons.check_rounded, color: _accent) : null,
       onTap: () async {
         await player.setAudioTrack(track);
         if (ctx.mounted) Navigator.pop(ctx);
@@ -1108,43 +1214,79 @@ class _PlaybackPageState extends State<PlaybackPage> {
     );
   }
 
+  Widget _trackEmptyState(String message) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 24),
+    child: Column(children: [
+      const Icon(Icons.info_outline_rounded, color: _muted, size: 26),
+      const SizedBox(height: 9),
+      Text(message, textAlign: TextAlign.center,
+        style: const TextStyle(color: _muted, fontSize: 12)),
+    ]),
+  );
+
   Future<void> _chooseSubtitleTrack() async {
     final available = player.state.tracks.subtitle.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.subtitle.id;
-    await showModalBottomSheet<void>(context: context, isScrollControlled: true,
-      builder: (ctx) => SafeArea(child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * .75),
-        child: ListView(shrinkWrap: true, children: [
-          const ListTile(title: Text('字幕'), subtitle: Text('仅列出当前可播放的字幕轨道')),
-          ListTile(title: const Text('关闭字幕'), selected: selectedId == 'no',
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => _trackPickerDialog(
+        dialogContext: ctx,
+        icon: Icons.subtitles_rounded,
+        title: '选择字幕',
+        subtitle: '选择字幕语言、显示格式或关闭字幕',
+        options: [
+          _trackOption(
+            icon: Icons.subtitles_off_rounded,
+            title: '关闭字幕',
+            details: '不显示字幕',
+            selected: selectedId == 'no',
             onTap: () async {
               await player.setSubtitleTrack(SubtitleTrack.no());
               if (ctx.mounted) Navigator.pop(ctx);
-            }),
-          ListTile(title: const Text('自动选择'), selected: selectedId == 'auto',
+            },
+          ),
+          _trackOption(
+            icon: Icons.auto_awesome_rounded,
+            title: '自动选择',
+            details: '根据语言偏好自动选择字幕',
+            selected: selectedId == 'auto',
             onTap: () async {
               await player.setSubtitleTrack(SubtitleTrack.auto());
               if (ctx.mounted) Navigator.pop(ctx);
-            }),
-          if (available.isEmpty) const ListTile(title: Text('当前播放流没有内嵌字幕')),
-          for (var i = 0; i < available.length; i++)
-            _subtitleTrackTile(ctx, available[i], i + 1, selectedId),
-        ]),
-      )));
+            },
+          ),
+          if (available.isNotEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(3, 10, 3, 10),
+              child: Text('可用字幕', style: TextStyle(
+                color: _muted, fontSize: 11, fontWeight: FontWeight.w700)),
+            ),
+            for (final track in available) _subtitleTrackOption(ctx, track, selectedId),
+          ] else
+            _trackEmptyState('当前播放流没有可切换的内嵌字幕'),
+        ],
+      ),
+    );
   }
 
-  Widget _subtitleTrackTile(BuildContext ctx, SubtitleTrack track, int number, String selectedId) {
+  Widget _subtitleTrackOption(BuildContext ctx, SubtitleTrack track, String selectedId) {
     final metadata = usingTranscode ? null : plan?.matchTrack('Subtitle',
       title: track.title, language: track.language, codec: track.codec);
-    final name = trackName(title: track.title ?? metadata?.title ?? metadata?.displayTitle,
-      language: track.language ?? metadata?.language, fallback: '未标注语言');
-    final details = trackDetails(codec: track.codec ?? metadata?.codec,
-      isDefault: track.isDefault == true);
-    return ListTile(
-      leading: CircleAvatar(child: Text('$number')),
-      title: Text(name), subtitle: details.isEmpty ? null : Text(details),
+    final language = localizedLanguage(track.language ?? metadata?.language);
+    final name = trackDisplayTitle(
+      title: track.title,
+      displayTitle: metadata?.displayTitle ?? metadata?.title,
+      language: track.language ?? metadata?.language,
+      fallback: '未标注字幕',
+    );
+    final details = trackDetails(codec: track.codec ?? metadata?.codec);
+    return _trackOption(
+      icon: Icons.closed_caption_rounded,
+      title: name,
+      language: language,
+      details: details.isEmpty ? null : details,
+      isDefault: track.isDefault == true,
       selected: selectedId == track.id,
-      trailing: selectedId == track.id ? const Icon(Icons.check_rounded, color: _accent) : null,
       onTap: () async {
         await player.setSubtitleTrack(track);
         if (ctx.mounted) Navigator.pop(ctx);

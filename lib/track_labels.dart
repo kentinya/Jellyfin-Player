@@ -22,6 +22,21 @@ String? localizedLanguage(String? raw) {
 
 bool isRealTrack(String id) => id != 'auto' && id != 'no';
 
+String trackDisplayTitle({
+  String? title,
+  String? displayTitle,
+  String? language,
+  required String fallback,
+}) {
+  for (final candidate in [title, displayTitle]) {
+    final value = candidate?.trim();
+    if (value != null && value.isNotEmpty && value.toLowerCase() != 'unknown') {
+      return value;
+    }
+  }
+  return localizedLanguage(language) ?? fallback;
+}
+
 String trackName({String? title, String? language, required String fallback}) {
   final name = title?.trim();
   final lang = localizedLanguage(language);

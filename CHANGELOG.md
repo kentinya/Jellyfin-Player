@@ -1,5 +1,11 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0-rc.3
+
+- Restore the native Windows title bar and OS-managed caption buttons; keep progress-safe close handling without custom frameless hit testing.
+- Replace plain audio/subtitle lists with a centered dark track picker, clear language/codec metadata, default labels, and selected-track state.
+- Use consistent track display titles and increment Windows build metadata.
+
 ## 1.0.0-rc.2
 
 - Fix custom caption close hit target and flush playback progress before closing.

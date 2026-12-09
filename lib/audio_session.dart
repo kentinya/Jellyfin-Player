@@ -79,7 +79,7 @@ class AudioSession extends ChangeNotifier {
       }
       if (generation != _generation) return;
       await api.reportPlayback('start', plan, position: latest.resumeAt > Duration.zero
-        ? latest.resumeAt : player.state.position);
+        ? latest.resumeAt : player.state.position, playMethod: plan.playMethod);
       _started = true;
       _heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_progress()));
     } catch (e) {
@@ -93,7 +93,7 @@ class AudioSession extends ChangeNotifier {
     if (!_started || _plan == null || _api == null) return;
     try {
       await _api!.reportPlayback('progress', _plan!, position: player.state.position,
-        paused: !player.state.playing);
+        paused: !player.state.playing, playMethod: _plan!.playMethod);
     } catch (_) { /* Restore on the next heartbeat; keep playback uninterrupted. */ }
   }
 

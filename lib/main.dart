@@ -1110,8 +1110,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   Widget _audioTrackTile(BuildContext ctx, AudioTrack track, int number, String selectedId) {
     final metadata = usingTranscode ? null : plan?.matchTrack('Audio',
-      title: track.title, language: track.language, codec: track.codec);
-    final name = trackName(title: track.title ?? metadata?.title ?? metadata?.displayTitle,
+      title: track.title, language: track.language, codec: track.codec,
+      channelCount: track.channelscount);
+    final name = trackName(title: metadata?.displayTitle ?? track.title ?? metadata?.title,
       language: track.language ?? metadata?.language, fallback: '未标注语言');
     final details = [
       if ((track.codec ?? metadata?.codec)?.isNotEmpty == true)

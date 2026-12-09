@@ -1,4 +1,4 @@
-# Jellyfin Cinema 1.0.0 RC2 — Windows release candidate
+# Jellyfin Cinema 1.0.0 RC3 — Windows release candidate
 
 A Windows-first Flutter/Jellyfin client focused on cinema-style browsing of films, TV series and music. This package carries forward the V0.9 implementation and adds build artifact verification and formal release gates. **It is source code, not a compiled or validated EXE.**
 
@@ -19,8 +19,8 @@ To package a **portable ZIP without the optional installer**, omit `-RequireInst
 Expected outputs **only after a successful Windows build**:
 
 - `build/windows/x64/runner/Release/` — full application directory including runtime DLLs and data.
-- `dist/Jellyfin-Cinema-1.0.0-rc.2-Windows-x64-portable.zip`
-- `dist/Jellyfin-Cinema-1.0.0-rc.2-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
+- `dist/Jellyfin-Cinema-1.0.0-rc.3-Windows-x64-portable.zip`
+- `dist/Jellyfin-Cinema-1.0.0-rc.3-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
 - `dist/SHA256SUMS.txt` — actual SHA-256 checksums of produced packages.
 
 GitHub Actions workflow: `.github/workflows/windows-build.yml`. Once committed to your GitHub repository, it can validate, build and upload the **candidate** portable archive; it does not publish a production release.
@@ -35,6 +35,10 @@ the `request.App` null failure seen with older clients).
 ## Features inherited from V0.9
 
 Secure token storage, Jellyfin server sign-in, films, TV seasons/episodes, music queue and mini-player, resume/next-up, external subtitles, playback media-source negotiation, Windows shortcuts, remote search/pagination and network error classification.
+
+## Playback capability notes
+
+The client advertises common codecs and containers supported by its bundled libmpv/FFmpeg stack and requests DirectPlay / DirectStream before server transcoding. Actual eligibility remains determined by the Jellyfin server, source container, codec profile, subtitles, network bitrate and this Windows machine. Hardware decoding uses libmpv auto-safe; HDR signaling uses the renderer's target-colorspace hint and does not guarantee HDR output on every display. Multichannel output follows the active Windows audio device's capabilities; bitstream passthrough is not forced.
 
 ## Not yet verified
 

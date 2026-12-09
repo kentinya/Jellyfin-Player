@@ -47,18 +47,48 @@ void main() {
     expect(plan.mediaSourceId, 'media-id');
     expect(plan.playSessionId, 'play-session');
     expect(plan.canFallback, isTrue);
+    expect(plan.playMethod, 'DirectPlay');
     expect(plan.directUrl!.path, '/jellyfin/Videos/video-id/stream');
     expect(plan.transcodeUrl!.path, '/jellyfin/Videos/video-id/master.m3u8');
     await api.reportPlayback('start', plan, position: const Duration(seconds: 7));
     await api.reportPlayback('progress', plan, position: const Duration(seconds: 8), paused: true);
     await api.reportPlayback('stopped', plan, position: const Duration(seconds: 9));
     expect(requests.length, 5);
+    final negotiation = jsonDecode(requests[1].body) as Map<String, dynamic>;
+    final profile = negotiation['DeviceProfile'] as Map<String, dynamic>;
+    expect(negotiation['EnableDirectPlay'], true);
+    expect(negotiation['EnableDirectStream'], true);
+    expect(negotiation['AllowVideoStreamCopy'], true);
+    expect(profile['MaxStreamingBitrate'], 200000000);
+    final videoProfile = (profile['DirectPlayProfiles'] as List)
+        .cast<Map<String, dynamic>>().firstWhere((p) => p['Type'] == 'Video');
+    expect(videoProfile['VideoCodec'], contains('hevc'));
     final start = jsonDecode(requests[2].body) as Map<String, dynamic>;
     final progress = jsonDecode(requests[3].body) as Map<String, dynamic>;
     expect(start['PlaySessionId'], 'play-session');
     expect(progress['PositionTicks'], 80000000);
     expect(progress['IsPaused'], true);
     api.dispose();
+  });
+
+  test('media stream metadata identifies HDR and preserves channel details', () {
+    final video = MediaTrackInfo.fromJson({
+      'Type': 'Video', 'Codec': 'hevc', 'Profile': 'Main 10',
+      'ColorTransfer': 'smpte2084', 'ColorPrimaries': 'bt2020',
+      'VideoRange': 'HDR', 'Width': 3840, 'Height': 2160,
+      'AverageFrameRate': 23.976,
+    });
+    expect(video.isHdr, isTrue);
+    expect(video.hdrLabel, 'HDR');
+    expect(video.width, 3840);
+    expect(video.height, 2160);
+    final audio = MediaTrackInfo.fromJson({
+      'Type': 'Audio', 'Channels': 8, 'ChannelLayout': '7.1',
+      'SampleRate': 48000, 'Codec': 'truehd',
+    });
+    expect(audio.channelCount, 8);
+    expect(audio.channelLayout, '7.1');
+    expect(audio.sampleRate, 48000);
   });
 
   test('reject unexpected cross-origin playback URL', () async {

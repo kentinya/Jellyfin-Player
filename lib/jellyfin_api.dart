@@ -453,8 +453,8 @@ class JellyfinApi {
       final tracks = (source['MediaStreams'] as List<dynamic>? ?? [])
           .whereType<Map<String, dynamic>>().toList();
       final trackInfo = tracks.where((track) =>
-        (track['Type'] == 'Audio' || track['Type'] == 'Subtitle') &&
-        track['IsExternal'] != true).map(MediaTrackInfo.fromJson).toList();
+        (track['Type'] == 'Audio' || track['Type'] == 'Subtitle' || track['Type'] == 'Video')
+        .map(MediaTrackInfo.fromJson).toList();
       for (final track in tracks) {
         if (track['Type'] != 'Subtitle' || track['IsExternal'] != true) continue;
         final raw = track['DeliveryUrl']?.toString();

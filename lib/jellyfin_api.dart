@@ -10,6 +10,7 @@ class JellyfinItem {
   final String id, name, type;
   final int? year, indexNumber, parentIndexNumber;
   final String? overview, album, artist, seriesId;
+  final bool played;
   final List<String> genres;
   final int playbackPositionTicks;
   final int? runTimeTicks;
@@ -17,7 +18,7 @@ class JellyfinItem {
     required this.id, required this.name, required this.type,
     this.year, this.overview, this.album, this.artist, this.indexNumber,
     this.parentIndexNumber, this.playbackPositionTicks = 0, this.runTimeTicks,
-    this.seriesId, this.genres = const [],
+    this.seriesId, this.genres = const [], this.played = false,
   });
 
   factory JellyfinItem.fromJson(Map<String, dynamic> json) {
@@ -33,6 +34,7 @@ class JellyfinItem {
       album: json['Album'] as String?,
       artist: artists is List && artists.isNotEmpty ? artists.first.toString() : null,
       seriesId: json['SeriesId']?.toString(),
+      played: data['Played'] == true,
       genres: (json['Genres'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
       indexNumber: (json['IndexNumber'] as num?)?.toInt(),
       parentIndexNumber: (json['ParentIndexNumber'] as num?)?.toInt(),
@@ -57,6 +59,20 @@ class JellyfinItem {
       default: return type;
     }
   }
+}
+
+/// Specials (season zero) are kept distinct; missing numbers sort last.
+List<JellyfinItem> sortEpisodes(Iterable<JellyfinItem> items) {
+  final result = items.toList();
+  result.sort((a, b) {
+    final season = (a.parentIndexNumber ?? 999999).compareTo(b.parentIndexNumber ?? 999999);
+    if (season != 0) return season;
+    final episode = (a.indexNumber ?? 999999).compareTo(b.indexNumber ?? 999999);
+    if (episode != 0) return episode;
+    final name = a.name.compareTo(b.name);
+    return name != 0 ? name : a.id.compareTo(b.id);
+  });
+  return result;
 }
 
 enum JellyfinFailureKind { network, timeout, unauthorized, server, invalidResponse }
@@ -293,6 +309,30 @@ class JellyfinApi {
       if (seriesId != null) 'SeriesId': seriesId,
     });
     return _itemsFromResponse(data);
+  }
+
+  /// All accessible episodes, including other seasons. Paginate to avoid
+  /// truncating long-running series, and keep server order only as a tie-breaker.
+  Future<List<JellyfinItem>> fetchSeriesEpisodes(String seriesId) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final episodes = <JellyfinItem>[];
+    final seen = <String>{};
+    const pageSize = 200;
+    for (var offset = 0; ; offset += pageSize) {
+      final response = await _request('Shows/$seriesId/Episodes', query: {
+        'UserId': id, 'StartIndex': '$offset', 'Limit': '$pageSize',
+        'EnableUserData': 'true', 'EnableTotalRecordCount': 'true',
+        'Fields': 'Overview,RunTimeTicks,ParentId',
+      });
+      final page = _itemsFromResponse(response);
+      final newItems = page.where((item) => seen.add(item.id)).toList();
+      episodes.addAll(newItems.where((item) => item.type == 'Episode'));
+      final total = (response['TotalRecordCount'] as num?)?.toInt();
+      if (page.length < pageSize || newItems.isEmpty ||
+          (total != null && offset + page.length >= total)) break;
+    }
+    return sortEpisodes(episodes);
   }
 
   /// Returns the next episode in season/episode order, irrespective of

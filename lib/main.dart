@@ -810,6 +810,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool opening = false;
   bool stopReported = false;
   Duration pendingResume = Duration.zero;
+  Duration playbackOffset = Duration.zero;
 
   Future<void> _setEngineProperty(String name, String value) async {
     try { await player.setProperty(name, value); } catch (_) {
@@ -936,14 +937,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     opening = true;
     stopReported = false;
     usingTranscode = forceTranscode || selection.transcodeFirst;
+    playbackOffset = usingTranscode ? seekTo : Duration.zero;
     if (mounted) setState(() { ready = false; error = null; });
     try {
       // Let mpv apply its start position during opening, not an early seek
       // that can be discarded while the media is still loading.
       await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
-        start: seekTo > Duration.zero ? seekTo : null));
+        start: !usingTranscode && seekTo > Duration.zero ? seekTo : null));
       if (disposed || stopReported) return;
-      if (seekTo > Duration.zero && player.state.position < seekTo - const Duration(seconds: 2)) {
+      if (!usingTranscode && seekTo > Duration.zero && player.state.position < seekTo - const Duration(seconds: 2)) {
         try {
           await player.stream.duration.firstWhere((d) => d > Duration.zero)
             .timeout(const Duration(seconds: 3));
@@ -995,6 +997,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Duration _reportPosition() {
     final current = player.state.position;
+    if (usingTranscode) return playbackOffset + current;
     // Do not overwrite a saved nonzero position during initial buffering.
     if (pendingResume > Duration.zero && current == Duration.zero) return pendingResume;
     if (current > Duration.zero) pendingResume = Duration.zero;
@@ -1062,6 +1065,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     activeItem = restart ? target : await widget.api.refreshPlaybackItem(target);
     if (disposed) return;
     freshItem = true;
+    playbackOffset = Duration.zero;
     restartFromBeginning = restart;
     fallbackAttempted = false;
     softwareFallbackAttempted = false;

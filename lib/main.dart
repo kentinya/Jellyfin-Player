@@ -104,7 +104,10 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
       hide: windowManager.hide, destroy: windowManager.destroy,
       flush: [
         if (flushVideo != null) flushVideo,
-        if (audioSession.current != null) audioSession.stop,
+        if (audioSession.current != null) () async {
+          unawaited(audioSession.player.pause().catchError((Object _) {}));
+          await audioSession.stop();
+        },
       ],
     );
   }
@@ -1052,7 +1055,16 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         softwareFallbackAttempted = true;
         PlaybackPreferences.hardwareAcceleration = false;
         unawaited(_setEngineProperty('hwdec', 'no').then((_) => _openPlan()));
-      } else if (plan?.canFallback == true && !fallbackAttempted) {
+      } else if (plan?.isDolbyVision == true && !usingTranscode && !fallbackAttempted) {
+        fallbackAttempted = true;
+        opening = true;
+        final previous = _reportPosition();
+        unawaited(_fallbackDolby(plan!, previous).catchError((Object failure) {
+          opening = false;
+          rendererStarting = false;
+          if (mounted) setState(() => error = '$failure');
+        }));
+      } else if (plan?.canFallback == true && !usingTranscode && !fallbackAttempted) {
         fallbackAttempted = true;
         unawaited(_openPlan(forceTranscode: true));
       } else if (mounted) {
@@ -1082,7 +1094,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await WidgetsBinding.instance.endOfFrame;
     final result = await hdrController!.attach();
     if (disposed || stopReported || _appClosing) return false;
-    if (result == HdrAttachResult.attached) return true;
+    if (result == HdrAttachResult.attached) {
+      // Native attach sets its own defaults; restore the user's software decode choice.
+      if (!PlaybackPreferences.hardwareAcceleration) await _setEngineProperty('hwdec', 'no');
+      return true;
+    }
     await _useTexture();
     return false;
   }
@@ -1210,11 +1226,17 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       freshItem = false;
       restartFromBeginning = false;
       if (!sessionStarted) {
-        await widget.api.reportPlayback('start', selection,
-          position: seekTo > Duration.zero ? seekTo : player.state.position,
-          playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
-        sessionStarted = true;
+        try {
+          await widget.api.reportPlayback('start', selection,
+            position: seekTo > Duration.zero ? seekTo : player.state.position,
+            playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
+          sessionStarted = true;
+        } catch (_) {
+          // A server sync failure is not a decoder failure. Retry on the heartbeat.
+          if (mounted) setState(() => syncError = '播放进度暂时无法同步到 Jellyfin');
+        }
       }
+      if (disposed || stopReported || _appClosing) return;
       heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_report('progress')));
       opening = false;
       if (mounted) setState(() => ready = true);
@@ -1243,8 +1265,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _report(String event) async {
     final selection = plan;
-    if (selection == null || !sessionStarted || opening || stopReported) return;
+    if (selection == null || opening || stopReported || _appClosing) return;
     try {
+      if (!sessionStarted) {
+        await widget.api.reportPlayback('start', selection, position: _reportPosition(),
+          paused: !player.state.playing, playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
+        if (disposed || stopReported || plan != selection) return;
+        sessionStarted = true;
+      }
       await widget.api.reportPlayback(event, selection,
         position: _reportPosition(), paused: !player.state.playing,
         playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
@@ -1272,7 +1300,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     heartbeat?.cancel();
     heartbeat = null;
     final selection = plan;
-    if (sessionStarted && selection != null) {
+    if (selection != null && (sessionStarted || ready)) {
       sessionStarted = false;
       try {
         await widget.api.reportPlayback('stopped', selection, position: _reportPosition())

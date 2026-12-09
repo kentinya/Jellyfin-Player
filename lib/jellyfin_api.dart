@@ -666,9 +666,9 @@ class PlaybackPlan {
     return null;
   }
   bool get isHdr => videoTrack?.isHdr ?? false;
-  String get displayName => name +
-      (container == null ? '' : ' · ' + container!) +
-      (bitrate == null ? '' : ' · ' + (bitrate! / 1000000).toStringAsFixed(1) + ' Mbps');
+  String get displayName =>
+      "$name\${container == null ? '' : ' · $container'}"
+      "\${bitrate == null ? '' : ' · \${(bitrate! / 1000000).toStringAsFixed(1)} Mbps'}";
 }
 
 /// A page of search results; total can be unknown on older server versions.

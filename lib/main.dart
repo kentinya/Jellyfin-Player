@@ -1213,7 +1213,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         Padding(padding: const EdgeInsets.fromLTRB(22, 18, 16, 16),
           child: Row(children: [
             Container(width: 42, height: 42,
-              decoration: BoxDecoration(color: _accent.withOpacity(.14), borderRadius: BorderRadius.circular(13)),
+              decoration: BoxDecoration(color: _accent.withValues(alpha: .14), borderRadius: BorderRadius.circular(13)),
               child: Icon(title == '音频' ? Icons.graphic_eq_rounded : Icons.subtitles_rounded, color: _accent)),
             const SizedBox(width: 14),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1249,7 +1249,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Widget _trackOption(BuildContext ctx, {required String title, required String detail,
       required IconData icon, required bool selected, required VoidCallback onTap, int? index}) =>
     Padding(padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 4),
-      child: Material(color: selected ? _accent.withOpacity(.13) : Colors.transparent,
+      child: Material(color: selected ? _accent.withValues(alpha: .13) : Colors.transparent,
         borderRadius: BorderRadius.circular(14),
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
@@ -1259,11 +1259,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: selected ? _accent.withOpacity(.65) : Colors.white10),
+              border: Border.all(color: selected ? _accent.withValues(alpha: .65) : Colors.white10),
             ),
             child: Row(children: [
               Container(width: 38, height: 38,
-                decoration: BoxDecoration(color: Colors.white.withOpacity(.045),
+                decoration: BoxDecoration(color: Colors.white.withValues(alpha: .045),
                   borderRadius: BorderRadius.circular(11)),
                 child: Center(child: index == null
                   ? Icon(icon, color: selected ? _accent : Colors.white70, size: 19)
@@ -1406,8 +1406,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       Positioned.fill(child: IgnorePointer(child: DecoratedBox(
         decoration: BoxDecoration(gradient: LinearGradient(
           begin: Alignment.topCenter, end: Alignment.bottomCenter,
-          colors: [Colors.black.withOpacity(.36), Colors.transparent,
-            Colors.transparent, Colors.black.withOpacity(.42)],
+          colors: [Colors.black.withValues(alpha: .36), Colors.transparent,
+            Colors.transparent, Colors.black.withValues(alpha: .42)],
           stops: const [0, .20, .68, 1])),
       ))),
       Positioned(top: 0, left: 0, right: 0, child: IgnorePointer(

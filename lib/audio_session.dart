@@ -71,7 +71,9 @@ class AudioSession extends ChangeNotifier {
       _plan = plan;
       var usingTranscode = false;
       _resumeOffset = Duration.zero;
-      await player.setProperty('audio-channels', 'auto');
+      await player.handle;
+      final nativePlayer = player.platform;
+      if (nativePlayer is NativePlayer) await nativePlayer.setProperty('audio-channels', 'auto');
       Future<void> openUrl(Uri url) async {
         await player.open(Media(url.toString(), httpHeaders: api.mediaHeaders,
           start: !usingTranscode && latest.resumeAt > Duration.zero ? latest.resumeAt : null));

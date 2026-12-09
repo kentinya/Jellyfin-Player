@@ -341,7 +341,7 @@ class JellyfinApi {
   Uri imageUrl(String id, {int width = 450}) => endpoint(
       'Items/$id/Images/Primary', {'maxWidth': '$width', 'quality': '85'});
 
-  /// Direct stream only.  A later version must negotiate PlaybackInfo/transcoding.
+  /// Convenience URL for a static stream. Playback should use negotiateSources().
   Uri streamUrl(JellyfinItem item) => item.isAudio
       ? endpoint('Audio/${item.id}/stream', {'static': 'true'})
       : endpoint('Videos/${item.id}/stream', {'static': 'true'});
@@ -386,21 +386,38 @@ class JellyfinApi {
     final currentUser = userId;
     if (currentUser == null || token == null) throw StateError('请先登录');
     final result = await _request('Items/${item.id}/PlaybackInfo',
-      query: {'UserId': currentUser, 'StartTimeTicks': '0',
+      query: {'UserId': currentUser,
+        'StartTimeTicks': '${durationTicks(item.resumeAt)}',
         'IsPlayback': 'true'},
       payload: {
+        'EnableDirectPlay': true,
+        'EnableDirectStream': true,
+        'EnableTranscoding': true,
+        'AllowVideoStreamCopy': true,
+        'AllowAudioStreamCopy': true,
         'DeviceProfile': {
-          'Name': 'Jellyfin Cinema Windows',
-          'MaxStreamingBitrate': 120000000,
+          'Name': 'Jellyfin Cinema · media_kit/libmpv',
+          'MaxStreamingBitrate': 200000000,
+          'MaxStaticBitrate': 200000000,
           'DirectPlayProfiles': [
-            {'Type': 'Video', 'Container': 'mp4,mkv,webm,mov,avi,ts,m2ts'},
-            {'Type': 'Audio', 'Container': 'mp3,flac,ogg,opus,m4a,aac,wav'},
+            {
+              'Type': 'Video',
+              'Container': 'mkv,mp4,m4v,mov,webm,avi,ts,m2ts,mpeg,mpg,ogv,wmv,flv',
+              'VideoCodec': 'h264,hevc,av1,vp9,vp8,mpeg2video,mpeg4,vc1,wmv3,prores,ffv1',
+              'AudioCodec': 'aac,ac3,eac3,truehd,dts,dca,flac,opus,vorbis,mp3,alac,pcm_s16le,pcm_s24le,pcm_s32le',
+            },
+            {
+              'Type': 'Audio',
+              'Container': 'mp3,flac,ogg,opus,m4a,aac,wav,ape,alac,wma',
+              'AudioCodec': 'aac,ac3,eac3,truehd,dts,dca,flac,opus,vorbis,mp3,alac,pcm_s16le,pcm_s24le,pcm_s32le',
+            },
           ],
           'TranscodingProfiles': [
             {'Type': 'Video', 'Container': 'ts', 'Protocol': 'hls',
-             'VideoCodec': 'h264', 'AudioCodec': 'aac', 'Context': 'Streaming'},
-            {'Type': 'Audio', 'Container': 'mp3', 'AudioCodec': 'mp3',
+             'VideoCodec': 'h264', 'AudioCodec': 'aac', 'MaxAudioChannels': '8',
              'Context': 'Streaming'},
+            {'Type': 'Audio', 'Container': 'mp3', 'AudioCodec': 'mp3',
+             'MaxAudioChannels': '8', 'Context': 'Streaming'},
           ],
           'SubtitleProfiles': [
             {'Format': 'srt', 'Method': 'External'},
@@ -423,8 +440,9 @@ class JellyfinApi {
       final source = sources[i];
       final sourceId = source['Id']?.toString() ?? item.id;
       final transcode = source['TranscodingUrl']?.toString();
-      final supportsDirect = source['SupportsDirectPlay'] == true ||
-          source['SupportsDirectStream'] == true;
+      final supportsDirectPlay = source['SupportsDirectPlay'] == true;
+      final supportsDirectStream = source['SupportsDirectStream'] == true;
+      final supportsDirect = supportsDirectPlay || supportsDirectStream;
       final direct = item.isAudio
           ? endpoint('Audio/${item.id}/stream', {'static': 'true', 'mediaSourceId': sourceId})
           : endpoint('Videos/${item.id}/stream', {'static': 'true', 'mediaSourceId': sourceId});
@@ -460,6 +478,8 @@ class JellyfinApi {
         container: source['Container']?.toString(),
         bitrate: (source['Bitrate'] as num?)?.toInt(),
         playSessionId: result['PlaySessionId']?.toString(),
+        supportsDirectPlay: supportsDirectPlay,
+        supportsDirectStream: supportsDirectStream,
         directUrl: supportsDirect ? direct : null,
         transcodeUrl: transcodeUri, externalSubtitles: subtitles, tracks: trackInfo));
     }
@@ -541,17 +561,61 @@ class ExternalSubtitle {
 /// Server metadata is only used when it can be matched to an actual player track.
 class MediaTrackInfo {
   final String type;
-  final String? title, language, codec, displayTitle;
-  const MediaTrackInfo({required this.type, this.title, this.language,
-    this.codec, this.displayTitle});
-
+  final String? title, language, codec, displayTitle, profile;
+  final String? channels, channelLayout, colorSpace, colorTransfer;
+  final String? colorPrimaries, videoRange, videoRangeType, deliveryMethod;
+  final int? index, channelCount, sampleRate, bitRate, width, height;
+  final double? frameRate;
+  final bool? isDefault, isForced, isExternal;
+  const MediaTrackInfo({
+    required this.type, this.title, this.language, this.codec, this.displayTitle,
+    this.profile, this.channels, this.channelLayout, this.colorSpace,
+    this.colorTransfer, this.colorPrimaries, this.videoRange, this.videoRangeType,
+    this.deliveryMethod, this.index, this.channelCount, this.sampleRate,
+    this.bitRate, this.width, this.height, this.frameRate, this.isDefault,
+    this.isForced, this.isExternal,
+  });
   factory MediaTrackInfo.fromJson(Map<String, dynamic> json) => MediaTrackInfo(
-    type: json['Type'].toString(),
-    title: json['Title']?.toString(),
-    language: json['Language']?.toString(),
-    codec: json['Codec']?.toString(),
-    displayTitle: json['DisplayTitle']?.toString(),
+    type: json['Type']?.toString() ?? '',
+    title: json['Title']?.toString(), language: json['Language']?.toString(),
+    codec: json['Codec']?.toString(), displayTitle: json['DisplayTitle']?.toString(),
+    profile: json['Profile']?.toString(), channels: json['Channels']?.toString(),
+    channelLayout: json['ChannelLayout']?.toString(),
+    colorSpace: json['ColorSpace']?.toString(),
+    colorTransfer: json['ColorTransfer']?.toString(),
+    colorPrimaries: json['ColorPrimaries']?.toString(),
+    videoRange: json['VideoRange']?.toString(),
+    videoRangeType: json['VideoRangeType']?.toString(),
+    deliveryMethod: json['DeliveryMethod']?.toString(),
+    index: (json['Index'] as num?)?.toInt(),
+    channelCount: (json['Channels'] as num?)?.toInt(),
+    sampleRate: (json['SampleRate'] as num?)?.toInt(),
+    bitRate: (json['BitRate'] as num?)?.toInt(),
+    width: (json['Width'] as num?)?.toInt(),
+    height: (json['Height'] as num?)?.toInt(),
+    frameRate: (json['AverageFrameRate'] as num?)?.toDouble() ??
+        (json['RealFrameRate'] as num?)?.toDouble(),
+    isDefault: json['IsDefault'] as bool?,
+    isForced: json['IsForced'] as bool?,
+    isExternal: json['IsExternal'] as bool?,
   );
+  bool get isHdr {
+    final transfer = (colorTransfer ?? '').toLowerCase();
+    final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
+    final p = (profile ?? '').toLowerCase();
+    return transfer.contains('smpte2084') || transfer.contains('pq') ||
+        transfer.contains('arib-std-b67') || transfer.contains('hlg') ||
+        range.contains('hdr') || range.contains('dolby') ||
+        p.contains('dolby vision') || p.contains('hdr10');
+  }
+  String get hdrLabel {
+    final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
+    final transfer = (colorTransfer ?? '').toLowerCase();
+    if (range.contains('dolby') || (profile ?? '').toLowerCase().contains('dolby')) return 'Dolby Vision';
+    if (transfer.contains('arib') || transfer.contains('hlg')) return 'HLG';
+    if ((profile ?? '').toLowerCase().contains('hdr10+')) return 'HDR10+';
+    return 'HDR';
+  }
 }
 
 class PlaybackPlan {
@@ -563,12 +627,15 @@ class PlaybackPlan {
   final Uri? directUrl, transcodeUrl;
   final List<ExternalSubtitle> externalSubtitles;
   final List<MediaTrackInfo> tracks;
+  final bool supportsDirectPlay, supportsDirectStream;
   const PlaybackPlan({required this.item, required this.mediaSourceId,
     this.name = '默认媒体源', this.container, this.bitrate,
     this.playSessionId, this.directUrl, this.transcodeUrl,
-    this.externalSubtitles = const [], this.tracks = const []});
+    this.externalSubtitles = const [], this.tracks = const [],
+    this.supportsDirectPlay = false, this.supportsDirectStream = false});
 
-  MediaTrackInfo? matchTrack(String type, {String? title, String? language, String? codec}) {
+  MediaTrackInfo? matchTrack(String type, {String? title, String? language,
+      String? codec, int? channelCount}) {
     final sameType = tracks.where((t) => t.type == type);
     if (title != null && title.trim().isNotEmpty) {
       final matches = sameType.where((t) => t.title == title || t.displayTitle == title).toList();
@@ -576,15 +643,32 @@ class PlaybackPlan {
     }
     final lang = localizedLanguage(language);
     if (lang == null) return null;
-    final matches = sameType.where((t) => localizedLanguage(t.language) == lang &&
-      (codec == null || t.codec == null || t.codec!.toLowerCase() == codec.toLowerCase())).toList();
+    final matches = sameType.where((t) =>
+      localizedLanguage(t.language) == lang &&
+      (codec == null || t.codec == null || t.codec!.toLowerCase() == codec.toLowerCase()) &&
+      (channelCount == null || t.channelCount == null || t.channelCount == channelCount)).toList();
     return matches.length == 1 ? matches.single : null;
   }
   Uri get preferredUrl => directUrl ?? transcodeUrl!;
   bool get transcodeFirst => directUrl == null;
   bool get canFallback => directUrl != null && transcodeUrl != null;
-  String get displayName => '$name${container == null ? '' : ' · $container'}'
-      '${bitrate == null ? '' : ' · ${(bitrate! / 1000000).toStringAsFixed(1)} Mbps'}';
+  String get playMethod => supportsDirectPlay || (directUrl != null && !supportsDirectStream)
+      ? 'DirectPlay' : supportsDirectStream ? 'DirectStream' : 'Transcode';
+  String get playMethodLabel => switch (playMethod) {
+    'DirectPlay' => '原画直放',
+    'DirectStream' => '无损封装',
+    _ => '服务器转码',
+  };
+  MediaTrackInfo? get videoTrack {
+    for (final track in tracks) {
+      if (track.type == 'Video') return track;
+    }
+    return null;
+  }
+  bool get isHdr => videoTrack?.isHdr ?? false;
+  String get displayName => name +
+      (container == null ? '' : ' · ' + container!) +
+      (bitrate == null ? '' : ' · ' + (bitrate! / 1000000).toStringAsFixed(1) + ' Mbps');
 }
 
 /// A page of search results; total can be unknown on older server versions.

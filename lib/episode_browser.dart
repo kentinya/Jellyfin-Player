@@ -66,9 +66,13 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
       if (!positionedCurrent && widget.current != null) {
         positionedCurrent = true;
         final index = items.indexWhere((item) => item.id == widget.current!.id);
-        if (index >= 0) WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && scroll.hasClients) scroll.jumpTo((index * 96.0).clamp(0.0, scroll.position.maxScrollExtent).toDouble());
-        });
+        if (index >= 0) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && scroll.hasClients) {
+              scroll.jumpTo((index * 96.0).clamp(0.0, scroll.position.maxScrollExtent).toDouble());
+            }
+          });
+        }
       }
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),

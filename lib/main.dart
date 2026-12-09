@@ -934,7 +934,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (selection == null || disposed) return;
     final target = forceTranscode ? selection.transcodeUrl : selection.preferredUrl;
     if (target == null) throw StateError('当前没有可用转码地址');
-    final previous = player.state.position;
     final seekTo = restartFromBeginning ? Duration.zero :
         (!freshItem ? _reportPosition() : activeItem.resumeAt);
     pendingResume = seekTo;

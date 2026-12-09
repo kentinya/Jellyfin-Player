@@ -813,7 +813,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Duration playbackOffset = Duration.zero;
 
   Future<void> _setEngineProperty(String name, String value) async {
-    try { await player.setProperty(name, value); } catch (_) {
+    try {
+      await player.handle;
+      final platform = player.platform;
+      if (platform is NativePlayer) await platform.setProperty(name, value);
+    } catch (_) {
       // Optional libmpv properties vary by bundled renderer/build.
     }
   }

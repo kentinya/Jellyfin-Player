@@ -605,13 +605,13 @@ class MediaTrackInfo {
     final p = (profile ?? '').toLowerCase();
     return transfer.contains('smpte2084') || transfer.contains('pq') ||
         transfer.contains('arib-std-b67') || transfer.contains('hlg') ||
-        range.contains('hdr') || range.contains('dolby') ||
+        range.contains('hdr') || range.contains('dolby') || range.contains('dovi') ||
         p.contains('dolby vision') || p.contains('hdr10');
   }
   String get hdrLabel {
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
     final transfer = (colorTransfer ?? '').toLowerCase();
-    if (range.contains('dolby') || (profile ?? '').toLowerCase().contains('dolby')) return 'Dolby Vision';
+    if (range.contains('dolby') || range.contains('dovi') || (profile ?? '').toLowerCase().contains('dolby')) return 'Dolby Vision';
     if (transfer.contains('arib') || transfer.contains('hlg')) return 'HLG';
     if ((profile ?? '').toLowerCase().contains('hdr10+')) return 'HDR10+';
     return 'HDR';

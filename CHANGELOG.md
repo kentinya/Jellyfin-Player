@@ -1,5 +1,12 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0-rc.4
+
+- Unify native fullscreen and player chrome state; one action enters fullscreen and exit restores the previous normal/maximized window.
+- Add double-click, F/F11 and Esc shortcuts and a fullscreen exit icon.
+- Add a live playback information panel using actual libmpv properties, with source metadata presented separately.
+- Add direct season/episode browsing in series details and in-player episode switching; display episode thumbnails, watch progress and current selection.
+
 ## 1.0.0-rc.3
 
 - Replace custom caption buttons with the window manager caption widget for reliable window controls.

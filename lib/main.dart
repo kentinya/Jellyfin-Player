@@ -11,6 +11,9 @@ import 'session_store.dart';
 import 'queue_controller.dart';
 import 'app_version.dart';
 import 'track_labels.dart';
+import 'fullscreen_controller.dart';
+import 'episode_browser.dart';
+import 'playback_info.dart';
 
 const _bg = Color(0xFF101115);
 const _panel = Color(0xFF191B21);
@@ -73,20 +76,20 @@ class DesktopShell extends StatefulWidget {
 }
 
 class _DesktopShellState extends State<DesktopShell> with WindowListener {
-  bool fullscreen = false;
+  bool get fullscreen => cinemaFullscreen.value;
   bool closing = false;
 
   @override
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    cinemaFullscreen.addListener(_fullscreenChanged);
     unawaited(_syncWindow());
   }
 
-  Future<void> _syncWindow() async {
-    final full = await windowManager.isFullScreen();
-    if (mounted) setState(() => fullscreen = full);
-  }
+  Future<void> _syncWindow() => cinemaFullscreen.syncNative();
+
+  void _fullscreenChanged() { if (mounted) setState(() {}); }
 
   Future<void> _close() async {
     if (closing) return;
@@ -111,6 +114,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   @override
   void dispose() {
     windowManager.removeListener(this);
+    cinemaFullscreen.removeListener(_fullscreenChanged);
     super.dispose();
   }
 
@@ -674,7 +678,10 @@ class _CollectionPageState extends State<CollectionPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(widget.item.name), backgroundColor: _bg),
-    body: FutureBuilder<List<JellyfinItem>>(future: future, builder: (context, snapshot) {
+    body: widget.item.type == 'Season' ? EpisodeBrowser(api: widget.api,
+      load: () => widget.api.children(widget.item), onSelect: (episode) =>
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlaybackPage(api: widget.api, item: episode)))) :
+    FutureBuilder<List<JellyfinItem>>(future: future, builder: (context, snapshot) {
       if (snapshot.connectionState != ConnectionState.done) {
         return const Center(child: CircularProgressIndicator());
       }
@@ -719,6 +726,26 @@ class _DetailPageState extends State<DetailPage> {
     body: FutureBuilder<JellyfinItem>(future: detail, builder: (context, snapshot) {
       // An unavailable details endpoint must not prevent opening the item.
       final item = snapshot.data ?? widget.item;
+      if (item.type == 'Series' || item.type == 'Season') {
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(padding: const EdgeInsets.fromLTRB(28, 20, 28, 12), child: Row(children: [
+            ClipRRect(borderRadius: BorderRadius.circular(8), child: SizedBox(width: 76, height: 108,
+              child: Image.network(widget.api.imageUrl(item.id).toString(), headers: widget.api.mediaHeaders,
+                fit: BoxFit.cover, errorBuilder: (context, error, stack) => const ColoredBox(color: _panel, child: Icon(Icons.tv))))),
+            const SizedBox(width: 18),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(item.name, style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 8),
+              Text(item.overview ?? item.subtitle, maxLines: 3, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: _muted)),
+            ])),
+          ])),
+          Expanded(child: EpisodeBrowser(api: widget.api,
+            load: () => item.type == 'Series' ? widget.api.fetchSeriesEpisodes(item.id) : widget.api.children(item),
+            onSelect: (episode) => Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
+              PlaybackPage(api: widget.api, item: episode))))),
+        ]);
+      }
       return SingleChildScrollView(child: Padding(padding: const EdgeInsets.all(28),
         child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1000), child: Row(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -861,16 +888,64 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     });
   }
 
+  Future<void> _leaveFullscreen() async {
+    try { await cinemaFullscreen.set(false); } catch (_) { /* A native window may already be closing. */ }
+  }
+
+  void _fullscreenChanged() {
+    if (!mounted) return;
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_applySubtitleSafeArea());
+    });
+  }
+
   Future<void> _backFromPlayer() async {
     await _stopAndSave();
-    if (await windowManager.isFullScreen()) await windowManager.setFullScreen(false);
+    await _leaveFullscreen();
     if (mounted) Navigator.of(context).maybePop();
+  }
+
+  Future<T?> _sidePanel<T>(Widget child, {double width = 490}) {
+    _revealControls();
+    return showDialog<T>(context: context, barrierColor: Colors.black45,
+      builder: (ctx) => Dialog(alignment: Alignment.centerRight,
+        insetPadding: const EdgeInsets.all(16),
+        backgroundColor: const Color(0xFF171920),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: SizedBox(width: width, height: MediaQuery.sizeOf(ctx).height * .86, child: child)));
+  }
+
+  Future<void> _showPlaybackInfo() async {
+    if (!ready || opening || advancing) return;
+    await _sidePanel<void>(PlaybackInfoPanel(player: player, plan: plan, transcoding: usingTranscode));
+    if (mounted) _revealControls();
+  }
+
+  Future<void> _chooseEpisode() async {
+    final current = activeItem;
+    if (current.type != 'Episode' || current.seriesId == null || opening || advancing || !ready) return;
+    final choice = await _sidePanel<JellyfinItem>(Builder(builder: (ctx) => Column(children: [
+      Padding(padding: const EdgeInsets.fromLTRB(20, 14, 12, 12), child: Row(children: [
+        const Expanded(child: Text('选集', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+        IconButton(tooltip: '关闭', onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close)),
+      ])),
+      Expanded(child: EpisodeBrowser(api: widget.api, current: current,
+        load: () => widget.api.fetchSeriesEpisodes(current.seriesId!),
+        onSelect: (episode) => Navigator.pop(ctx, episode))),
+    ])), width: 530);
+    if (choice == null || choice.id == activeItem.id || !mounted || opening || advancing) return;
+    setState(() => advancing = true);
+    try { await _switchTo(choice); }
+    catch (e) { if (mounted) setState(() => error = '切换剧集失败：$e'); }
+    finally { if (mounted) { setState(() => advancing = false); _revealControls(); } }
   }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    cinemaFullscreen.addListener(_fullscreenChanged);
     // Avoid simultaneous audio from the persistent mini-player and a video.
     unawaited(audioSession.stop());
     _flushVideoProgress = _stopAndSave;
@@ -909,7 +984,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _advance({bool backwards = false, bool completed = false}) async {
-    if (advancing || disposed) return;
+    if (advancing || disposed || opening) return;
     advancing = true;
     try {
       JellyfinItem? target;
@@ -1035,6 +1110,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   void dispose() {
     disposed = true;
     WidgetsBinding.instance.removeObserver(this);
+    cinemaFullscreen.removeListener(_fullscreenChanged);
+    if (cinemaFullscreen.value || cinemaFullscreen.transitioning) unawaited(_leaveFullscreen());
     _flushVideoProgress = null;
     controlsTimer?.cancel();
     heartbeat?.cancel();
@@ -1060,20 +1137,24 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _switchTo(JellyfinItem target, {bool restart = false}) async {
+    final nextItem = restart ? target : await widget.api.refreshPlaybackItem(target);
+    if (disposed) return;
+    final nextSources = await widget.api.negotiateSources(nextItem);
+    if (disposed) return;
     if (sessionStarted && plan != null) {
       try { await widget.api.reportPlayback('stopped', plan!,
         position: _reportPosition(), playMethod: usingTranscode ? 'Transcode' : plan!.playMethod); } catch (_) { /* best effort */ }
     }
     sessionStarted = false;
-    activeItem = restart ? target : await widget.api.refreshPlaybackItem(target);
     if (disposed) return;
+    activeItem = nextItem;
     freshItem = true;
     playbackOffset = Duration.zero;
     restartFromBeginning = restart;
     fallbackAttempted = false;
     softwareFallbackAttempted = false;
     usingTranscode = false;
-    sources = await widget.api.negotiateSources(activeItem);
+    sources = nextSources;
     plan = sources.first;
     if (mounted) setState(() { error = null; ready = false; });
     await _openPlan();
@@ -1383,8 +1464,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     const SingleActivator(LogicalKeyboardKey.arrowDown): () => unawaited(player.setVolume(
       (player.state.volume - 5).clamp(0, 100).toDouble())),
     const SingleActivator(LogicalKeyboardKey.f11): () => unawaited(_toggleFullscreen()),
+    const SingleActivator(LogicalKeyboardKey.keyF): () => unawaited(_toggleFullscreen()),
+    const SingleActivator(LogicalKeyboardKey.keyI): () => unawaited(_showPlaybackInfo()),
+    const SingleActivator(LogicalKeyboardKey.keyE): () => unawaited(_chooseEpisode()),
     const SingleActivator(LogicalKeyboardKey.escape): () async {
-      if (await windowManager.isFullScreen()) await windowManager.setFullScreen(false);
+      await _leaveFullscreen();
       _revealControls();
     },
   }, child: Focus(autofocus: true, child: Scaffold(
@@ -1408,6 +1492,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             ])),
           )
         : Video(controller: video, fit: BoxFit.contain, controls: NoVideoControls)),
+      Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.translucent,
+        onTap: _revealControls, onDoubleTap: _toggleFullscreen)),
       Positioned.fill(child: IgnorePointer(child: DecoratedBox(
         decoration: BoxDecoration(gradient: LinearGradient(
           begin: Alignment.topCenter, end: Alignment.bottomCenter,
@@ -1438,7 +1524,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
                 const SizedBox(width: 8), _statusPill(plan!.videoTrack!.hdrLabel, Icons.hdr_on_rounded),
               ],
               const SizedBox(width: 8),
-              _playerRoundButton(Icons.fullscreen_rounded, '全屏', _toggleFullscreen),
+              _playerRoundButton(Icons.info_outline_rounded, '播放信息 (I)', _showPlaybackInfo, enabled: ready),
+              _playerRoundButton(cinemaFullscreen.value ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                cinemaFullscreen.value ? '退出全屏 (Esc)' : '全屏 (F / F11)', _toggleFullscreen),
             ]),
           )),
         ),
@@ -1468,7 +1556,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
                   _statusPill(plan?.displayName ?? '默认媒体源', Icons.movie_outlined),
                   const SizedBox(width: 8),
                   if (player.state.videoParams.w != null)
-                    _statusPill('\${player.state.videoParams.w} × \${player.state.videoParams.h}', Icons.aspect_ratio_rounded),
+                    _statusPill('${player.state.videoParams.w} × ${player.state.videoParams.h}', Icons.aspect_ratio_rounded),
                   const SizedBox(width: 8),
                   _statusPill(PlaybackPreferences.hardwareAcceleration ? '硬件解码：自动' : '软件解码',
                     Icons.memory_rounded),
@@ -1527,8 +1615,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
                       RepeatMode.values[(musicQueue.repeat.index + 1) % RepeatMode.values.length])),
                 if (activeItem.isAudio && playQueue.length > 1)
                   _playerRoundButton(Icons.queue_music_rounded, '播放队列', _showQueue),
-                if (activeItem.type == 'Episode')
-                  _playerRoundButton(Icons.skip_next_rounded, '下一集', _advance),
+                if (activeItem.type == 'Episode') ...[
+                  _playerRoundButton(Icons.skip_next_rounded, '下一集', _advance, enabled: ready && !advancing),
+                  _playerRoundButton(Icons.video_library_outlined, '选集 (E)', _chooseEpisode,
+                    enabled: ready && !advancing && activeItem.seriesId != null),
+                ],
                 const Spacer(),
                 _playerRoundButton(Icons.forward_10_rounded, '前进 10 秒',
                   () => player.seek(player.state.position + const Duration(seconds: 10))),
@@ -1556,7 +1647,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
                   onSelected: player.setRate,
                   itemBuilder: (context) => [
                     for (final speed in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
-                      PopupMenuItem(value: speed, child: Text('\${speed}×')),
+                      PopupMenuItem(value: speed, child: Text('$speed×')),
                   ]),
               ]),
             ]),
@@ -1586,7 +1677,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _toggleFullscreen() async {
     _revealControls();
-    await windowManager.setFullScreen(!(await windowManager.isFullScreen()));
+    try { await cinemaFullscreen.toggle(); }
+    catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('全屏切换失败，请重试'))); }
   }
 }
 

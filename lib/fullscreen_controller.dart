@@ -1,11 +1,39 @@
 import 'package:flutter/widgets.dart';
 import 'package:window_manager/window_manager.dart';
 
+abstract class FullscreenWindow {
+  Future<bool> isFullScreen();
+  Future<bool> isMaximized();
+  Future<Rect> getBounds();
+  Future<void> setBounds(Rect bounds);
+  Future<void> maximize();
+  Future<void> unmaximize();
+  Future<void> setFullScreen(bool value);
+}
+
+class NativeFullscreenWindow implements FullscreenWindow {
+  const NativeFullscreenWindow();
+  @override
+  Future<bool> isFullScreen() => windowManager.isFullScreen();
+  @override
+  Future<bool> isMaximized() => windowManager.isMaximized();
+  @override
+  Future<Rect> getBounds() => windowManager.getBounds();
+  @override
+  Future<void> setBounds(Rect bounds) => windowManager.setBounds(bounds);
+  @override
+  Future<void> maximize() => windowManager.maximize();
+  @override
+  Future<void> unmaximize() => windowManager.unmaximize();
+  @override
+  Future<void> setFullScreen(bool value) => windowManager.setFullScreen(value);
+}
+
 /// One source of truth for the player and application chrome. The native
 /// transition is serialized, and the prior normal/maximized state is restored.
 class CinemaFullscreen extends ValueNotifier<bool> {
-  CinemaFullscreen({WindowManager? window}) : _window = window ?? windowManager, super(false);
-  final WindowManager _window;
+  CinemaFullscreen({FullscreenWindow? window}) : _window = window ?? const NativeFullscreenWindow(), super(false);
+  final FullscreenWindow _window;
   Future<void> _operation = Future.value();
   bool transitioning = false;
   int _revision = 0;
@@ -69,11 +97,20 @@ class CinemaFullscreen extends ValueNotifier<bool> {
           await _waitMaximized(true);
         }
         await _window.setFullScreen(true);
+        for (var i = 0; i < 15 && !await _window.isFullScreen(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        }
         if (!await _window.isFullScreen()) {
           throw StateError('Windows 未进入全屏');
         }
       } else {
-        if (actual) await _window.setFullScreen(false);
+        if (actual) {
+          await _window.setFullScreen(false);
+          for (var i = 0; i < 15 && await _window.isFullScreen(); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 30));
+          }
+          if (await _window.isFullScreen()) throw StateError('Windows 未退出全屏');
+        }
         await _restoreWindow();
         value = false;
       }

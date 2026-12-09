@@ -18,6 +18,11 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
   late Future<List<JellyfinItem>> future = widget.load();
   int? selectedSeason;
   bool seasonChosen = false;
+  bool positionedCurrent = false;
+  final scroll = ScrollController();
+
+  @override
+  void dispose() { scroll.dispose(); super.dispose(); }
 
   String _seasonName(int? number) => number == null ? '其他剧集' :
       number == 0 ? '特别篇' : '第 $number 季';
@@ -56,6 +61,13 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
           groups.keys.firstWhere((key) => key != null && key > 0, orElse: () => groups.keys.first);
       final items = groups[season]!;
       final colors = Theme.of(context).colorScheme;
+      if (!positionedCurrent && widget.current != null) {
+        positionedCurrent = true;
+        final index = items.indexWhere((item) => item.id == widget.current!.id);
+        if (index >= 0) WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && scroll.hasClients) scroll.jumpTo((index * 96.0).clamp(0.0, scroll.position.maxScrollExtent).toDouble());
+        });
+      }
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
           child: SingleChildScrollView(scrollDirection: Axis.horizontal,
@@ -66,11 +78,12 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                     onSelected: (_) => setState(() {
                       selectedSeason = entry.key;
                       seasonChosen = true;
+                      if (scroll.hasClients) scroll.jumpTo(0);
                     }))),
             ]))),
         Padding(padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
           child: Text('${items.length} 集', style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12))),
-        Expanded(child: ListView.builder(key: ValueKey(season), padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        Expanded(child: ListView.builder(key: ValueKey(season), controller: scroll, itemExtent: 96, padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
           itemCount: items.length, itemBuilder: (context, index) {
             final item = items[index];
             final current = item.id == widget.current?.id;
@@ -96,7 +109,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                     const SizedBox(width: 14),
                     Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text('${item.indexNumber == null ? '' : '第 ${item.indexNumber} 集  ·  '}${item.name}',
-                        maxLines: 2, overflow: TextOverflow.ellipsis,
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontWeight: FontWeight.w600, color: current ? colors.primary : null)),
                       const SizedBox(height: 5),
                       Text(current ? '正在播放' : _progress(item),

@@ -917,13 +917,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _showPlaybackInfo() async {
+    if (!ready || opening || advancing) return;
     await _sidePanel<void>(PlaybackInfoPanel(player: player, plan: plan, transcoding: usingTranscode));
     if (mounted) _revealControls();
   }
 
   Future<void> _chooseEpisode() async {
     final current = activeItem;
-    if (current.seriesId == null || opening || advancing) return;
+    if (current.type != 'Episode' || current.seriesId == null || opening || advancing || !ready) return;
     final choice = await _sidePanel<JellyfinItem>(Builder(builder: (ctx) => Column(children: [
       Padding(padding: const EdgeInsets.fromLTRB(20, 14, 12, 12), child: Row(children: [
         const Expanded(child: Text('选集', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
@@ -983,7 +984,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _advance({bool backwards = false, bool completed = false}) async {
-    if (advancing || disposed) return;
+    if (advancing || disposed || opening) return;
     advancing = true;
     try {
       JellyfinItem? target;
@@ -1136,20 +1137,24 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _switchTo(JellyfinItem target, {bool restart = false}) async {
+    final nextItem = restart ? target : await widget.api.refreshPlaybackItem(target);
+    if (disposed) return;
+    final nextSources = await widget.api.negotiateSources(nextItem);
+    if (disposed) return;
     if (sessionStarted && plan != null) {
       try { await widget.api.reportPlayback('stopped', plan!,
         position: _reportPosition(), playMethod: usingTranscode ? 'Transcode' : plan!.playMethod); } catch (_) { /* best effort */ }
     }
     sessionStarted = false;
-    activeItem = restart ? target : await widget.api.refreshPlaybackItem(target);
     if (disposed) return;
+    activeItem = nextItem;
     freshItem = true;
     playbackOffset = Duration.zero;
     restartFromBeginning = restart;
     fallbackAttempted = false;
     softwareFallbackAttempted = false;
     usingTranscode = false;
-    sources = await widget.api.negotiateSources(activeItem);
+    sources = nextSources;
     plan = sources.first;
     if (mounted) setState(() { error = null; ready = false; });
     await _openPlan();

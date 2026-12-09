@@ -28,4 +28,27 @@ void main() {
     expect(episodes[1].played, true);
     api.dispose();
   });
+  test('long series is paginated without duplicates', () async {
+    final offsets = <String>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      if (request.url.path.endsWith('AuthenticateByName')) {
+        return http.Response(jsonEncode({'AccessToken':'token','User':{'Id':'u'}}), 200);
+      }
+      final offset = request.url.queryParameters['StartIndex']!;
+      offsets.add(offset);
+      final start = int.parse(offset);
+      final items = List.generate(start == 0 ? 200 : 2, (index) => {
+        'Id':'${start + index}', 'Type':'Episode', 'Name':'Episode ${start + index}',
+        'ParentIndexNumber':1, 'IndexNumber':start + index,
+      });
+      return http.Response(jsonEncode({'Items':items,'TotalRecordCount':202}), 200);
+    }));
+    api.setServer('https://example.test');
+    await api.login('user','password');
+    final episodes = await api.fetchSeriesEpisodes('long');
+    expect(offsets, ['0','200']);
+    expect(episodes.length, 202);
+    expect(episodes.last.id, '201');
+    api.dispose();
+  });
 }

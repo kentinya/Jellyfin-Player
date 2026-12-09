@@ -806,6 +806,12 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Duration pendingResume = Duration.zero;
   Duration playbackOffset = Duration.zero;
 
+  bool _isHardwareDecodeError(Object error) {
+    final message = error.toString().toLowerCase();
+    return ['hwdec', 'hardware decoder', 'd3d11', 'dxva', 'nvdec', 'amf',
+      'failed to create decoder', 'failed to initialize decoder'].any(message.contains);
+  }
+
   Future<void> _setEngineProperty(String name, String value) async {
     try {
       await player.handle;
@@ -871,7 +877,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     subscriptions.add(player.stream.playing.listen((_) => _revealControls()));
     subscriptions.add(player.stream.error.listen((message) {
       if (opening || disposed) return;
-      if (PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
+      if (_isHardwareDecodeError(message) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
         softwareFallbackAttempted = true;
         PlaybackPreferences.hardwareAcceleration = false;
         unawaited(_setEngineProperty('hwdec', 'no').then((_) => _openPlan()));
@@ -964,7 +970,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (mounted) setState(() => ready = true);
     } catch (e) {
       opening = false;
-      if (PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
+      if (_isHardwareDecodeError(e) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
         softwareFallbackAttempted = true;
         PlaybackPreferences.hardwareAcceleration = false;
         await _setEngineProperty('hwdec', 'no');

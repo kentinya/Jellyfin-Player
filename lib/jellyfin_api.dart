@@ -579,7 +579,7 @@ class MediaTrackInfo {
     type: json['Type']?.toString() ?? '',
     title: json['Title']?.toString(), language: json['Language']?.toString(),
     codec: json['Codec']?.toString(), displayTitle: json['DisplayTitle']?.toString(),
-    profile: json['Profile']?.toString(), channels: json['Channels']?.toString(),
+    profile: json['Profile']?.toString(), channels: json['ChannelLayout']?.toString(),
     channelLayout: json['ChannelLayout']?.toString(),
     colorSpace: json['ColorSpace']?.toString(),
     colorTransfer: json['ColorTransfer']?.toString(),

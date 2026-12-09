@@ -15,6 +15,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
 if ($versionLine -notmatch '^version:\s*([^+\s]+)\+(\d+)\s*$') { throw 'Invalid pubspec version' }
 $version = $Matches[1]
+Copy-Item -LiteralPath (Join-Path (Get-Location) 'THIRD_PARTY_NOTICES.md') -Destination $release -Force
 $archive = Join-Path $out "Jellyfin-Cinema-$version-Windows-x64-portable.zip"
 if (Test-Path $archive) { Remove-Item $archive -Force }
 Compress-Archive -Path (Join-Path $release '*') -DestinationPath $archive -CompressionLevel Optimal

@@ -1,5 +1,11 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0-rc.5
+
+- Experimental native mpv gpu-next surface with a newer Windows libmpv; detect Dolby Vision sources and request server video conversion when native output cannot start. The output is HDR/SDR mapped, not certified Dolby Vision passthrough.
+- Hide the window immediately when closing and bound concurrent stop reports to one shared deadline.
+- Redesign movie and individual episode details with a cinematic backdrop, episode still, viewing progress, rating, summary and series navigation.
+
 ## 1.0.0-rc.4
 
 - Unify native fullscreen and player chrome state; one action enters fullscreen and exit restores the previous normal/maximized window.

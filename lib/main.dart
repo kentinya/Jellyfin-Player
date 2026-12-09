@@ -9,6 +9,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'jellyfin_api.dart';
 import 'session_store.dart';
 import 'queue_controller.dart';
+import 'app_version.dart';
+import 'track_labels.dart';
 
 const _bg = Color(0xFF101115);
 const _panel = Color(0xFF191B21);
@@ -27,11 +29,13 @@ Future<void> main() async {
   MediaKit.ensureInitialized();
   await windowManager.ensureInitialized();
   await windowManager.setMinimumSize(const Size(860, 560));
-  await windowManager.setTitleBarStyle(TitleBarStyle.hidden, windowButtonVisibility: false);
+  await windowManager.setAsFrameless();
+  await windowManager.setPreventClose(true);
   runApp(const JellyfinCinemaApp());
 }
 
 final audioSession = AudioSession();
+Future<void> Function()? _flushVideoProgress;
 
 class JellyfinCinemaApp extends StatelessWidget {
   const JellyfinCinemaApp({super.key});
@@ -69,6 +73,7 @@ class DesktopShell extends StatefulWidget {
 class _DesktopShellState extends State<DesktopShell> with WindowListener {
   bool maximized = false;
   bool fullscreen = false;
+  bool closing = false;
 
   @override
   void initState() {
@@ -82,6 +87,21 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     final full = await windowManager.isFullScreen();
     if (mounted) setState(() { maximized = max; fullscreen = full; });
   }
+
+  Future<void> _close() async {
+    if (closing) return;
+    closing = true;
+    try {
+      await _flushVideoProgress?.call().timeout(const Duration(seconds: 3));
+      await audioSession.stop().timeout(const Duration(seconds: 3));
+    } catch (_) { /* Closing must remain available when the server is offline. */ }
+    finally {
+      await windowManager.destroy();
+    }
+  }
+
+  @override
+  void onWindowClose() => unawaited(_close());
 
   @override
   void onWindowMaximize() => unawaited(_syncWindow());
@@ -113,14 +133,15 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     color: _bg,
     child: Column(children: [
       if (!fullscreen) Container(
-        height: 40,
+        height: 48,
+        padding: const EdgeInsets.only(top: 8, right: 8),
         decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: _line))),
         child: Row(children: [
           Expanded(child: DragToMoveArea(child: Row(children: [
             const SizedBox(width: 17),
             const Icon(Icons.play_circle_outline_rounded, color: _accent, size: 20),
             const SizedBox(width: 9),
-            const Text('Jellyfin Cinema', style: TextStyle(
+            const Text('Jellyfin Cinema · $appVersion', style: TextStyle(
               fontSize: 12, fontWeight: FontWeight.w600, color: _muted)),
             const Spacer(),
           ]))),
@@ -130,7 +151,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
             maximized ? Icons.filter_none_rounded : Icons.crop_square_rounded,
             () => unawaited(maximized ? windowManager.unmaximize() : windowManager.maximize())),
           _captionButton('关闭', Icons.close_rounded,
-            () => unawaited(windowManager.close()), close: true),
+            () => unawaited(_close()), close: true),
         ]),
       ),
       Expanded(child: widget.child),
@@ -341,9 +362,10 @@ class _CinemaHomeState extends State<CinemaHome> {
     }
   }
 
-  void openItem(JellyfinItem item) {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
+  Future<void> openItem(JellyfinItem item) async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
         DetailPage(api: api, item: item)));
+    if (mounted) await refresh();
   }
 
   @override
@@ -556,12 +578,13 @@ class _CinemaHomeState extends State<CinemaHome> {
                 FilledButton.icon(
                   style: FilledButton.styleFrom(backgroundColor: Colors.white,
                     foregroundColor: _bg, padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14)),
-                  onPressed: () {
+                  onPressed: () async {
                     if (fromResume && item.playable && !item.isAudio) {
-                      Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
+                      await Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
                         PlaybackPage(api: api, item: item)));
+                      if (mounted) await refresh();
                     } else {
-                      openItem(item);
+                      await openItem(item);
                     }
                   },
                   icon: Icon(fromResume && item.playable && !item.isAudio
@@ -796,6 +819,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   String? syncError;
   bool controlsVisible = true;
   Timer? controlsTimer;
+  bool opening = false;
+  bool stopReported = false;
+  Duration pendingResume = Duration.zero;
 
   void _revealControls() {
     if (disposed || !mounted) return;
@@ -807,6 +833,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> _backFromPlayer() async {
+    await _stopAndSave();
     if (await windowManager.isFullScreen()) await windowManager.setFullScreen(false);
     if (mounted) Navigator.of(context).maybePop();
   }
@@ -816,6 +843,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     super.initState();
     // Avoid simultaneous audio from the persistent mini-player and a video.
     unawaited(audioSession.stop());
+    _flushVideoProgress = _stopAndSave;
     subscriptions.add(player.stream.playing.listen((_) => _revealControls()));
     subscriptions.add(player.stream.error.listen((message) {
       if (plan?.canFallback == true && !fallbackAttempted && !disposed) {
@@ -833,7 +861,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   Future<void> _start() async {
     try {
+      if (freshItem) activeItem = await widget.api.refreshPlaybackItem(activeItem);
+      if (disposed) return;
       sources = await widget.api.negotiateSources(activeItem);
+      if (disposed) return;
       plan = sources.first;
       await _openPlan();
     } catch (e) {
@@ -869,25 +900,39 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (target == null) throw StateError('当前没有可用转码地址');
     final previous = player.state.position;
     final seekTo = restartFromBeginning ? Duration.zero :
-        (!freshItem && previous > Duration.zero ? previous : activeItem.resumeAt);
+        (!freshItem ? previous : activeItem.resumeAt);
+    pendingResume = seekTo;
+    opening = true;
+    stopReported = false;
     usingTranscode = forceTranscode || selection.transcodeFirst;
     if (mounted) setState(() { ready = false; error = null; });
     try {
-      await player.open(Media(target.toString(), httpHeaders: {
-        ...widget.api.mediaHeaders,
-      }));
-      if (disposed) return;
-      if (seekTo > Duration.zero) await player.seek(seekTo);
+      // Let mpv apply its start position during opening, not an early seek
+      // that can be discarded while the media is still loading.
+      await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
+        start: seekTo > Duration.zero ? seekTo : null));
+      if (disposed || stopReported) return;
+      if (seekTo > Duration.zero && player.state.position < seekTo - const Duration(seconds: 2)) {
+        try {
+          await player.stream.duration.firstWhere((d) => d > Duration.zero)
+            .timeout(const Duration(seconds: 3));
+        } on TimeoutException { /* Some streams do not publish a duration. */ }
+        if (disposed || stopReported) return;
+        if (player.state.position < seekTo - const Duration(seconds: 2)) await player.seek(seekTo);
+      }
       freshItem = false;
       restartFromBeginning = false;
       if (!sessionStarted) {
         await widget.api.reportPlayback('start', selection,
-          position: player.state.position, playMethod: usingTranscode ? 'Transcode' : 'DirectPlay');
+          position: seekTo > Duration.zero ? seekTo : player.state.position,
+          playMethod: usingTranscode ? 'Transcode' : 'DirectPlay');
         sessionStarted = true;
       }
       heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_report('progress')));
+      opening = false;
       if (mounted) setState(() => ready = true);
     } catch (e) {
+      opening = false;
       if (!usingTranscode && selection.canFallback && !fallbackAttempted) {
         fallbackAttempted = true;
         await _openPlan(forceTranscode: true);
@@ -899,10 +944,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   Future<void> _report(String event) async {
     final selection = plan;
-    if (selection == null || !sessionStarted) return;
+    if (selection == null || !sessionStarted || opening || stopReported) return;
     try {
       await widget.api.reportPlayback(event, selection,
-        position: player.state.position, paused: !player.state.playing,
+        position: _reportPosition(), paused: !player.state.playing,
         playMethod: usingTranscode ? 'Transcode' : 'DirectPlay');
       if (syncError != null && mounted) setState(() => syncError = null);
     } catch (_) {
@@ -912,16 +957,36 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
   }
 
+  Duration _reportPosition() {
+    final current = player.state.position;
+    // Do not overwrite a saved nonzero position during initial buffering.
+    if (pendingResume > Duration.zero && current == Duration.zero) return pendingResume;
+    if (current > Duration.zero) pendingResume = Duration.zero;
+    return current;
+  }
+
+  Future<void> _stopAndSave() async {
+    if (stopReported) return;
+    stopReported = true;
+    heartbeat?.cancel();
+    heartbeat = null;
+    final selection = plan;
+    if (sessionStarted && selection != null) {
+      sessionStarted = false;
+      try {
+        await widget.api.reportPlayback('stopped', selection, position: _reportPosition())
+          .timeout(const Duration(seconds: 3));
+      } catch (_) { /* Best effort; do not trap the user in playback. */ }
+    }
+  }
+
   @override
   void dispose() {
     disposed = true;
+    _flushVideoProgress = null;
     controlsTimer?.cancel();
     heartbeat?.cancel();
-    // Stop report is best effort; routes can close even when network is down.
-    if (sessionStarted && plan != null) {
-      unawaited(widget.api.reportPlayback('stopped', plan!,
-        position: player.state.position).catchError((Object _) {}));
-    }
+    unawaited(_stopAndSave());
     for (final subscription in subscriptions) { subscription.cancel(); }
     player.dispose();
     super.dispose();
@@ -948,7 +1013,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
         position: player.state.position); } catch (_) { /* best effort */ }
     }
     sessionStarted = false;
-    activeItem = target;
+    activeItem = restart ? target : await widget.api.refreshPlaybackItem(target);
+    if (disposed) return;
     freshItem = true;
     restartFromBeginning = restart;
     fallbackAttempted = false;
@@ -1003,45 +1069,87 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> _chooseAudioTrack() async {
-    final available = player.state.tracks.audio;
-    await showModalBottomSheet<void>(context: context, builder: (ctx) => SafeArea(
-      child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('选择音轨')),
-        ListTile(title: const Text('自动'), onTap: () async {
-          await player.setAudioTrack(AudioTrack.auto());
-          if (ctx.mounted) Navigator.pop(ctx);
-        }),
-        for (var i = 0; i < available.length; i++)
-          ListTile(title: Text('音轨 ${i + 1} · ${available[i].title ?? available[i].language ?? "未知"}'),
+    final available = player.state.tracks.audio.where((t) => isRealTrack(t.id)).toList();
+    final selectedId = player.state.track.audio.id;
+    await showModalBottomSheet<void>(context: context, isScrollControlled: true,
+      builder: (ctx) => SafeArea(child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * .75),
+        child: ListView(shrinkWrap: true, children: [
+          const ListTile(title: Text('音轨'), subtitle: Text('语言、原始名称与音频格式')),
+          ListTile(title: const Text('自动选择'), selected: selectedId == 'auto',
             onTap: () async {
-              await player.setAudioTrack(available[i]);
+              await player.setAudioTrack(AudioTrack.auto());
               if (ctx.mounted) Navigator.pop(ctx);
             }),
-      ]),
-    ));
+          if (available.isEmpty) const ListTile(title: Text('当前播放流没有可切换的音轨')),
+          for (var i = 0; i < available.length; i++)
+            _audioTrackTile(ctx, available[i], i + 1, selectedId),
+        ]),
+      )));
+  }
+
+  Widget _audioTrackTile(BuildContext ctx, AudioTrack track, int number, String selectedId) {
+    final metadata = usingTranscode ? null : plan?.matchTrack('Audio',
+      title: track.title, language: track.language, codec: track.codec);
+    final name = trackName(title: track.title ?? metadata?.title ?? metadata?.displayTitle,
+      language: track.language ?? metadata?.language, fallback: '未标注语言');
+    final details = trackDetails(codec: track.codec ?? metadata?.codec,
+      channels: track.channels ?? (track.channelscount == null ? null : '${track.channelscount} 声道'),
+      isDefault: track.isDefault == true);
+    return ListTile(
+      leading: CircleAvatar(child: Text('$number')),
+      title: Text(name), subtitle: details.isEmpty ? null : Text(details),
+      selected: selectedId == track.id,
+      trailing: selectedId == track.id ? const Icon(Icons.check_rounded, color: _accent) : null,
+      onTap: () async {
+        await player.setAudioTrack(track);
+        if (ctx.mounted) Navigator.pop(ctx);
+      },
+    );
   }
 
   Future<void> _chooseSubtitleTrack() async {
-    final available = player.state.tracks.subtitle;
-    await showModalBottomSheet<void>(context: context, builder: (ctx) => SafeArea(
-      child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('选择字幕')),
-        ListTile(title: const Text('关闭字幕'), onTap: () async {
-          await player.setSubtitleTrack(SubtitleTrack.no());
-          if (ctx.mounted) Navigator.pop(ctx);
-        }),
-        ListTile(title: const Text('自动'), onTap: () async {
-          await player.setSubtitleTrack(SubtitleTrack.auto());
-          if (ctx.mounted) Navigator.pop(ctx);
-        }),
-        for (var i = 0; i < available.length; i++)
-          ListTile(title: Text('字幕 ${i + 1} · ${available[i].title ?? available[i].language ?? "未知"}'),
+    final available = player.state.tracks.subtitle.where((t) => isRealTrack(t.id)).toList();
+    final selectedId = player.state.track.subtitle.id;
+    await showModalBottomSheet<void>(context: context, isScrollControlled: true,
+      builder: (ctx) => SafeArea(child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * .75),
+        child: ListView(shrinkWrap: true, children: [
+          const ListTile(title: Text('字幕'), subtitle: Text('仅列出当前可播放的字幕轨道')),
+          ListTile(title: const Text('关闭字幕'), selected: selectedId == 'no',
             onTap: () async {
-              await player.setSubtitleTrack(available[i]);
+              await player.setSubtitleTrack(SubtitleTrack.no());
               if (ctx.mounted) Navigator.pop(ctx);
             }),
-      ]),
-    ));
+          ListTile(title: const Text('自动选择'), selected: selectedId == 'auto',
+            onTap: () async {
+              await player.setSubtitleTrack(SubtitleTrack.auto());
+              if (ctx.mounted) Navigator.pop(ctx);
+            }),
+          if (available.isEmpty) const ListTile(title: Text('当前播放流没有内嵌字幕')),
+          for (var i = 0; i < available.length; i++)
+            _subtitleTrackTile(ctx, available[i], i + 1, selectedId),
+        ]),
+      )));
+  }
+
+  Widget _subtitleTrackTile(BuildContext ctx, SubtitleTrack track, int number, String selectedId) {
+    final metadata = usingTranscode ? null : plan?.matchTrack('Subtitle',
+      title: track.title, language: track.language, codec: track.codec);
+    final name = trackName(title: track.title ?? metadata?.title ?? metadata?.displayTitle,
+      language: track.language ?? metadata?.language, fallback: '未标注语言');
+    final details = trackDetails(codec: track.codec ?? metadata?.codec,
+      isDefault: track.isDefault == true);
+    return ListTile(
+      leading: CircleAvatar(child: Text('$number')),
+      title: Text(name), subtitle: details.isEmpty ? null : Text(details),
+      selected: selectedId == track.id,
+      trailing: selectedId == track.id ? const Icon(Icons.check_rounded, color: _accent) : null,
+      onTap: () async {
+        await player.setSubtitleTrack(track);
+        if (ctx.mounted) Navigator.pop(ctx);
+      },
+    );
   }
 
   String _format(Duration duration) {

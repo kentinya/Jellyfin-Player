@@ -28,10 +28,17 @@ jobs:
       - name: Verify package hashes
         shell: pwsh
         run: ./tool/verify_release.ps1
+      - name: Read release version
+        id: version
+        shell: pwsh
+        run: |
+          $line = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
+          if ($line -notmatch '^version:\s*([^\s]+)\s*$') { throw 'Invalid pubspec version' }
+          "value=$($Matches[1])" >> $env:GITHUB_OUTPUT
       - name: Upload Windows installer and portable package
         uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.0.0-rc1-Windows-x64
+          name: Jellyfin-Cinema-${{ steps.version.outputs.value }}-Windows-x64-${{ github.run_number }}
           path: |
             dist/*.exe
             dist/*.zip

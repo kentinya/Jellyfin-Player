@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math';
 import 'dart:async';
+import 'app_version.dart';
+import 'track_labels.dart';
 import 'package:http/http.dart' as http;
 
 /// Typed models for Jellyfin's /Users/{id}/Items responses.
@@ -43,7 +45,7 @@ class JellyfinItem {
   bool get isAudio => type == 'Audio';
   bool get hasResume => playable && playbackPositionTicks > 0 &&
       (runTimeTicks == null || playbackPositionTicks < runTimeTicks! * .95);
-  Duration get resumeAt => Duration(microseconds: playbackPositionTicks ~/ 10);
+  Duration get resumeAt => hasResume ? Duration(microseconds: playbackPositionTicks ~/ 10) : Duration.zero;
   String get subtitle {
     switch (type) {
       case 'Movie': return year == null ? '电影' : '电影 · $year';
@@ -119,7 +121,7 @@ class JellyfinApi {
     'Client="Jellyfin Cinema"',
     'Device="Windows Desktop"',
     'DeviceId="$deviceId"',
-    'Version="1.0.0-rc.1"',
+    'Version="$appVersion"',
     if (token != null) 'Token="$token"',
   ].join(', ')}';
 
@@ -322,7 +324,8 @@ class JellyfinApi {
   Future<JellyfinItem> fetchDetail(String itemId) async {
     final id = userId;
     if (id == null || token == null) throw StateError('请先登录');
-    return JellyfinItem.fromJson(await _request('Users/$id/Items/$itemId'));
+    return JellyfinItem.fromJson(await _request('Users/$id/Items/$itemId',
+      query: {'EnableUserData': 'true'}));
   }
 
   Future<List<JellyfinItem>> children(JellyfinItem parent) async {
@@ -369,11 +372,21 @@ class JellyfinApi {
   /// Fetch every source so that users can choose the edition / bitrate.
   /// Source selection stays explicit; switching to a transcode URL is possible
   /// only when the server returns that URL.
+  /// Re-read the server's current progress before playback; dashboard items may be stale.
+  Future<JellyfinItem> refreshPlaybackItem(JellyfinItem item) async {
+    try {
+      final latest = await fetchDetail(item.id);
+      return latest.id == item.id && latest.playable ? latest : item;
+    } on JellyfinApiException {
+      return item;
+    }
+  }
+
   Future<List<PlaybackPlan>> negotiateSources(JellyfinItem item) async {
     final currentUser = userId;
     if (currentUser == null || token == null) throw StateError('请先登录');
     final result = await _request('Items/${item.id}/PlaybackInfo',
-      query: {'UserId': currentUser, 'StartTimeTicks': '${item.playbackPositionTicks}',
+      query: {'UserId': currentUser, 'StartTimeTicks': '0',
         'IsPlayback': 'true'},
       payload: {
         'DeviceProfile': {
@@ -420,7 +433,10 @@ class JellyfinApi {
       if (!supportsDirect && transcodeUri == null) continue;
       final subtitles = <ExternalSubtitle>[];
       final tracks = (source['MediaStreams'] as List<dynamic>? ?? [])
-          .whereType<Map<String, dynamic>>();
+          .whereType<Map<String, dynamic>>().toList();
+      final trackInfo = tracks.where((track) =>
+        (track['Type'] == 'Audio' || track['Type'] == 'Subtitle') &&
+        track['IsExternal'] != true).map(MediaTrackInfo.fromJson).toList();
       for (final track in tracks) {
         if (track['Type'] != 'Subtitle' || track['IsExternal'] != true) continue;
         final raw = track['DeliveryUrl']?.toString();
@@ -445,7 +461,7 @@ class JellyfinApi {
         bitrate: (source['Bitrate'] as num?)?.toInt(),
         playSessionId: result['PlaySessionId']?.toString(),
         directUrl: supportsDirect ? direct : null,
-        transcodeUrl: transcodeUri, externalSubtitles: subtitles));
+        transcodeUrl: transcodeUri, externalSubtitles: subtitles, tracks: trackInfo));
     }
     if (results.isEmpty) throw const JellyfinApiException('所有媒体源均不可用');
     return results;
@@ -522,6 +538,22 @@ class ExternalSubtitle {
   const ExternalSubtitle({required this.label, required this.uri});
 }
 
+/// Server metadata is only used when it can be matched to an actual player track.
+class MediaTrackInfo {
+  final String type;
+  final String? title, language, codec, displayTitle;
+  const MediaTrackInfo({required this.type, this.title, this.language,
+    this.codec, this.displayTitle});
+
+  factory MediaTrackInfo.fromJson(Map<String, dynamic> json) => MediaTrackInfo(
+    type: json['Type'].toString(),
+    title: json['Title']?.toString(),
+    language: json['Language']?.toString(),
+    codec: json['Codec']?.toString(),
+    displayTitle: json['DisplayTitle']?.toString(),
+  );
+}
+
 class PlaybackPlan {
   final JellyfinItem item;
   final String mediaSourceId, name;
@@ -530,10 +562,24 @@ class PlaybackPlan {
   final String? playSessionId;
   final Uri? directUrl, transcodeUrl;
   final List<ExternalSubtitle> externalSubtitles;
+  final List<MediaTrackInfo> tracks;
   const PlaybackPlan({required this.item, required this.mediaSourceId,
     this.name = '默认媒体源', this.container, this.bitrate,
     this.playSessionId, this.directUrl, this.transcodeUrl,
-    this.externalSubtitles = const []});
+    this.externalSubtitles = const [], this.tracks = const []});
+
+  MediaTrackInfo? matchTrack(String type, {String? title, String? language, String? codec}) {
+    final sameType = tracks.where((t) => t.type == type);
+    if (title != null && title.trim().isNotEmpty) {
+      final matches = sameType.where((t) => t.title == title || t.displayTitle == title).toList();
+      if (matches.length == 1) return matches.single;
+    }
+    final lang = localizedLanguage(language);
+    if (lang == null) return null;
+    final matches = sameType.where((t) => localizedLanguage(t.language) == lang &&
+      (codec == null || t.codec == null || t.codec!.toLowerCase() == codec.toLowerCase())).toList();
+    return matches.length == 1 ? matches.single : null;
+  }
   Uri get preferredUrl => directUrl ?? transcodeUrl!;
   bool get transcodeFirst => directUrl == null;
   bool get canFallback => directUrl != null && transcodeUrl != null;

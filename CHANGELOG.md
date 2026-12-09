@@ -1,6 +1,13 @@
 # Jellyfin Cinema changelog
 
-## Unreleased
+## 1.0.0-rc.2
+
+- Fix custom caption close hit target and flush playback progress before closing.
+- Refresh Jellyfin user progress and use the native media start position.
+- Localize track language names, remove pseudo-track duplicates, show codec and selected state.
+- Derive Windows artifact version from pubspec and show the version in the title bar.
+
+## Previous changes (since RC1)
 
 - Use Jellyfin's standard `Authorization: MediaBrowser` header for client identity and access tokens. This fixes login failures on newer servers where legacy `X-Emby-*` authorization headers are disabled.
 - Add a regression test covering login identity metadata and token propagation.

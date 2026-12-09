@@ -12,7 +12,9 @@ $dlls = @(Get-ChildItem -LiteralPath $release -Filter '*.dll' -File)
 if ($dlls.Count -eq 0) { throw 'No runtime DLLs found: incomplete release directory' }
 $out = Join-Path (Get-Location) 'dist'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-$version = '1.0.0-rc.1'
+$versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
+if ($versionLine -notmatch '^version:\s*([^+\s]+)\+(\d+)\s*$') { throw 'Invalid pubspec version' }
+$version = $Matches[1]
 $archive = Join-Path $out "Jellyfin-Cinema-$version-Windows-x64-portable.zip"
 if (Test-Path $archive) { Remove-Item $archive -Force }
 Compress-Archive -Path (Join-Path $release '*') -DestinationPath $archive -CompressionLevel Optimal
@@ -33,7 +35,7 @@ if (-not $iscc) {
   }
 }
 if ($iscc) {
-  & $iscc.Source (Join-Path (Get-Location) 'installer/JellyfinCinema.iss')
+  & $iscc.Source "/DMyAppVersion=$version" (Join-Path (Get-Location) 'installer/JellyfinCinema.iss')
   if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
   $installer = Join-Path $out "Jellyfin-Cinema-$version-Windows-x64-Setup.exe"
   if (-not (Test-Path $installer)) { throw "Installer missing: $installer" }

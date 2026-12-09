@@ -61,13 +61,15 @@ class AudioSession extends ChangeNotifier {
     current = item; _plan = null;
     try {
       final api = _api!;
-      final sources = await api.negotiateSources(item);
+      final latest = await api.refreshPlaybackItem(item);
+      final sources = await api.negotiateSources(latest);
       if (generation != _generation) return;
       if (sources.isEmpty) throw StateError('没有可播放的音频源');
       final plan = sources.first;
       _plan = plan;
       Future<void> openUrl(Uri url) async {
-        await player.open(Media(url.toString(), httpHeaders: api.mediaHeaders));
+        await player.open(Media(url.toString(), httpHeaders: api.mediaHeaders,
+          start: latest.resumeAt > Duration.zero ? latest.resumeAt : null));
       }
       try {
         await openUrl(plan.preferredUrl);
@@ -76,8 +78,8 @@ class AudioSession extends ChangeNotifier {
         await openUrl(plan.transcodeUrl!);
       }
       if (generation != _generation) return;
-      if (item.resumeAt > Duration.zero) await player.seek(item.resumeAt);
-      await api.reportPlayback('start', plan, position: player.state.position);
+      await api.reportPlayback('start', plan, position: latest.resumeAt > Duration.zero
+        ? latest.resumeAt : player.state.position);
       _started = true;
       _heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_progress()));
     } catch (e) {

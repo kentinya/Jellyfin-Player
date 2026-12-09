@@ -936,7 +936,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (target == null) throw StateError('当前没有可用转码地址');
     final previous = player.state.position;
     final seekTo = restartFromBeginning ? Duration.zero :
-        (!freshItem ? previous : activeItem.resumeAt);
+        (!freshItem ? _reportPosition() : activeItem.resumeAt);
     pendingResume = seekTo;
     opening = true;
     stopReported = false;
@@ -1063,7 +1063,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _switchTo(JellyfinItem target, {bool restart = false}) async {
     if (sessionStarted && plan != null) {
       try { await widget.api.reportPlayback('stopped', plan!,
-        position: player.state.position); } catch (_) { /* best effort */ }
+        position: _reportPosition(), playMethod: usingTranscode ? 'Transcode' : plan!.playMethod); } catch (_) { /* best effort */ }
     }
     sessionStarted = false;
     activeItem = restart ? target : await widget.api.refreshPlaybackItem(target);
@@ -1096,7 +1096,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final old = plan;
     if (old != null && sessionStarted) {
       try { await widget.api.reportPlayback('stopped', old,
-        position: player.state.position); } catch (_) { /* best effort */ }
+        position: _reportPosition(), playMethod: usingTranscode ? 'Transcode' : old.playMethod); } catch (_) { /* best effort */ }
     }
     sessionStarted = false;
     plan = choice;

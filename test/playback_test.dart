@@ -71,6 +71,34 @@ void main() {
     api.dispose();
   });
 
+  test('DirectStream is reported separately and resume ticks reach PlaybackInfo', () async {
+    final requests = <http.Request>[];
+    final api = JellyfinApi(deviceId: 'direct-stream', client: MockClient((request) async {
+      requests.add(request);
+      if (request.url.path.endsWith('AuthenticateByName')) {
+        return http.Response(jsonEncode({'AccessToken': 'token', 'User': {'Id': 'user'}}), 200);
+      }
+      if (request.url.path.endsWith('PlaybackInfo')) {
+        return http.Response(jsonEncode({'MediaSources': [{
+          'Id': 'source', 'SupportsDirectPlay': false,
+          'SupportsDirectStream': true,
+          'TranscodingUrl': '/Videos/movie/master.m3u8',
+        }]}), 200);
+      }
+      return http.Response('', 204);
+    }));
+    api.setServer('https://example.test');
+    await api.login('user', 'password');
+    final item = JellyfinItem(id: 'movie', name: 'Movie', type: 'Movie',
+      playbackPositionTicks: 90000000, runTimeTicks: 36000000000);
+    final plan = await api.negotiatePlayback(item);
+    final request = requests.firstWhere((r) => r.url.path.endsWith('PlaybackInfo'));
+    expect(request.url.queryParameters['StartTimeTicks'], '90000000');
+    expect(plan.playMethod, 'DirectStream');
+    expect(plan.preferredUrl.path, '/Videos/movie/stream');
+    api.dispose();
+  });
+
   test('media stream metadata identifies HDR and preserves channel details', () {
     final video = MediaTrackInfo.fromJson({
       'Type': 'Video', 'Codec': 'hevc', 'Profile': 'Main 10',

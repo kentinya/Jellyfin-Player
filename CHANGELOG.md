@@ -1,5 +1,26 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0-rc.8
+
+- Replace the Windows fullscreen implementation, not just its UI state: the local cinema_window plugin operates on the actual root HWND, covers the monitor including the taskbar, verifies both the outer and client rectangles and preserves the original window placement and styles.
+- Keep window_manager's existing frameless state untouched during fullscreen, avoiding its first-entry no-op and native caption restoration bug.
+- Serialize focus/transition operations and publish the Flutter fullscreen state only after native geometry has been verified.
+- Add a real Win32 HWND smoke test to Windows CI, including repeated entry/exit, maximized-window restoration and foreground z-order.
+
+## 1.0.0-rc.7
+
+- Add HEVC Main/Main 10 profile conditions and explicit 8-channel audio capability for the MPV client.
+- Advertise embedded PGS/PGSSUB playback and server subtitle-encode fallback; add common external text subtitle formats.
+- Translate Jellyfin PlaybackInfo errors separately: NoCompatibleStream (server returned no readable media source), NotAllowed, and RateLimitExceeded. Distinguish an empty MediaSources list from sources that have no direct or transcode path.
+- Add regression coverage for the reported P8.1 + TrueHD 7.1 + default PGSSUB resource metadata.
+
+## 1.0.0-rc.6
+
+- Enter Windows fullscreen from the original normal/maximized state instead of maximizing first; use temporary topmost while focused so the taskbar is covered, releasing topmost on Alt+Tab and restoring the prior setting on exit.
+- Explicitly advertise HEVC Dolby Vision HDR10-compatible ranges (P8.1, including DOVIWithHDR10Plus) to Jellyfin while not claiming enhancement-layer profiles.
+- Parse DV BL compatibility ID, level, RPU/EL flags and HDR10+ metadata; label Profile 8.1 accurately.
+- Capture decoder errors emitted during open, verify P8.1 video parameters, retry once with software decode, then request server video transcode if needed.
+
 ## 1.0.0-rc.5
 
 - Experimental native mpv gpu-next surface with a newer Windows libmpv; detect Dolby Vision sources and request server video conversion when native output cannot start. The output is HDR/SDR mapped, not certified Dolby Vision passthrough.

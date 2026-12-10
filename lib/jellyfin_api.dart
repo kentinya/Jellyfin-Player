@@ -461,6 +461,36 @@ class JellyfinApi {
               'AudioCodec': 'aac,ac3,eac3,truehd,dts,dca,flac,opus,vorbis,mp3,alac,pcm_s16le,pcm_s24le,pcm_s32le',
             },
           ],
+          'CodecProfiles': [
+            {
+              'Type': 'Video',
+              'Codec': 'hevc',
+              'Conditions': [
+                {
+                  'Condition': 'EqualsAny',
+                  'Property': 'VideoProfile',
+                  'Value': 'main|main 10',
+                },
+                {
+                  'Condition': 'EqualsAny',
+                  'Property': 'VideoRangeType',
+                  // mpv supports the single-layer HDR10-compatible DV path (P8.1).
+                  // Do not advertise Dolby Vision enhancement-layer variants.
+                  'Value': 'SDR|DOVIWithSDR|HLG|DOVIWithHLG|HDR10|HDR10Plus|DOVIWithHDR10|DOVIWithHDR10Plus|DOVI',
+                },
+              ],
+            },
+            {
+              'Type': 'VideoAudio',
+              'Conditions': [
+                {
+                  'Condition': 'LessThanEqual',
+                  'Property': 'AudioChannels',
+                  'Value': '8',
+                },
+              ],
+            },
+          ],
           'TranscodingProfiles': [
             {'Type': 'Video', 'Container': 'ts', 'Protocol': 'hls',
              'VideoCodec': 'h264', 'AudioCodec': 'aac', 'MaxAudioChannels': '8',
@@ -470,20 +500,43 @@ class JellyfinApi {
           ],
           'SubtitleProfiles': [
             {'Format': 'srt', 'Method': 'External'},
+            {'Format': 'subrip', 'Method': 'External'},
             {'Format': 'vtt', 'Method': 'External'},
+            {'Format': 'webvtt', 'Method': 'External'},
+            {'Format': 'ttml', 'Method': 'External'},
             {'Format': 'ass', 'Method': 'Embed'},
             {'Format': 'ssa', 'Method': 'Embed'},
             {'Format': 'sub', 'Method': 'Embed'},
+            // libmpv can decode PGS/PGSSUB in the original MKV/MP4 stream.
+            // Keep an Encode path available for servers that must burn subtitles.
+            {'Format': 'pgs', 'Method': 'Embed'},
+            {'Format': 'pgssub', 'Method': 'Embed'},
+            {'Format': 'pgs', 'Method': 'Encode'},
+            {'Format': 'pgssub', 'Method': 'Encode'},
+            {'Format': 'dvdsub', 'Method': 'Encode'},
+            {'Format': 'idx', 'Method': 'Encode'},
+            {'Format': 'dvbsub', 'Method': 'Encode'},
           ],
         },
       },
     );
-    if (result['ErrorCode'] != null) {
-      throw JellyfinApiException('服务器不允许播放：${result['ErrorCode']}');
+    final errorCode = result['ErrorCode']?.toString();
+    if (errorCode != null && errorCode.isNotEmpty) {
+      final message = switch (errorCode) {
+        'NoCompatibleStream' =>
+          'Jellyfin 返回 NoCompatibleStream：服务器没有为该项目返回可读取的媒体源。这不是播放器解码失败；请检查该项目的文件版本/路径是否在线，以及当前账号是否有播放权限。',
+        'NotAllowed' => '当前 Jellyfin 账号没有播放此媒体的权限（NotAllowed）',
+        'RateLimitExceeded' => 'Jellyfin 已达到播放或转码并发限制（RateLimitExceeded）',
+        _ => 'Jellyfin 播放请求失败：$errorCode',
+      };
+      throw JellyfinApiException(message);
     }
     final sources = (result['MediaSources'] as List<dynamic>? ?? [])
         .whereType<Map<String, dynamic>>().toList();
-    if (sources.isEmpty) throw const JellyfinApiException('服务器未返回可播放的媒体源');
+    if (sources.isEmpty) {
+      throw JellyfinApiException(
+        'Jellyfin 的 PlaybackInfo 返回了空媒体源列表（itemId=${item.id}）。请检查服务端媒体源是否可读取；资源详情里的轨道元数据不代表当前文件路径仍可访问。');
+    }
     final results = <PlaybackPlan>[];
     for (var i = 0; i < sources.length; i++) {
       final source = sources[i];
@@ -532,7 +585,10 @@ class JellyfinApi {
         directUrl: supportsDirect ? direct : null,
         transcodeUrl: transcodeUri, externalSubtitles: subtitles, tracks: trackInfo));
     }
-    if (results.isEmpty) throw const JellyfinApiException('所有媒体源均不可用');
+    if (results.isEmpty) {
+      throw JellyfinApiException(
+        'Jellyfin 返回了 ${sources.length} 个媒体源，但没有一个同时具备直放/封装能力或服务器转码地址。请检查账号的转码/重封装权限和服务器转码配置。');
+    }
     return results;
   }
 
@@ -608,10 +664,14 @@ class ExternalSubtitle {
 }
 
 /// Server metadata is only used when it can be matched to an actual player track.
+int? _asInt(Object? value) => value is num ? value.toInt() : int.tryParse(value?.toString() ?? '');
+
 class MediaTrackInfo {
   final String type;
   final String? title, language, codec, displayTitle, profile, codecTag;
-  final int? dolbyVisionProfile;
+  final int? dolbyVisionProfile, dvBlSignalCompatibilityId, dvLevel;
+  final int? dvVersionMajor, dvVersionMinor, rpuPresentFlag, elPresentFlag, blPresentFlag, bitDepth;
+  final bool? hdr10PlusPresentFlag;
   final String? channels, channelLayout, colorSpace, colorTransfer;
   final String? colorPrimaries, videoRange, videoRangeType, deliveryMethod;
   final int? index, channelCount, sampleRate, bitRate, width, height;
@@ -619,7 +679,10 @@ class MediaTrackInfo {
   final bool? isDefault, isForced, isExternal;
   const MediaTrackInfo({
     required this.type, this.title, this.language, this.codec, this.displayTitle,
-    this.profile, this.codecTag, this.dolbyVisionProfile, this.channels, this.channelLayout, this.colorSpace,
+    this.profile, this.codecTag, this.dolbyVisionProfile, this.dvBlSignalCompatibilityId,
+    this.dvLevel, this.dvVersionMajor, this.dvVersionMinor,
+    this.rpuPresentFlag, this.elPresentFlag, this.blPresentFlag, this.hdr10PlusPresentFlag,
+    this.bitDepth, this.channels, this.channelLayout, this.colorSpace,
     this.colorTransfer, this.colorPrimaries, this.videoRange, this.videoRangeType,
     this.deliveryMethod, this.index, this.channelCount, this.sampleRate,
     this.bitRate, this.width, this.height, this.frameRate, this.isDefault,
@@ -630,7 +693,16 @@ class MediaTrackInfo {
     title: json['Title']?.toString(), language: json['Language']?.toString(),
     codec: json['Codec']?.toString(), displayTitle: json['DisplayTitle']?.toString(),
     profile: json['Profile']?.toString(), codecTag: json['CodecTag']?.toString(),
-    dolbyVisionProfile: (json['DvProfile'] as num?)?.toInt(), channels: json['ChannelLayout']?.toString(),
+    dolbyVisionProfile: _asInt(json['DvProfile']),
+    dvBlSignalCompatibilityId: _asInt(json['DvBlSignalCompatibilityId']),
+    dvLevel: _asInt(json['DvLevel']),
+    dvVersionMajor: _asInt(json['DvVersionMajor']),
+    dvVersionMinor: _asInt(json['DvVersionMinor']),
+    rpuPresentFlag: _asInt(json['RpuPresentFlag']),
+    elPresentFlag: _asInt(json['ElPresentFlag']),
+    blPresentFlag: _asInt(json['BlPresentFlag']),
+    hdr10PlusPresentFlag: json['Hdr10PlusPresentFlag'] as bool?,
+    bitDepth: _asInt(json['BitDepth']), channels: json['ChannelLayout']?.toString(),
     channelLayout: json['ChannelLayout']?.toString(),
     colorSpace: json['ColorSpace']?.toString(),
     colorTransfer: json['ColorTransfer']?.toString(),
@@ -658,6 +730,12 @@ class MediaTrackInfo {
       (profile ?? '').toLowerCase().contains('dolby vision');
   }
 
+  bool get isDolbyVisionProfile81 {
+    final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
+    return (dolbyVisionProfile == 8 && dvBlSignalCompatibilityId == 1) ||
+      range.contains('doviwithhdr10');
+  }
+
   bool get isHdr {
     final transfer = (colorTransfer ?? '').toLowerCase();
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
@@ -670,6 +748,7 @@ class MediaTrackInfo {
   String get hdrLabel {
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
     final transfer = (colorTransfer ?? '').toLowerCase();
+    if (isDolbyVisionProfile81) return 'Dolby Vision P8.1';
     if (isDolbyVision) return dolbyVisionProfile == null ? 'Dolby Vision' : 'Dolby Vision P$dolbyVisionProfile';
     if (transfer.contains('arib') || transfer.contains('hlg') || range.contains('hlg')) return 'HLG';
     if ((profile ?? '').toLowerCase().contains('hdr10+') || range.contains('hdr10plus') || range.contains('hdr10+')) return 'HDR10+';
@@ -726,6 +805,7 @@ class PlaybackPlan {
   }
   bool get isHdr => videoTrack?.isHdr ?? false;
   bool get isDolbyVision => videoTrack?.isDolbyVision ?? false;
+  bool get isDolbyVisionProfile81 => videoTrack?.isDolbyVisionProfile81 ?? false;
   String get displayName =>
       "$name${container == null ? '' : ' · $container'}${bitrate == null ? '' : ' · ${(bitrate! / 1000000).toStringAsFixed(1)} Mbps'}";
 }

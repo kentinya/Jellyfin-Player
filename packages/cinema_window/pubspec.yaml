@@ -1,0 +1,15 @@
+name: cinema_window
+description: Native Win32 fullscreen geometry and window restoration for Jellyfin Cinema.
+version: 1.0.0
+publish_to: none
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+  flutter: '>=3.22.0'
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  plugin:
+    platforms:
+      windows:
+        pluginClass: CinemaWindowPluginCApi

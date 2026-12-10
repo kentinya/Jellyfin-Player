@@ -16,6 +16,7 @@ import 'track_labels.dart';
 import 'fullscreen_controller.dart';
 import 'episode_browser.dart';
 import 'playback_info.dart';
+import 'playback_controls.dart';
 
 const _bg = Color(0xFF101115);
 const _panel = Color(0xFF191B21);
@@ -939,6 +940,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   String? syncError;
   bool controlsVisible = true;
   Timer? controlsTimer;
+  Timer? feedbackTimer;
+  final playerFocus = FocusNode(debugLabel: 'Playback');
+  final controlHolds = <String>{};
+  String? controlFeedback;
+  Offset? lastPointer;
+  Offset? hiddenAt;
+  double lastVolume = 100;
+  bool get canControl => ready && !opening && !advancing && !disposed && !stopReported;
+  bool get showControls => controlsVisible || !ready || error != null;
   bool opening = false;
   bool stopReported = false;
   Duration pendingResume = Duration.zero;
@@ -963,7 +973,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _applySubtitleSafeArea() async {
     if (!mounted) return;
     final height = MediaQuery.sizeOf(context).height;
-    final margin = controlsVisible ? (height * .19).clamp(108.0, 190.0).round() : 48;
+    final margin = showControls ? (height * .19).clamp(108.0, 190.0).round() : 48;
     await _setEngineProperty('sub-margin-y', '$margin');
   }
 
@@ -984,19 +994,129 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await _applySubtitleSafeArea();
   }
 
+  void _scheduleHide() {
+    controlsTimer?.cancel();
+    if (!mounted || disposed || !controlsVisible ||
+        !canHideControls(playing: player.state.playing, ready: canControl,
+          hasError: error != null, held: controlHolds.isNotEmpty)) {
+      return;
+    }
+    controlsTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && !disposed && canHideControls(playing: player.state.playing,
+          ready: canControl, hasError: error != null, held: controlHolds.isNotEmpty)) {
+        _hideControls();
+      }
+    });
+  }
+
+  void _hideControls() {
+    controlsTimer?.cancel();
+    if (!mounted || disposed || !controlsVisible || !canControl || error != null) return;
+    hiddenAt = lastPointer;
+    controlHolds.remove('top');
+    controlHolds.remove('bottom');
+    setState(() => controlsVisible = false);
+    unawaited(_applySubtitleSafeArea());
+  }
+
   void _revealControls() {
     if (disposed || !mounted) return;
-    controlsTimer?.cancel();
+    hiddenAt = null;
     if (!controlsVisible) {
       setState(() => controlsVisible = true);
       unawaited(_applySubtitleSafeArea());
     }
-    controlsTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted && player.state.playing) {
-        setState(() => controlsVisible = false);
-        unawaited(_applySubtitleSafeArea());
+    _scheduleHide();
+  }
+
+  void _pointerMoved(Offset position) {
+    lastPointer = position;
+    // Hiding the overlay can generate synthetic hover events at the old
+    // position. Only actual pointer movement should wake it again.
+    final origin = hiddenAt;
+    if (!showControls && origin != null && (position - origin).distance < 8) return;
+    _revealControls();
+  }
+
+  void _toggleControls() {
+    if (!canControl || error != null || controlHolds.contains('panel')) return;
+    if (controlsVisible) {
+      _hideControls();
+    } else {
+      _revealControls();
+    }
+  }
+
+  void _holdControls(String reason, bool held) {
+    if (held) {
+      controlHolds.add(reason);
+      _revealControls();
+    } else {
+      controlHolds.remove(reason);
+      _scheduleHide();
+    }
+  }
+
+  Future<T?> _withPanel<T>(Future<T?> Function() open) async {
+    if (!mounted || disposed || controlHolds.contains('panel')) return null;
+    _holdControls('panel', true);
+    try {
+      return await open();
+    } finally {
+      if (mounted && !disposed) {
+        _holdControls('panel', false);
+        playerFocus.requestFocus();
+        _revealControls();
       }
+    }
+  }
+
+  void _showFeedback(String message) {
+    if (!mounted || disposed) return;
+    feedbackTimer?.cancel();
+    setState(() => controlFeedback = message);
+    feedbackTimer = Timer(const Duration(milliseconds: 850), () {
+      if (mounted && !disposed) setState(() => controlFeedback = null);
     });
+  }
+
+  Future<void> _togglePlaying() async {
+    if (!canControl) return;
+    try {
+      final wasPlaying = player.state.playing;
+      await player.playOrPause();
+      _showFeedback(wasPlaying ? '已暂停' : '继续播放');
+    } catch (_) { _showFeedback('播放操作失败'); }
+  }
+
+  Future<void> _seekTo(Duration target) async {
+    if (!canControl || player.state.duration <= Duration.zero) return;
+    try {
+      await player.seek(clampPlaybackPosition(target, player.state.duration));
+    } catch (_) { _showFeedback('当前媒体无法跳转'); }
+  }
+
+  Future<void> _skip(int seconds) async {
+    if (!canControl || player.state.duration <= Duration.zero) return;
+    _revealControls();
+    _showFeedback(seconds < 0 ? '快退 ${-seconds} 秒' : '快进 $seconds 秒');
+    await _seekTo(player.state.position + Duration(seconds: seconds));
+  }
+
+  Future<void> _setVolume(double value, {bool notify = false}) async {
+    if (!canControl) return;
+    final target = value.clamp(0.0, 100.0).toDouble();
+    if (target > 0) lastVolume = target;
+    try {
+      await player.setVolume(target);
+      if (notify) _showFeedback(target == 0 ? '已静音' : '音量 ${target.round()}%');
+    } catch (_) { _showFeedback('音量调整失败'); }
+  }
+
+  Future<void> _mute() async {
+    final current = player.state.volume;
+    if (current > 0) lastVolume = current;
+    await _setVolume(current > 0 ? 0 : lastVolume, notify: true);
   }
 
   Future<void> _leaveFullscreen() async {
@@ -1027,12 +1147,12 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<T?> _sidePanel<T>(Widget child, {double width = 490}) {
     _revealControls();
-    return showDialog<T>(context: context, barrierColor: Colors.black45,
+    return _withPanel(() => showDialog<T>(context: context, barrierColor: Colors.black45,
       builder: (ctx) => Dialog(alignment: Alignment.centerRight,
         insetPadding: const EdgeInsets.all(16),
         backgroundColor: const Color(0xFF171920),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: SizedBox(width: width, height: MediaQuery.sizeOf(ctx).height * .86, child: child)));
+        child: SizedBox(width: width, height: MediaQuery.sizeOf(ctx).height * .86, child: child))));
   }
 
   Future<void> _showPlaybackInfo() async {
@@ -1306,7 +1426,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (disposed || stopReported || _appClosing) return;
       heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_report('progress')));
       opening = false;
-      if (mounted) setState(() => ready = true);
+      if (mounted) {
+        setState(() => ready = true);
+        _revealControls();
+      }
     } catch (e) {
       rendererStarting = false;
       opening = false;
@@ -1404,6 +1527,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (!_appClosing && (cinemaFullscreen.value || cinemaFullscreen.transitioning)) unawaited(_leaveFullscreen());
     _flushVideoProgress = null;
     controlsTimer?.cancel();
+    feedbackTimer?.cancel();
+    playerFocus.dispose();
     heartbeat?.cancel();
     unawaited(_stopAndSave());
     for (final subscription in subscriptions) { subscription.cancel(); }
@@ -1417,14 +1542,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _showQueue() async {
-    final selected = await showModalBottomSheet<int>(context: context,
+    final selected = await _withPanel(() => showModalBottomSheet<int>(context: context,
       builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
         const ListTile(title: Text('当前专辑播放队列')),
         for (var i = 0; i < playQueue.length; i++)
           ListTile(selected: i == queueIndex,
             leading: Text('${i + 1}'), title: Text(playQueue[i].name),
             onTap: () => Navigator.pop(ctx, i)),
-      ])));
+      ]))));
     if (selected == null || selected == queueIndex || !mounted) return;
     musicQueue.select(selected);
     // A direct track selection should use the same session-stop/start flow.
@@ -1460,7 +1585,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _chooseSource() async {
     if (sources.length <= 1) return;
-    final choice = await showModalBottomSheet<PlaybackPlan>(context: context,
+    final choice = await _withPanel(() => showModalBottomSheet<PlaybackPlan>(context: context,
       builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
         const ListTile(title: Text('切换媒体源')),
         for (final option in sources) ListTile(
@@ -1469,7 +1594,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           subtitle: Text(option.transcodeFirst ? '服务器转码' : '支持直接播放'),
           onTap: () => Navigator.pop(ctx, option),
         ),
-      ])));
+      ]))));
     if (choice == null || !mounted || choice.mediaSourceId == plan?.mediaSourceId) return;
     final old = plan;
     if (old != null && sessionStarted) {
@@ -1485,9 +1610,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _chooseAudioTrack() async {
     final available = player.state.tracks.audio.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.audio.id;
-    await showModalBottomSheet<void>(context: context, isScrollControlled: true,
-      backgroundColor: Colors.transparent, barrierColor: Colors.black87,
-      builder: (ctx) => _trackSheet(ctx, title: '音频', subtitle: '选择声音语言与声道',
+    await _sidePanel<void>(Builder(builder: (ctx) => _trackSheet(ctx, title: '音频', subtitle: '选择声音语言与声道',
         children: [
           _trackOption(ctx, title: '自动选择', detail: '由播放器选择默认音轨',
             icon: Icons.auto_awesome_rounded, selected: selectedId == 'auto',
@@ -1495,7 +1618,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           if (available.isEmpty) _trackEmpty('当前媒体没有可切换的音轨'),
           for (var i = 0; i < available.length; i++)
             _audioTrackTile(ctx, available[i], i + 1, selectedId),
-        ]));
+        ])));
   }
 
   Widget _audioTrackTile(BuildContext ctx, AudioTrack track, int number, String selectedId) {
@@ -1528,9 +1651,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _chooseSubtitleTrack() async {
     final available = player.state.tracks.subtitle.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.subtitle.id;
-    await showModalBottomSheet<void>(context: context, isScrollControlled: true,
-      backgroundColor: Colors.transparent, barrierColor: Colors.black87,
-      builder: (ctx) => _trackSheet(ctx, title: '字幕', subtitle: '选择画面字幕',
+    await _sidePanel<void>(Builder(builder: (ctx) => _trackSheet(ctx, title: '字幕', subtitle: '选择画面字幕',
         children: [
           _trackOption(ctx, title: '关闭字幕', detail: '不显示字幕',
             icon: Icons.subtitles_off_rounded, selected: selectedId == 'no',
@@ -1557,7 +1678,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
                   }
                 }),
           ],
-        ]));
+        ])));
   }
 
   Widget _subtitleTrackTile(BuildContext ctx, SubtitleTrack track, int number, String selectedId) {
@@ -1581,39 +1702,20 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
 
   Widget _trackSheet(BuildContext ctx, {required String title,
-      required String subtitle, required List<Widget> children}) => SafeArea(
-    child: Align(alignment: Alignment.bottomCenter, child: Container(
-      width: 560,
-      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * .78),
-      decoration: BoxDecoration(
-        color: const Color(0xFF171920),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-        border: Border.all(color: Colors.white12),
-        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 32, offset: Offset(0, -8))],
-      ),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const SizedBox(height: 12, width: 38, child: DecoratedBox(
-          decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.all(Radius.circular(8))))),
-        Padding(padding: const EdgeInsets.fromLTRB(22, 18, 16, 16),
-          child: Row(children: [
-            Container(width: 42, height: 42,
-              decoration: BoxDecoration(color: _accent.withValues(alpha: .14), borderRadius: BorderRadius.circular(13)),
-              child: Icon(title == '音频' ? Icons.graphic_eq_rounded : Icons.subtitles_rounded, color: _accent)),
-            const SizedBox(width: 14),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 3),
-              Text(subtitle, style: const TextStyle(color: _muted, fontSize: 12)),
-            ])),
-            IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close_rounded)),
-          ]),
-        ),
+      required String subtitle, required List<Widget> children}) => Column(children: [
+        Padding(padding: const EdgeInsets.fromLTRB(22, 18, 12, 16), child: Row(children: [
+          Icon(title == '音频' ? Icons.graphic_eq_rounded : Icons.subtitles_rounded, color: _accent),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(subtitle, style: const TextStyle(color: _muted, fontSize: 12)),
+          ])),
+          IconButton(tooltip: '关闭', onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close_rounded)),
+        ])),
         const Divider(height: 1, color: _line),
-        Flexible(child: ListView(padding: const EdgeInsets.fromLTRB(10, 12, 10, 22),
-          shrinkWrap: true, children: children)),
-      ]),
-    )),
-  );
+        Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(10, 12, 10, 22), children: children)),
+      ]);
 
   Widget _trackSection(String label) => Padding(
     padding: const EdgeInsets.fromLTRB(12, 15, 12, 7),
@@ -1675,9 +1777,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _chooseAudioOutput() async {
     final devices = player.state.audioDevices;
     final selected = player.state.audioDevice.name;
-    await showModalBottomSheet<void>(context: context, isScrollControlled: true,
-      backgroundColor: Colors.transparent, barrierColor: Colors.black87,
-      builder: (ctx) => _trackSheet(ctx, title: '音频输出', subtitle: '选择扬声器、耳机或 HDMI / AVR 设备',
+    await _sidePanel<void>(Builder(builder: (ctx) => _trackSheet(ctx, title: '音频输出', subtitle: '选择扬声器、耳机或 HDMI / AVR 设备',
         children: [
           _trackOption(ctx, title: '系统默认设备', detail: '跟随 Windows 当前默认输出',
             icon: Icons.speaker_rounded, selected: selected == 'auto',
@@ -1688,7 +1788,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
               detail: device.name, icon: Icons.surround_sound_rounded,
               selected: selected == device.name,
               onTap: () async { await player.setAudioDevice(device); if (ctx.mounted) Navigator.pop(ctx); }),
-        ]));
+        ])));
   }
 
   Future<void> _applyEngineSetting(String value) async {
@@ -1713,22 +1813,46 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (mounted) setState(() {});
   }
 
-  Widget _engineSettingsMenu() => PopupMenuButton<String>(
-    tooltip: '播放设置',
-    icon: const Icon(Icons.tune_rounded),
-    onSelected: _applyEngineSetting,
-    itemBuilder: (context) => [
-      CheckedPopupMenuItem(value: 'hw:on', checked: PlaybackPreferences.hardwareAcceleration,
-        child: const Text('自动硬件解码')),
-      CheckedPopupMenuItem(value: 'hw:off', checked: !PlaybackPreferences.hardwareAcceleration,
-        child: const Text('软件解码')),
-      const PopupMenuDivider(),
-      CheckedPopupMenuItem(value: 'audio:auto', checked: PlaybackPreferences.multichannelAudio,
-        child: const Text('按设备自动匹配声道')),
-      CheckedPopupMenuItem(value: 'audio:stereo', checked: !PlaybackPreferences.multichannelAudio,
-        child: const Text('立体声输出')),
-    ],
-  );
+  Future<void> _showSettings() async {
+    if (!canControl) return;
+    final choice = await _sidePanel<String>(Builder(builder: (ctx) => _trackSheet(ctx,
+      title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
+        _trackSection('播放速度'),
+        for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
+          ListTile(dense: true, title: Text(rate == 1 ? '正常速度' : '$rate×'),
+            trailing: player.state.rate == rate ? const Icon(Icons.check_rounded, color: _accent) : null,
+            onTap: () => Navigator.pop(ctx, 'rate:$rate')),
+        _trackSection('解码与输出'),
+        ListTile(title: const Text('自动硬件解码'),
+          trailing: Icon(PlaybackPreferences.hardwareAcceleration ? Icons.check_circle : Icons.circle_outlined),
+          onTap: () => Navigator.pop(ctx, 'hw:on')),
+        ListTile(title: const Text('软件解码'),
+          trailing: Icon(!PlaybackPreferences.hardwareAcceleration ? Icons.check_circle : Icons.circle_outlined),
+          onTap: () => Navigator.pop(ctx, 'hw:off')),
+        ListTile(title: const Text('按设备自动匹配声道'),
+          trailing: Icon(PlaybackPreferences.multichannelAudio ? Icons.check_circle : Icons.circle_outlined),
+          onTap: () => Navigator.pop(ctx, 'audio:auto')),
+        ListTile(title: const Text('立体声输出'),
+          trailing: Icon(!PlaybackPreferences.multichannelAudio ? Icons.check_circle : Icons.circle_outlined),
+          onTap: () => Navigator.pop(ctx, 'audio:stereo')),
+        ListTile(title: const Text('音频输出设备'), trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.pop(ctx, 'output')),
+        if (sources.length > 1) ListTile(title: const Text('媒体源'),
+          trailing: const Icon(Icons.chevron_right), onTap: () => Navigator.pop(ctx, 'source')),
+      ])));
+    if (choice == null || !mounted || !canControl) return;
+    if (choice.startsWith('rate:')) {
+      final rate = double.parse(choice.substring(5));
+      await player.setRate(rate);
+      _showFeedback('播放速度 $rate×');
+    } else if (choice == 'output') {
+      await _chooseAudioOutput();
+    } else if (choice == 'source') {
+      await _chooseSource();
+    } else {
+      await _applyEngineSetting(choice);
+    }
+  }
 
   String _format(Duration duration) {
     final hours = duration.inHours;
@@ -1739,26 +1863,29 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   @override
   Widget build(BuildContext context) => CallbackShortcuts(bindings: {
-    const SingleActivator(LogicalKeyboardKey.space): () => unawaited(player.playOrPause()),
-    const SingleActivator(LogicalKeyboardKey.arrowLeft): () => unawaited(player.seek(
-      player.state.position - const Duration(seconds: 10))),
-    const SingleActivator(LogicalKeyboardKey.arrowRight): () => unawaited(player.seek(
-      player.state.position + const Duration(seconds: 10))),
-    const SingleActivator(LogicalKeyboardKey.arrowUp): () => unawaited(player.setVolume(
-      (player.state.volume + 5).clamp(0, 100).toDouble())),
-    const SingleActivator(LogicalKeyboardKey.arrowDown): () => unawaited(player.setVolume(
-      (player.state.volume - 5).clamp(0, 100).toDouble())),
+    const SingleActivator(LogicalKeyboardKey.space): () => unawaited(_togglePlaying()),
+    const SingleActivator(LogicalKeyboardKey.arrowLeft): () => unawaited(_skip(-10)),
+    const SingleActivator(LogicalKeyboardKey.arrowRight): () => unawaited(_skip(10)),
+    const SingleActivator(LogicalKeyboardKey.arrowUp): () => unawaited(_setVolume(player.state.volume + 5, notify: true)),
+    const SingleActivator(LogicalKeyboardKey.arrowDown): () => unawaited(_setVolume(player.state.volume - 5, notify: true)),
+    const SingleActivator(LogicalKeyboardKey.keyM): () => unawaited(_mute()),
     const SingleActivator(LogicalKeyboardKey.f11): () => unawaited(_toggleFullscreen()),
     const SingleActivator(LogicalKeyboardKey.keyF): () => unawaited(_toggleFullscreen()),
     const SingleActivator(LogicalKeyboardKey.keyI): () => unawaited(_showPlaybackInfo()),
     const SingleActivator(LogicalKeyboardKey.keyE): () => unawaited(_chooseEpisode()),
     const SingleActivator(LogicalKeyboardKey.escape): () async {
-      await _leaveFullscreen();
-      _revealControls();
+      if (cinemaFullscreen.value) {
+        await _leaveFullscreen();
+        _revealControls();
+      } else {
+        _hideControls();
+      }
     },
-  }, child: Focus(autofocus: true, child: Scaffold(
+  }, child: Focus(focusNode: playerFocus, autofocus: true, child: Scaffold(
     backgroundColor: nativeSurface ? Colors.transparent : Colors.black,
-    body: MouseRegion(onHover: (_) => _revealControls(), child: Stack(children: [
+    body: MouseRegion(cursor: showControls ? SystemMouseCursors.basic : SystemMouseCursors.none,
+      onHover: (event) => _pointerMoved(event.position),
+      child: Stack(children: [
       Positioned.fill(child: activeItem.isAudio
         ? DecoratedBox(
             decoration: const BoxDecoration(gradient: RadialGradient(
@@ -1780,170 +1907,134 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           ? HdrVideo(controller: hdrController!)
           : textureSurface ? Video(controller: video, fit: BoxFit.contain, controls: NoVideoControls)
           : const ColoredBox(color: Colors.black)),
-      Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.translucent,
-        onTap: _revealControls, onDoubleTap: _toggleFullscreen)),
-      Positioned.fill(child: IgnorePointer(child: DecoratedBox(
-        decoration: BoxDecoration(gradient: LinearGradient(
+      Positioned.fill(child: PlaybackSurfaceGestures(
+        onSingleTap: _toggleControls, onDoubleTap: _togglePlaying,
+        onScroll: (direction) => unawaited(_setVolume(player.state.volume + direction * 5, notify: true)),
+        onPointerDown: (position) { lastPointer = position; playerFocus.requestFocus(); })),
+      Positioned.fill(child: IgnorePointer(child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 180), opacity: showControls ? 1 : 0,
+        child: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
           begin: Alignment.topCenter, end: Alignment.bottomCenter,
-          colors: [Colors.black.withValues(alpha: .36), Colors.transparent,
-            Colors.transparent, Colors.black.withValues(alpha: .42)],
-          stops: const [0, .20, .68, 1])),
-      ))),
-      Positioned(top: 0, left: 0, right: 0, child: IgnorePointer(
-        ignoring: !controlsVisible && error == null,
-        child: AnimatedOpacity(duration: const Duration(milliseconds: 220),
-          opacity: controlsVisible || error != null ? 1 : 0,
-          child: SafeArea(bottom: false, child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 14, 26, 24),
-            child: Row(children: [
-              _playerRoundButton(Icons.arrow_back_rounded, '返回', _backFromPlayer),
-              const SizedBox(width: 16),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('NOW PLAYING', style: TextStyle(color: _accent,
-                  fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 1.8)),
-                const SizedBox(height: 4),
-                Text(activeItem.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700,
-                    shadows: [Shadow(color: Colors.black87, blurRadius: 12)])),
+          colors: [Color(0xB8000000), Colors.transparent, Colors.transparent, Color(0xB8000000)],
+          stops: [0, .19, .72, 1])))))),
+      if (controlFeedback != null) Positioned.fill(child: IgnorePointer(child: Center(
+        child: Container(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+          decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(12)),
+          child: Text(controlFeedback!, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600)))))),
+      Positioned(top: 0, left: 0, right: 0, child: _controlOverlay('top',
+        child: Padding(padding: const EdgeInsets.fromLTRB(20, 12, 20, 12), child: Row(children: [
+          _playerRoundButton(Icons.arrow_back_rounded, '返回', _backFromPlayer),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(activeItem.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+            if (activeItem.subtitle.isNotEmpty) Text(activeItem.subtitle,
+              maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          ])),
+          if (ready && plan != null) _statusPill(usingTranscode ? '服务器转码' : plan!.playMethodLabel,
+            usingTranscode ? Icons.swap_horiz_rounded : Icons.high_quality_rounded),
+          const SizedBox(width: 8),
+          _playerRoundButton(Icons.info_outline_rounded, '播放信息 (I)', _showPlaybackInfo, enabled: canControl),
+        ])))),
+      Positioned(left: 0, right: 0, bottom: 0, child: _controlOverlay('bottom',
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
+          decoration: const BoxDecoration(gradient: LinearGradient(
+            begin: Alignment.topCenter, end: Alignment.bottomCenter,
+            colors: [Color(0x55000000), Color(0xE8101117)])),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (!ready && error == null) const Padding(padding: EdgeInsets.only(bottom: 8),
+              child: LinearProgressIndicator(minHeight: 2)),
+            if (error != null) Padding(padding: const EdgeInsets.all(8),
+              child: Row(children: [
+                Expanded(child: Text('播放遇到问题：$error', maxLines: 3,
+                  overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.redAccent))),
+                TextButton.icon(onPressed: () { fallbackAttempted = false; unawaited(_start()); },
+                  icon: const Icon(Icons.refresh_rounded), label: const Text('重试')),
               ])),
-              if (ready) _statusPill(usingTranscode ? '服务器转码' : plan!.playMethodLabel,
-                usingTranscode ? Icons.swap_horiz_rounded : Icons.high_quality_rounded),
-              if (ready && plan?.isHdr == true) ...[
-                const SizedBox(width: 8), _statusPill('源：${plan!.videoTrack!.hdrLabel}', Icons.hdr_on_rounded),
-              ],
-              const SizedBox(width: 8),
-              _playerRoundButton(Icons.info_outline_rounded, '播放信息 (I)', _showPlaybackInfo, enabled: ready),
-              _playerRoundButton(cinemaFullscreen.value ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
-                cinemaFullscreen.value ? '退出全屏 (Esc)' : '全屏 (F / F11)', _toggleFullscreen),
-            ]),
-          )),
-        ),
-      )),
-      Positioned(left: 0, right: 0, bottom: 0, child: IgnorePointer(
-        ignoring: !controlsVisible && error == null && ready,
-        child: AnimatedOpacity(duration: const Duration(milliseconds: 220),
-          opacity: controlsVisible || error != null || !ready ? 1 : 0,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(28, 76, 28, 20),
-            decoration: const BoxDecoration(gradient: LinearGradient(
-              begin: Alignment.topCenter, end: Alignment.bottomCenter,
-              colors: [Colors.transparent, Color(0xE8101117), Color(0xF5101117)])),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              if (!ready && error == null) const LinearProgressIndicator(minHeight: 2),
-              if (error != null) Padding(padding: const EdgeInsets.all(12),
-                child: Row(children: [
-                  Expanded(child: Text('播放遇到问题：$error',
-                    style: const TextStyle(color: Colors.redAccent))),
-                  TextButton.icon(onPressed: () { fallbackAttempted = false; unawaited(_start()); },
-                    icon: const Icon(Icons.refresh_rounded), label: const Text('重试')),
-                ])),
-              if (syncError != null) Padding(padding: const EdgeInsets.only(bottom: 8),
-                child: Text(syncError!, style: const TextStyle(color: Colors.amberAccent))),
-              if (ready) Padding(padding: const EdgeInsets.only(bottom: 6),
-                child: Row(children: [
-                  _statusPill(plan?.displayName ?? '默认媒体源', Icons.movie_outlined),
+            if (syncError != null) Padding(padding: const EdgeInsets.only(bottom: 6),
+              child: Text(syncError!, style: const TextStyle(color: Colors.amberAccent))),
+            StreamBuilder<Duration>(stream: player.stream.position, initialData: player.state.position,
+              builder: (context, position) => StreamBuilder<Duration>(
+                stream: player.stream.duration, initialData: player.state.duration,
+                builder: (context, duration) => PlaybackTimeline(
+                  key: ValueKey('${activeItem.id}:${plan?.mediaSourceId}:$usingTranscode:$playbackOffset'),
+                  position: position.data ?? Duration.zero,
+                  duration: duration.data ?? Duration.zero,
+                  offset: usingTranscode ? playbackOffset : Duration.zero,
+                  enabled: canControl, format: _format,
+                  onScrubbing: (held) => _holdControls('timeline', held),
+                  onSeek: (value) => unawaited(_seekTo(value))))),
+            const SizedBox(height: 2),
+            SizedBox(width: double.infinity, child: Wrap(
+              alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 4, children: [
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (activeItem.isAudio && playQueue.length > 1)
+                    _playerRoundButton(Icons.skip_previous_rounded, '上一首', () => _advance(backwards: true), enabled: canControl),
+                  _playerRoundButton(Icons.replay_10_rounded, '快退 10 秒 (←)', () => _skip(-10), enabled: canControl),
+                  StreamBuilder<bool>(stream: player.stream.playing, initialData: player.state.playing,
+                    builder: (context, snapshot) => IconButton.filled(
+                      tooltip: snapshot.data == true ? '暂停 (Space)' : '播放 (Space)',
+                      style: IconButton.styleFrom(backgroundColor: Colors.white, foregroundColor: _bg,
+                        disabledBackgroundColor: Colors.white24, minimumSize: const Size(48, 48)),
+                      onPressed: canControl ? _togglePlaying : null,
+                      icon: Icon(snapshot.data == true ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 27))),
+                  _playerRoundButton(Icons.forward_10_rounded, '快进 10 秒 (→)', () => _skip(10), enabled: canControl),
+                  if (activeItem.type == 'Episode' || (activeItem.isAudio && playQueue.length > 1))
+                    _playerRoundButton(Icons.skip_next_rounded, activeItem.isAudio ? '下一首' : '下一集', _advance, enabled: canControl),
                   const SizedBox(width: 8),
-                  if (player.state.videoParams.w != null)
-                    _statusPill('${player.state.videoParams.w} × ${player.state.videoParams.h}', Icons.aspect_ratio_rounded),
-                  const SizedBox(width: 8),
-                  _statusPill(nativeSurface ? 'gpu-next' : '纹理渲染',
-                    Icons.memory_rounded),
-                  const Spacer(),
-                  Text(activeItem.subtitle, style: const TextStyle(color: _muted, fontSize: 11)),
-                ])),
-              StreamBuilder<Duration>(stream: player.stream.position, builder: (context, posSnapshot) {
-                final position = posSnapshot.data ?? Duration.zero;
-                return StreamBuilder<Duration>(stream: player.stream.duration, builder: (context, durationSnapshot) {
-                  final duration = durationSnapshot.data ?? Duration.zero;
-                  return Row(children: [
-                    SizedBox(width: 52, child: Text(_format(position),
-                      style: const TextStyle(fontSize: 11, color: Colors.white70))),
-                    Expanded(child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 3, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 14)),
-                      child: Slider(value: position.inMilliseconds.clamp(0,
-                        duration.inMilliseconds > 0 ? duration.inMilliseconds : 1).toDouble(),
-                        max: (duration.inMilliseconds > 0 ? duration.inMilliseconds : 1).toDouble(),
-                        onChanged: duration.inMilliseconds > 0
-                          ? (value) => player.seek(Duration(milliseconds: value.toInt())) : null))),
-                    SizedBox(width: 52, child: Text(_format(duration), textAlign: TextAlign.end,
-                      style: const TextStyle(fontSize: 11, color: Colors.white70))),
-                  ]);
-                });
-              }),
-              const SizedBox(height: 4),
-              Row(children: [
-                _playerRoundButton(Icons.replay_10_rounded, '后退 10 秒', () {
-                  final target = player.state.position - const Duration(seconds: 10);
-                  unawaited(player.seek(target.isNegative ? Duration.zero : target));
-                }),
-                const Spacer(),
-                if (activeItem.isAudio && playQueue.length > 1)
-                  _playerRoundButton(Icons.skip_previous_rounded, '上一首',
-                    () => _advance(backwards: true)),
-                StreamBuilder<bool>(stream: player.stream.playing, builder: (context, snapshot) =>
-                  Padding(padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.white, foregroundColor: const Color(0xFF111218),
-                        shape: const CircleBorder(), padding: const EdgeInsets.all(18)),
-                      onPressed: () => player.playOrPause(),
-                      child: Icon(snapshot.data == true ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                        size: 28)))),
-                if (activeItem.isAudio && playQueue.length > 1)
-                  _playerRoundButton(Icons.skip_next_rounded, '下一首', _advance),
-                if (activeItem.isAudio && playQueue.length > 1)
-                  _playerRoundButton(Icons.shuffle_rounded, musicQueue.shuffle ? '关闭随机播放' : '随机播放',
-                    () => setState(() => musicQueue.shuffle = !musicQueue.shuffle)),
-                if (activeItem.isAudio && playQueue.length > 1)
-                  _playerRoundButton(musicQueue.repeat == RepeatMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded,
-                    '循环：${musicQueue.repeat.name}',
-                    () => setState(() => musicQueue.repeat =
-                      RepeatMode.values[(musicQueue.repeat.index + 1) % RepeatMode.values.length])),
-                if (activeItem.isAudio && playQueue.length > 1)
-                  _playerRoundButton(Icons.queue_music_rounded, '播放队列', _showQueue),
-                if (activeItem.type == 'Episode') ...[
-                  _playerRoundButton(Icons.skip_next_rounded, '下一集', _advance, enabled: ready && !advancing),
-                  _playerRoundButton(Icons.video_library_outlined, '选集 (E)', _chooseEpisode,
-                    enabled: ready && !advancing && activeItem.seriesId != null),
-                ],
-                const Spacer(),
-                _playerRoundButton(Icons.forward_10_rounded, '前进 10 秒',
-                  () => player.seek(player.state.position + const Duration(seconds: 10))),
-                const SizedBox(width: 10),
-                _playerRoundButton(Icons.video_settings_outlined, '媒体源',
-                  _chooseSource, enabled: ready && sources.length > 1),
-                _playerRoundButton(Icons.audiotrack_rounded, '音频',
-                  _chooseAudioTrack, enabled: ready),
-                _playerRoundButton(Icons.surround_sound_rounded, '音频输出设备',
-                  _chooseAudioOutput, enabled: ready),
-                if (!activeItem.isAudio)
-                  _playerRoundButton(Icons.subtitles_rounded, '字幕',
-                    _chooseSubtitleTrack, enabled: ready),
-                _engineSettingsMenu(),
-                PopupMenuButton<double>(
-                  tooltip: '音量', icon: const Icon(Icons.volume_up_rounded),
-                  initialValue: player.state.volume,
-                  onSelected: player.setVolume,
-                  itemBuilder: (context) => [
-                    for (final volume in [0.0, 25.0, 50.0, 75.0, 100.0])
-                      PopupMenuItem(value: volume, child: Text('${volume.round()}%')),
-                  ]),
-                PopupMenuButton<double>(
-                  tooltip: '播放速度', icon: const Icon(Icons.speed_rounded),
-                  onSelected: player.setRate,
-                  itemBuilder: (context) => [
-                    for (final speed in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
-                      PopupMenuItem(value: speed, child: Text('$speed×')),
-                  ]),
-              ]),
-            ]),
-          ),
-        ),
-      )),
+                  StreamBuilder<double>(stream: player.stream.volume, initialData: player.state.volume,
+                    builder: (context, snapshot) {
+                      final volume = (snapshot.data ?? player.state.volume).clamp(0.0, 100.0).toDouble();
+                      return Row(mainAxisSize: MainAxisSize.min, children: [
+                        _playerRoundButton(volume == 0 ? Icons.volume_off_rounded :
+                          volume < 50 ? Icons.volume_down_rounded : Icons.volume_up_rounded,
+                          volume == 0 ? '取消静音 (M)' : '静音 (M)', _mute, enabled: canControl),
+                        SizedBox(width: 80, child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(trackHeight: 3,
+                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                            overlayShape: const RoundSliderOverlayShape(overlayRadius: 12)),
+                          child: Slider(value: volume, max: 100, label: '${volume.round()}%',
+                            onChanged: canControl ? (v) => unawaited(_setVolume(v)) : null,
+                            onChangeStart: (_) => _holdControls('volume', true),
+                            onChangeEnd: (_) => _holdControls('volume', false)))),
+                      ]);
+                    }),
+                ]),
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (activeItem.isAudio && playQueue.length > 1) ...[
+                    _playerRoundButton(Icons.shuffle_rounded, musicQueue.shuffle ? '关闭随机播放' : '随机播放',
+                      () => setState(() => musicQueue.shuffle = !musicQueue.shuffle)),
+                    _playerRoundButton(musicQueue.repeat == RepeatMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded,
+                      '循环：${musicQueue.repeat.name}', () => setState(() => musicQueue.repeat =
+                        RepeatMode.values[(musicQueue.repeat.index + 1) % RepeatMode.values.length])),
+                    _playerRoundButton(Icons.queue_music_rounded, '播放队列', _showQueue, enabled: canControl),
+                  ],
+                  if (activeItem.type == 'Episode') _playerRoundButton(Icons.video_library_outlined,
+                    '选集 (E)', _chooseEpisode, enabled: canControl && activeItem.seriesId != null),
+                  _playerRoundButton(Icons.audiotrack_rounded, '音轨', _chooseAudioTrack, enabled: canControl),
+                  if (!activeItem.isAudio) _playerRoundButton(Icons.subtitles_rounded, '字幕',
+                    _chooseSubtitleTrack, enabled: canControl),
+                  _playerRoundButton(Icons.settings_outlined, '播放设置', _showSettings, enabled: canControl),
+                  const SizedBox(width: 4),
+                  _playerRoundButton(cinemaFullscreen.value ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                    cinemaFullscreen.value ? '退出全屏 (Esc)' : '全屏 (F / F11)', _toggleFullscreen),
+                ]),
+              ])),
+          ]),
+        ))),
     ])),
   )));
+
+  Widget _controlOverlay(String region, {required Widget child}) => IgnorePointer(
+    ignoring: !showControls,
+    child: AnimatedOpacity(duration: const Duration(milliseconds: 180),
+      opacity: showControls ? 1 : 0,
+      child: MouseRegion(
+        onEnter: (_) { if (showControls) _holdControls(region, true); },
+        onExit: (_) => _holdControls(region, false), child: child)));
 
   Widget _statusPill(String label, IconData icon) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),

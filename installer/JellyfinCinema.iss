@@ -1,6 +1,6 @@
 #define MyAppName "Jellyfin Cinema"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0-rc.8"
+  #define MyAppVersion "1.0.0-rc.9"
 #endif
 #define MyAppExeName "jellyfin_universal_player.exe"
 [Setup]

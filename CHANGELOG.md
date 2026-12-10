@@ -1,5 +1,13 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0-rc.9
+
+- Single-click the video to show/hide controls; double-click to pause/resume. Fullscreen remains on its button and F/F11.
+- Put 10-second rewind and forward controls beside play/pause, with keyboard shortcuts and on-screen feedback.
+- Preview seek position locally and commit a single seek on release; clamp keyboard/button seeks.
+- Hide all gradients and cursor with controls; hold controls during hovering, scrubbing and panels.
+- Continuous volume slider, mute restoration, wheel volume, and consolidated side-panel playback settings, audio and subtitle selection.
+
 ## 1.0.0-rc.8
 
 - Replace the Windows fullscreen implementation, not just its UI state: the local cinema_window plugin operates on the actual root HWND, covers the monitor including the taskbar, verifies both the outer and client rectangles and preserves the original window placement and styles.

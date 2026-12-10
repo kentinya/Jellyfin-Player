@@ -1,7 +1,7 @@
 name: jellyfin_universal_player
 description: Windows-first Jellyfin cinema client with movies, series and music.
 publish_to: none
-version: 1.0.0-rc.8+17
+version: 1.0.0-rc.9+18
 environment:
   sdk: '>=3.3.0 <4.0.0'
 dependencies:

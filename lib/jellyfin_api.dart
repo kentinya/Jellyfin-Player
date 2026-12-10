@@ -629,7 +629,7 @@ class MediaTrackInfo {
   final String type;
   final String? title, language, codec, displayTitle, profile, codecTag;
   final int? dolbyVisionProfile, dvBlSignalCompatibilityId, dvLevel;
-  final int? rpuPresentFlag, elPresentFlag, bitDepth;
+  final int? dvVersionMajor, dvVersionMinor, rpuPresentFlag, elPresentFlag, blPresentFlag, bitDepth;
   final bool? hdr10PlusPresentFlag;
   final String? channels, channelLayout, colorSpace, colorTransfer;
   final String? colorPrimaries, videoRange, videoRangeType, deliveryMethod;
@@ -639,7 +639,8 @@ class MediaTrackInfo {
   const MediaTrackInfo({
     required this.type, this.title, this.language, this.codec, this.displayTitle,
     this.profile, this.codecTag, this.dolbyVisionProfile, this.dvBlSignalCompatibilityId,
-    this.dvLevel, this.rpuPresentFlag, this.elPresentFlag, this.hdr10PlusPresentFlag,
+    this.dvLevel, this.dvVersionMajor, this.dvVersionMinor,
+    this.rpuPresentFlag, this.elPresentFlag, this.blPresentFlag, this.hdr10PlusPresentFlag,
     this.bitDepth, this.channels, this.channelLayout, this.colorSpace,
     this.colorTransfer, this.colorPrimaries, this.videoRange, this.videoRangeType,
     this.deliveryMethod, this.index, this.channelCount, this.sampleRate,
@@ -654,8 +655,11 @@ class MediaTrackInfo {
     dolbyVisionProfile: _asInt(json['DvProfile']),
     dvBlSignalCompatibilityId: _asInt(json['DvBlSignalCompatibilityId']),
     dvLevel: _asInt(json['DvLevel']),
+    dvVersionMajor: _asInt(json['DvVersionMajor']),
+    dvVersionMinor: _asInt(json['DvVersionMinor']),
     rpuPresentFlag: _asInt(json['RpuPresentFlag']),
     elPresentFlag: _asInt(json['ElPresentFlag']),
+    blPresentFlag: _asInt(json['BlPresentFlag']),
     hdr10PlusPresentFlag: json['Hdr10PlusPresentFlag'] as bool?,
     bitDepth: _asInt(json['BitDepth']), channels: json['ChannelLayout']?.toString(),
     channelLayout: json['ChannelLayout']?.toString(),

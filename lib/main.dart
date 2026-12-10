@@ -1141,8 +1141,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _retryDolbyWithSoftware(Duration position) async {
-    if (disposed || _appClosing || usingTranscode) return;
+    if (disposed || _appClosing || usingTranscode || dolbySoftwareFallbackAttempted) return;
     dolbySoftwareFallbackAttempted = true;
+    opening = true;
     await _setEngineProperty('hwdec', 'no');
     if (disposed || _appClosing) return;
     await _openPlan(resumeOverride: position);
@@ -1303,9 +1304,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (disposed || stopReported || _appClosing) return;
       if (selection.isDolbyVisionProfile81 && !usingTranscode) {
         if (!dolbySoftwareFallbackAttempted) {
-          dolbySoftwareFallbackAttempted = true;
-          await _setEngineProperty('hwdec', 'no');
-          await _openPlan(resumeOverride: seekTo);
+          await _retryDolbyWithSoftware(seekTo);
         } else if (!fallbackAttempted) {
           fallbackAttempted = true;
           try { await _fallbackDolby(selection, seekTo); } catch (fallbackError) {

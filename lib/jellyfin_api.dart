@@ -468,10 +468,25 @@ class JellyfinApi {
               'Conditions': [
                 {
                   'Condition': 'EqualsAny',
+                  'Property': 'VideoProfile',
+                  'Value': 'main|main 10',
+                },
+                {
+                  'Condition': 'EqualsAny',
                   'Property': 'VideoRangeType',
-                  // MPV 0.42 gpu-next handles single-layer DV P5/P8.1. Do not
-                  // claim enhancement-layer profiles that this client cannot apply.
+                  // mpv supports the single-layer HDR10-compatible DV path (P8.1).
+                  // Do not advertise Dolby Vision enhancement-layer variants.
                   'Value': 'SDR|DOVIWithSDR|HLG|DOVIWithHLG|HDR10|HDR10Plus|DOVIWithHDR10|DOVIWithHDR10Plus|DOVI',
+                },
+              ],
+            },
+            {
+              'Type': 'VideoAudio',
+              'Conditions': [
+                {
+                  'Condition': 'LessThanEqual',
+                  'Property': 'AudioChannels',
+                  'Value': '8',
                 },
               ],
             },
@@ -485,20 +500,43 @@ class JellyfinApi {
           ],
           'SubtitleProfiles': [
             {'Format': 'srt', 'Method': 'External'},
+            {'Format': 'subrip', 'Method': 'External'},
             {'Format': 'vtt', 'Method': 'External'},
+            {'Format': 'webvtt', 'Method': 'External'},
+            {'Format': 'ttml', 'Method': 'External'},
             {'Format': 'ass', 'Method': 'Embed'},
             {'Format': 'ssa', 'Method': 'Embed'},
             {'Format': 'sub', 'Method': 'Embed'},
+            // libmpv can decode PGS/PGSSUB in the original MKV/MP4 stream.
+            // Keep an Encode path available for servers that must burn subtitles.
+            {'Format': 'pgs', 'Method': 'Embed'},
+            {'Format': 'pgssub', 'Method': 'Embed'},
+            {'Format': 'pgs', 'Method': 'Encode'},
+            {'Format': 'pgssub', 'Method': 'Encode'},
+            {'Format': 'dvdsub', 'Method': 'Encode'},
+            {'Format': 'idx', 'Method': 'Encode'},
+            {'Format': 'dvbsub', 'Method': 'Encode'},
           ],
         },
       },
     );
-    if (result['ErrorCode'] != null) {
-      throw JellyfinApiException('服务器不允许播放：${result['ErrorCode']}');
+    final errorCode = result['ErrorCode']?.toString();
+    if (errorCode != null && errorCode.isNotEmpty) {
+      final message = switch (errorCode) {
+        'NoCompatibleStream' =>
+          'Jellyfin 返回 NoCompatibleStream：服务器没有为该项目返回可读取的媒体源。这不是播放器解码失败；请检查该项目的文件版本/路径是否在线，以及当前账号是否有播放权限。',
+        'NotAllowed' => '当前 Jellyfin 账号没有播放此媒体的权限（NotAllowed）',
+        'RateLimitExceeded' => 'Jellyfin 已达到播放或转码并发限制（RateLimitExceeded）',
+        _ => 'Jellyfin 播放请求失败：$errorCode',
+      };
+      throw JellyfinApiException(message);
     }
     final sources = (result['MediaSources'] as List<dynamic>? ?? [])
         .whereType<Map<String, dynamic>>().toList();
-    if (sources.isEmpty) throw const JellyfinApiException('服务器未返回可播放的媒体源');
+    if (sources.isEmpty) {
+      throw JellyfinApiException(
+        'Jellyfin 的 PlaybackInfo 返回了空媒体源列表（itemId=${item.id}）。请检查服务端媒体源是否可读取；资源详情里的轨道元数据不代表当前文件路径仍可访问。');
+    }
     final results = <PlaybackPlan>[];
     for (var i = 0; i < sources.length; i++) {
       final source = sources[i];
@@ -547,7 +585,10 @@ class JellyfinApi {
         directUrl: supportsDirect ? direct : null,
         transcodeUrl: transcodeUri, externalSubtitles: subtitles, tracks: trackInfo));
     }
-    if (results.isEmpty) throw const JellyfinApiException('所有媒体源均不可用');
+    if (results.isEmpty) {
+      throw JellyfinApiException(
+        'Jellyfin 返回了 ${sources.length} 个媒体源，但没有一个同时具备直放/封装能力或服务器转码地址。请检查账号的转码/重封装权限和服务器转码配置。');
+    }
     return results;
   }
 

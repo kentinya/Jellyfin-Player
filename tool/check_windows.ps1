@@ -19,6 +19,23 @@ if ($versionLine -notmatch '^version:\s*([^+\s]+)\+(\d+)\s*$') { throw 'Invalid 
 $version = $Matches[1]
 $buildNumber = $Matches[2]
 Invoke-Checked 'Build Windows Release' @('build','windows','--release', "--build-name=$version", "--build-number=$buildNumber", "--dart-define=APP_VERSION=$version")
+# Exercise real Win32 fullscreen behavior on the same code compiled into the plugin.
+$cmake = Get-Command cmake -ErrorAction SilentlyContinue
+if ($cmake) {
+  $cmakePath = $cmake.Source
+} else {
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+  if (-not (Test-Path $vswhere)) { throw 'CMake and vswhere are missing' }
+  $cmakePath = & $vswhere -latest -products '*' -find 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe' | Select-Object -First 1
+  if (-not $cmakePath) { throw 'Visual Studio CMake not found' }
+}
+& $cmakePath --build build/windows/x64 --config Release --target cinema_window_smoke
+if ($LASTEXITCODE -ne 0) { throw 'Native fullscreen smoke build failed' }
+$smoke = Join-Path (Get-Location) 'build/windows/x64/cinema_window_smoke/Release/cinema_window_smoke.exe'
+if (-not (Test-Path $smoke)) { throw "Native fullscreen smoke executable missing: $smoke" }
+& $smoke
+if ($LASTEXITCODE -ne 0) { throw "Native fullscreen smoke test failed (exit $LASTEXITCODE)" }
+Write-Host 'Native fullscreen smoke test passed'
 $release = Join-Path (Get-Location) 'build/windows/x64/runner/Release'
 if (-not (Test-Path $release)) { throw "Release folder not found: $release" }
 $exe = Join-Path $release 'jellyfin_universal_player.exe'

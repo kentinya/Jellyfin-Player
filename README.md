@@ -1,4 +1,4 @@
-# Jellyfin Cinema 1.0.0 RC7 — Windows release candidate
+# Jellyfin Cinema 1.0.0 RC8 — Windows release candidate
 
 A Windows-first Flutter/Jellyfin client focused on cinema-style browsing of films, TV series and music. This package carries forward the V0.9 implementation and adds build artifact verification and formal release gates. **It is source code, not a compiled or validated EXE.**
 
@@ -19,8 +19,8 @@ To package a **portable ZIP without the optional installer**, omit `-RequireInst
 Expected outputs **only after a successful Windows build**:
 
 - `build/windows/x64/runner/Release/` — full application directory including runtime DLLs and data.
-- `dist/Jellyfin-Cinema-1.0.0-rc.7-Windows-x64-portable.zip`
-- `dist/Jellyfin-Cinema-1.0.0-rc.7-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
+- `dist/Jellyfin-Cinema-1.0.0-rc.8-Windows-x64-portable.zip`
+- `dist/Jellyfin-Cinema-1.0.0-rc.8-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
 - `dist/SHA256SUMS.txt` — actual SHA-256 checksums of produced packages.
 
 GitHub Actions workflow: `.github/workflows/windows-build.yml`. Once committed to your GitHub repository, it can validate, build and upload the **candidate** portable archive; it does not publish a production release.
@@ -44,10 +44,14 @@ The client advertises common codecs and containers supported by its bundled libm
 
 Flutter analyzer and tests, actual Windows builds, real Jellyfin playback and transcoding, 4K/HDR output, installer/uninstaller, antivirus scanning and signing. See `RELEASE_CHECKLIST.md` for required sign-off. A release-candidate version is **not** a promise of stability or device support.
 
-### Experimental Dolby Vision path (RC7)
+### Experimental Dolby Vision path (RC8)
 
 Windows uses the pinned media_kit_hdr 0.1.0 and its Windows libmpv distribution. The native gpu-next surface can reshape Dolby Vision into a supported HDR/SDR output; it is not a Dolby-certified output path. If native output cannot start, the client requests H.264 video conversion from Jellyfin for identified DV sources instead of displaying incorrect colors with the legacy texture path. Server tone mapping and Windows/GPU compatibility still require testing. See THIRD_PARTY_NOTICES.md before distributing binaries.
 
-### Dolby Vision Profile 8.1 (RC7)
+### Dolby Vision Profile 8.1 (RC8)
 
 The Windows client advertises HEVC `DOVIWithHDR10` and `DOVIWithHDR10Plus` as supported ranges for the mpv 0.42 gpu-next path. It records `DvBlSignalCompatibilityId`, RPU/EL flags and HDR10+ metadata. If a P8.1 direct-play attempt fails to produce video, it retries once with software decoding and then requests a video transcode with stream copy disabled. Actual P8.1 playback still requires testing with the user's sample, Windows HDR settings, GPU and display.
+
+### Windows fullscreen (RC8)
+
+The in-repository `packages/cinema_window` plugin owns fullscreen on Windows. It verifies physical monitor coverage and restores the saved Win32 window placement and styles without changing window_manager's frameless state. The build script explicitly builds and runs a real HWND smoke test. The smoke test does not substitute for manual testing of the integrated HDR surface, display scaling and Explorer taskbar behavior on a user's machine.

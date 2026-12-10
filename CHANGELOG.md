@@ -1,5 +1,12 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0-rc.8
+
+- Replace the Windows fullscreen implementation, not just its UI state: the local cinema_window plugin operates on the actual root HWND, covers the monitor including the taskbar, verifies both the outer and client rectangles and preserves the original window placement and styles.
+- Keep window_manager's existing frameless state untouched during fullscreen, avoiding its first-entry no-op and native caption restoration bug.
+- Serialize focus/transition operations and publish the Flutter fullscreen state only after native geometry has been verified.
+- Add a real Win32 HWND smoke test to Windows CI, including repeated entry/exit, maximized-window restoration and foreground z-order.
+
 ## 1.0.0-rc.7
 
 - Add HEVC Main/Main 10 profile conditions and explicit 8-channel audio capability for the MPV client.

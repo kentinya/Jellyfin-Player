@@ -1,119 +1,117 @@
-import 'package:flutter/widgets.dart';
+import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/fullscreen_controller.dart';
 
 class FakeWindow implements FullscreenWindow {
   bool full = false;
-  bool max = false;
+  bool falseAcknowledgement = false;
   bool failEnter = false;
-  bool top = false;
-  Rect bounds = const Rect.fromLTWH(100, 120, 980, 640);
+  bool failExit = false;
+  Completer<void>? enterGate;
   final calls = <String>[];
+
   @override
   Future<bool> isFullScreen() async => full;
+
   @override
-  Future<bool> isMaximized() async => max;
-  @override
-  Future<Rect> getBounds() async => bounds;
-  @override
-  Future<void> setBounds(Rect value) async { calls.add('bounds'); bounds = value; }
-  @override
-  Future<void> maximize() async { calls.add('maximize'); max = true; }
-  @override
-  Future<void> unmaximize() async { calls.add('unmaximize'); max = false; }
-  @override
-  Future<void> setFullScreen(bool value) async {
-    calls.add('fullscreen:$value');
-    if (failEnter && value) throw StateError('native failure');
-    full = value;
+  Future<void> setFullScreen(bool target) async {
+    calls.add('fullscreen:$target');
+    if (target) {
+      if (enterGate != null) await enterGate!.future;
+      if (failEnter) throw StateError('entry failed');
+      if (!falseAcknowledgement) full = true;
+    } else {
+      if (failExit) throw StateError('exit failed');
+      full = false;
+    }
   }
+
   @override
-  Future<bool> isAlwaysOnTop() async => top;
-  @override
-  Future<void> setAlwaysOnTop(bool value) async { calls.add('top:$value'); top = value; }
+  Future<void> setForeground(bool focused) async {
+    calls.add('focus:$focused');
+  }
 }
 
 void main() {
-  test('one fullscreen request from a normal window restores its prior bounds', () async {
-    final window = FakeWindow();
+  test('first click publishes fullscreen only after native geometry succeeds', () async {
+    final gate = Completer<void>();
+    final window = FakeWindow()..enterGate = gate;
     final controller = CinemaFullscreen(window: window);
-    final original = window.bounds;
-    await controller.toggle();
+    final entering = controller.toggle();
+    expect(controller.transitioning, true);
+    expect(controller.value, false);
+    gate.complete();
+    await entering;
     expect(controller.value, true);
-    expect(window.calls, ['fullscreen:true', 'top:true']);
-    expect(window.top, true);
-    window.bounds = const Rect.fromLTWH(0, 0, 1920, 1080);
     await controller.toggle();
     expect(controller.value, false);
-    expect(window.max, false);
-    expect(window.bounds, original);
-    expect(window.calls, ['fullscreen:true', 'top:true', 'fullscreen:false', 'bounds', 'top:false']);
-    expect(window.top, false);
+    expect(window.calls, ['fullscreen:true', 'fullscreen:false']);
     controller.dispose();
   });
-  test('a previously maximized window remains maximized', () async {
-    final window = FakeWindow()..max = true;
+
+  test('a false native acknowledgement rolls back instead of showing exit icon', () async {
+    final window = FakeWindow()..falseAcknowledgement = true;
     final controller = CinemaFullscreen(window: window);
-    await controller.set(true);
-    await controller.set(false);
-    expect(window.max, true);
-    expect(window.calls, ['fullscreen:true', 'top:true', 'fullscreen:false', 'top:false']);
+    await expectLater(controller.toggle(), throwsStateError);
+    expect(controller.value, false);
+    expect(window.calls, ['fullscreen:true', 'fullscreen:false']);
+    expect(controller.transitioning, false);
     controller.dispose();
   });
-  test('failed native entry rolls back window and chrome state', () async {
+
+  test('native entry failure rolls back; the next click can retry', () async {
     final window = FakeWindow()..failEnter = true;
     final controller = CinemaFullscreen(window: window);
-    await expectLater(controller.set(true), throwsStateError);
+    await expectLater(controller.toggle(), throwsStateError);
     expect(controller.value, false);
-    expect(window.max, false);
+    window.failEnter = false;
+    await controller.toggle();
+    expect(controller.value, true);
     controller.dispose();
   });
-  test('an exit queued during entry runs after entry', () async {
+
+  test('exit queued during entry runs after entry', () async {
     final window = FakeWindow();
     final controller = CinemaFullscreen(window: window);
     await Future.wait([controller.set(true), controller.set(false)]);
+    expect(window.calls, ['fullscreen:true', 'fullscreen:false']);
     expect(controller.value, false);
-    expect(window.full, false);
-    expect(window.max, false);
-    expect(window.top, false);
     controller.dispose();
   });
 
-  test('Alt+Tab releases topmost while fullscreen and focus restores it', () async {
+  test('focus changes serialize with fullscreen and do not affect normal windows', () async {
+    final window = FakeWindow();
+    final controller = CinemaFullscreen(window: window);
+    await controller.setForeground(true);
+    await Future.wait([controller.set(true), controller.setForeground(false),
+      controller.setForeground(true), controller.set(false),
+      controller.setForeground(false)]);
+    expect(window.calls, ['fullscreen:true', 'focus:false', 'focus:true',
+      'fullscreen:false']);
+    controller.dispose();
+  });
+
+  test('failed exit keeps fullscreen state until a successful retry', () async {
     final window = FakeWindow();
     final controller = CinemaFullscreen(window: window);
     await controller.set(true);
-    await controller.setForeground(false);
-    expect(window.top, false);
-    await controller.setForeground(true);
-    expect(window.top, true);
+    window.failExit = true;
+    await expectLater(controller.set(false), throwsStateError);
+    expect(controller.value, true);
+    window.failExit = false;
     await controller.set(false);
-    expect(window.top, false);
+    expect(controller.value, false);
     controller.dispose();
   });
 
-  test('native fullscreen events also hide and restore the taskbar z-order', () async {
+  test('native geometry loss resets chrome only after restoring the window', () async {
     final window = FakeWindow();
     final controller = CinemaFullscreen(window: window);
-    window.full = true;
-    await controller.syncNative();
-    expect(controller.value, true);
-    expect(window.top, true);
+    await controller.set(true);
     window.full = false;
     await controller.syncNative();
+    expect(window.calls.last, 'fullscreen:false');
     expect(controller.value, false);
-    expect(window.top, false);
-    controller.dispose();
-  });
-
-  test('a window already topmost before fullscreen stays topmost after exit', () async {
-    final window = FakeWindow()..top = true;
-    final controller = CinemaFullscreen(window: window);
-    await controller.set(true);
-    await controller.setForeground(false);
-    expect(window.top, true);
-    await controller.set(false);
-    expect(window.top, true);
     controller.dispose();
   });
 }

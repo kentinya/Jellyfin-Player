@@ -36,6 +36,7 @@ Future<void> main() async {
   await windowManager.ensureInitialized();
   await windowManager.setMinimumSize(const Size(860, 560));
   await windowManager.setAsFrameless();
+  await windowManager.setTitle('Jellyfin Cinema');
   await windowManager.setPreventClose(true);
   runApp(const JellyfinCinemaApp());
 }
@@ -91,7 +92,15 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     unawaited(_syncWindow());
   }
 
-  Future<void> _syncWindow() => cinemaFullscreen.syncNative();
+  Future<void> _syncWindow() async {
+    try { await cinemaFullscreen.syncNative(); }
+    catch (e) { debugPrint('Window state sync failed: $e'); }
+  }
+
+  Future<void> _syncFocus(bool focused) async {
+    try { await cinemaFullscreen.setForeground(focused); }
+    catch (e) { debugPrint('Window focus sync failed: $e'); }
+  }
 
   void _fullscreenChanged() { if (mounted) setState(() {}); }
 
@@ -116,15 +125,10 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   void onWindowClose() => unawaited(_close());
 
   @override
-  void onWindowBlur() => unawaited(cinemaFullscreen.setForeground(false));
+  void onWindowBlur() => unawaited(_syncFocus(false));
 
   @override
-  void onWindowFocus() => unawaited(cinemaFullscreen.setForeground(true));
-
-  @override
-  void onWindowEnterFullScreen() => unawaited(_syncWindow());
-  @override
-  void onWindowLeaveFullScreen() => unawaited(_syncWindow());
+  void onWindowFocus() => unawaited(_syncFocus(true));
 
   @override
   void dispose() {

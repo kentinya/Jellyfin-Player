@@ -1075,7 +1075,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         unawaited(_retryDolbyWithSoftware(_reportPosition()).catchError((Object failure) {
           if (mounted) setState(() => error = '$failure');
         }));
-      } else if (_isHardwareDecodeError(message) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
+      } else if (plan?.isDolbyVisionProfile81 != true &&
+          _isHardwareDecodeError(message) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
         softwareFallbackAttempted = true;
         PlaybackPreferences.hardwareAcceleration = false;
         unawaited(_setEngineProperty('hwdec', 'no').then((_) => _openPlan()));
@@ -1300,10 +1301,19 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       rendererStarting = false;
       opening = false;
       if (disposed || stopReported || _appClosing) return;
-      if (selection.isDolbyVisionProfile81 && !usingTranscode && !dolbySoftwareFallbackAttempted) {
-        dolbySoftwareFallbackAttempted = true;
-        await _setEngineProperty('hwdec', 'no');
-        await _openPlan(resumeOverride: seekTo);
+      if (selection.isDolbyVisionProfile81 && !usingTranscode) {
+        if (!dolbySoftwareFallbackAttempted) {
+          dolbySoftwareFallbackAttempted = true;
+          await _setEngineProperty('hwdec', 'no');
+          await _openPlan(resumeOverride: seekTo);
+        } else if (!fallbackAttempted) {
+          fallbackAttempted = true;
+          try { await _fallbackDolby(selection, seekTo); } catch (fallbackError) {
+            if (mounted) setState(() => error = '$fallbackError');
+          }
+        } else if (mounted) {
+          setState(() => error = '$e');
+        }
       } else if (_isHardwareDecodeError(e) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
         softwareFallbackAttempted = true;
         PlaybackPreferences.hardwareAcceleration = false;

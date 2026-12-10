@@ -51,6 +51,15 @@ class CinemaFullscreen extends ValueNotifier<bool> {
     if (transitioning) return;
     final revision = _revision;
     final actual = await _window.isFullScreen();
+    if (transitioning || revision != _revision) return;
+    if (actual && !value) {
+      _wasAlwaysOnTop ??= await _window.isAlwaysOnTop();
+      if (transitioning || revision != _revision) return;
+      await _window.setAlwaysOnTop(true);
+    } else if (!actual && value) {
+      if (_wasAlwaysOnTop != null) await _window.setAlwaysOnTop(_wasAlwaysOnTop!);
+      _wasAlwaysOnTop = null;
+    }
     if (!transitioning && revision == _revision) value = actual;
   }
 
@@ -100,7 +109,12 @@ class CinemaFullscreen extends ValueNotifier<bool> {
     try {
       final actual = await _window.isFullScreen();
       if (target) {
-        if (actual) { value = true; return; }
+        if (actual) {
+          _wasAlwaysOnTop ??= await _window.isAlwaysOnTop();
+          await _window.setAlwaysOnTop(true);
+          value = true;
+          return;
+        }
         _wasMaximized = await _window.isMaximized();
         _wasAlwaysOnTop = await _window.isAlwaysOnTop();
         _normalBounds = _wasMaximized! ? null : await _window.getBounds();

@@ -1,4 +1,6 @@
 import 'package:flutter/gestures.dart';
+// Keep the Material import consistent with the existing Flutter application.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 bool canHideControls({required bool playing, required bool ready,

@@ -1,3 +1,5 @@
+// Keep the Material import consistent with the existing Flutter application.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/playback_controls.dart';

@@ -998,7 +998,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     controlsTimer?.cancel();
     if (!mounted || disposed || !controlsVisible ||
         !canHideControls(playing: player.state.playing, ready: canControl,
-          hasError: error != null, held: controlHolds.isNotEmpty)) return;
+          hasError: error != null, held: controlHolds.isNotEmpty)) {
+      return;
+    }
     controlsTimer = Timer(const Duration(seconds: 3), () {
       if (mounted && !disposed && canHideControls(playing: player.state.playing,
           ready: canControl, hasError: error != null, held: controlHolds.isNotEmpty)) {

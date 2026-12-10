@@ -29,8 +29,8 @@ void main() {
     expect(MediaTrackInfo.fromJson({'Type':'Video','VideoRangeType':'DOVIWithHDR10'}).isDolbyVision, true);
     expect(MediaTrackInfo.fromJson({'Type':'Video','CodecTag':'dvh1'}).isDolbyVision, true);
     final p81 = MediaTrackInfo.fromJson({'Type':'Video','Codec':'hevc','DvProfile':8,
-      'DvBlSignalCompatibilityId':1,'DvLevel':6,'RpuPresentFlag':1,'ElPresentFlag':0,
-      'Hdr10PlusPresentFlag':true,'BitDepth':10,'VideoRangeType':'DOVIWithHDR10Plus'});
+      'DvBlSignalCompatibilityId':1,'DvLevel':6,'DvVersionMajor':1,'DvVersionMinor':0,
+      'BlPresentFlag':1,'RpuPresentFlag':1,'ElPresentFlag':0,'Hdr10PlusPresentFlag':true,'BitDepth':10,'VideoRangeType':'DOVIWithHDR10Plus'});
     expect(p81.isDolbyVision, true);
     expect(p81.isDolbyVisionProfile81, true);
     expect(p81.hdrLabel, 'Dolby Vision P8.1');

@@ -1068,7 +1068,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     subscriptions.add(player.stream.error.listen((message) {
       if (disposed || stopReported || _appClosing) return;
       if (opening || rendererStarting) {
-        openingPlaybackError = message;
+        if (plan?.isDolbyVisionProfile81 == true) openingPlaybackError = message;
         return;
       }
       if (plan?.isDolbyVisionProfile81 == true && !usingTranscode && !dolbySoftwareFallbackAttempted) {
@@ -1152,11 +1152,16 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<bool> _waitForDecodedVideoParams() async {
     final native = player.platform;
     if (native is! NativePlayer) return false;
-    for (var attempt = 0; attempt < 50; attempt++) {
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (DateTime.now().isBefore(deadline)) {
       if (disposed || stopReported || _appClosing || openingPlaybackError != null) return false;
       try {
-        final width = double.tryParse(await native.getProperty('video-params/w')) ?? 0;
-        final height = double.tryParse(await native.getProperty('video-params/h')) ?? 0;
+        final values = await Future.wait([
+          native.getProperty('video-params/w').timeout(const Duration(milliseconds: 500)),
+          native.getProperty('video-params/h').timeout(const Duration(milliseconds: 500)),
+        ]);
+        final width = double.tryParse(values[0]) ?? 0;
+        final height = double.tryParse(values[1]) ?? 0;
         if (width > 0 && height > 0) return true;
       } catch (_) { /* mpv may not publish video parameters until its first decoded frame. */ }
       await Future<void>.delayed(const Duration(milliseconds: 100));

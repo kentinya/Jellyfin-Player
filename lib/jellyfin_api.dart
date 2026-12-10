@@ -9,7 +9,8 @@ import 'package:http/http.dart' as http;
 class JellyfinItem {
   final String id, name, type;
   final int? year, indexNumber, parentIndexNumber;
-  final String? overview, album, artist, seriesId;
+  final String? overview, album, artist, seriesId, seriesName;
+  final double? communityRating;
   final bool played;
   final List<String> genres;
   final int playbackPositionTicks;
@@ -18,7 +19,7 @@ class JellyfinItem {
     required this.id, required this.name, required this.type,
     this.year, this.overview, this.album, this.artist, this.indexNumber,
     this.parentIndexNumber, this.playbackPositionTicks = 0, this.runTimeTicks,
-    this.seriesId, this.genres = const [], this.played = false,
+    this.seriesId, this.seriesName, this.communityRating, this.genres = const [], this.played = false,
   });
 
   factory JellyfinItem.fromJson(Map<String, dynamic> json) {
@@ -34,6 +35,8 @@ class JellyfinItem {
       album: json['Album'] as String?,
       artist: artists is List && artists.isNotEmpty ? artists.first.toString() : null,
       seriesId: json['SeriesId']?.toString(),
+      seriesName: json['SeriesName']?.toString(),
+      communityRating: (json['CommunityRating'] as num?)?.toDouble(),
       played: data['Played'] == true,
       genres: (json['Genres'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
       indexNumber: (json['IndexNumber'] as num?)?.toInt(),
@@ -383,6 +386,9 @@ class JellyfinApi {
   Uri imageUrl(String id, {int width = 450}) => endpoint(
       'Items/$id/Images/Primary', {'maxWidth': '$width', 'quality': '85'});
 
+  Uri backdropUrl(String id, {int width = 1280}) => endpoint(
+      'Items/$id/Images/Backdrop/0', {'maxWidth': '$width', 'quality': '85'});
+
   /// Convenience URL for a static stream. Playback should use negotiateSources().
   Uri streamUrl(JellyfinItem item) => item.isAudio
       ? endpoint('Audio/${item.id}/stream', {'static': 'true'})
@@ -424,18 +430,19 @@ class JellyfinApi {
     }
   }
 
-  Future<List<PlaybackPlan>> negotiateSources(JellyfinItem item) async {
+  Future<List<PlaybackPlan>> negotiateSources(JellyfinItem item, {
+      bool forceVideoTranscode = false, Duration? startAt}) async {
     final currentUser = userId;
     if (currentUser == null || token == null) throw StateError('请先登录');
     final result = await _request('Items/${item.id}/PlaybackInfo',
       query: {'UserId': currentUser,
-        'StartTimeTicks': '${durationTicks(item.resumeAt)}',
+        'StartTimeTicks': '${durationTicks(startAt ?? item.resumeAt)}',
         'IsPlayback': 'true'},
       payload: {
-        'EnableDirectPlay': true,
-        'EnableDirectStream': true,
+        'EnableDirectPlay': !forceVideoTranscode,
+        'EnableDirectStream': !forceVideoTranscode,
         'EnableTranscoding': true,
-        'AllowVideoStreamCopy': true,
+        'AllowVideoStreamCopy': !forceVideoTranscode,
         'AllowAudioStreamCopy': true,
         'DeviceProfile': {
           'Name': 'Jellyfin Cinema · media_kit/libmpv',
@@ -482,8 +489,8 @@ class JellyfinApi {
       final source = sources[i];
       final sourceId = source['Id']?.toString() ?? item.id;
       final transcode = source['TranscodingUrl']?.toString();
-      final supportsDirectPlay = source['SupportsDirectPlay'] == true;
-      final supportsDirectStream = source['SupportsDirectStream'] == true;
+      final supportsDirectPlay = !forceVideoTranscode && source['SupportsDirectPlay'] == true;
+      final supportsDirectStream = !forceVideoTranscode && source['SupportsDirectStream'] == true;
       final supportsDirect = supportsDirectPlay || supportsDirectStream;
       final direct = item.isAudio
           ? endpoint('Audio/${item.id}/stream', {'static': 'true', 'mediaSourceId': sourceId})
@@ -603,7 +610,8 @@ class ExternalSubtitle {
 /// Server metadata is only used when it can be matched to an actual player track.
 class MediaTrackInfo {
   final String type;
-  final String? title, language, codec, displayTitle, profile;
+  final String? title, language, codec, displayTitle, profile, codecTag;
+  final int? dolbyVisionProfile;
   final String? channels, channelLayout, colorSpace, colorTransfer;
   final String? colorPrimaries, videoRange, videoRangeType, deliveryMethod;
   final int? index, channelCount, sampleRate, bitRate, width, height;
@@ -611,7 +619,7 @@ class MediaTrackInfo {
   final bool? isDefault, isForced, isExternal;
   const MediaTrackInfo({
     required this.type, this.title, this.language, this.codec, this.displayTitle,
-    this.profile, this.channels, this.channelLayout, this.colorSpace,
+    this.profile, this.codecTag, this.dolbyVisionProfile, this.channels, this.channelLayout, this.colorSpace,
     this.colorTransfer, this.colorPrimaries, this.videoRange, this.videoRangeType,
     this.deliveryMethod, this.index, this.channelCount, this.sampleRate,
     this.bitRate, this.width, this.height, this.frameRate, this.isDefault,
@@ -621,7 +629,8 @@ class MediaTrackInfo {
     type: json['Type']?.toString() ?? '',
     title: json['Title']?.toString(), language: json['Language']?.toString(),
     codec: json['Codec']?.toString(), displayTitle: json['DisplayTitle']?.toString(),
-    profile: json['Profile']?.toString(), channels: json['ChannelLayout']?.toString(),
+    profile: json['Profile']?.toString(), codecTag: json['CodecTag']?.toString(),
+    dolbyVisionProfile: (json['DvProfile'] as num?)?.toInt(), channels: json['ChannelLayout']?.toString(),
     channelLayout: json['ChannelLayout']?.toString(),
     colorSpace: json['ColorSpace']?.toString(),
     colorTransfer: json['ColorTransfer']?.toString(),
@@ -641,11 +650,19 @@ class MediaTrackInfo {
     isForced: json['IsForced'] as bool?,
     isExternal: json['IsExternal'] as bool?,
   );
+  bool get isDolbyVision {
+    final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
+    final tag = (codecTag ?? '').toLowerCase();
+    return (dolbyVisionProfile ?? 0) > 0 || range.contains('dolby') ||
+      range.contains('dovi') || ['dvhe', 'dvh1'].contains(tag) ||
+      (profile ?? '').toLowerCase().contains('dolby vision');
+  }
+
   bool get isHdr {
     final transfer = (colorTransfer ?? '').toLowerCase();
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
     final p = (profile ?? '').toLowerCase();
-    return transfer.contains('smpte2084') || transfer.contains('pq') ||
+    return isDolbyVision || transfer.contains('smpte2084') || transfer.contains('pq') ||
         transfer.contains('arib-std-b67') || transfer.contains('hlg') ||
         range.contains('hdr') || range.contains('dolby') || range.contains('dovi') ||
         p.contains('dolby vision') || p.contains('hdr10');
@@ -653,9 +670,9 @@ class MediaTrackInfo {
   String get hdrLabel {
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
     final transfer = (colorTransfer ?? '').toLowerCase();
-    if (range.contains('dolby') || range.contains('dovi') || (profile ?? '').toLowerCase().contains('dolby')) return 'Dolby Vision';
-    if (transfer.contains('arib') || transfer.contains('hlg')) return 'HLG';
-    if ((profile ?? '').toLowerCase().contains('hdr10+')) return 'HDR10+';
+    if (isDolbyVision) return dolbyVisionProfile == null ? 'Dolby Vision' : 'Dolby Vision P$dolbyVisionProfile';
+    if (transfer.contains('arib') || transfer.contains('hlg') || range.contains('hlg')) return 'HLG';
+    if ((profile ?? '').toLowerCase().contains('hdr10+') || range.contains('hdr10plus') || range.contains('hdr10+')) return 'HDR10+';
     return 'HDR';
   }
 }
@@ -708,6 +725,7 @@ class PlaybackPlan {
     return null;
   }
   bool get isHdr => videoTrack?.isHdr ?? false;
+  bool get isDolbyVision => videoTrack?.isDolbyVision ?? false;
   String get displayName =>
       "$name${container == null ? '' : ' · $container'}${bitrate == null ? '' : ' · ${(bitrate! / 1000000).toStringAsFixed(1)} Mbps'}";
 }

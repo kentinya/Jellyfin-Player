@@ -1,7 +1,7 @@
 name: jellyfin_universal_player
 description: Windows-first Jellyfin cinema client with movies, series and music.
 publish_to: none
-version: 1.0.0-rc.4+13
+version: 1.0.0-rc.5+14
 environment:
   sdk: '>=3.3.0 <4.0.0'
 dependencies:
@@ -11,7 +11,8 @@ dependencies:
   flutter_secure_storage: ^10.3.4
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1
-  media_kit_libs_video: ^1.0.7
+  media_kit_hdr: 0.1.0
+  media_kit_hdr_libs_windows: 0.1.0
   window_manager: ^0.5.1
 dev_dependencies:
   flutter_test:

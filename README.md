@@ -1,4 +1,4 @@
-# Jellyfin Cinema 1.0.0 RC4 — Windows release candidate
+# Jellyfin Cinema 1.0.0 RC5 — Windows release candidate
 
 A Windows-first Flutter/Jellyfin client focused on cinema-style browsing of films, TV series and music. This package carries forward the V0.9 implementation and adds build artifact verification and formal release gates. **It is source code, not a compiled or validated EXE.**
 
@@ -19,8 +19,8 @@ To package a **portable ZIP without the optional installer**, omit `-RequireInst
 Expected outputs **only after a successful Windows build**:
 
 - `build/windows/x64/runner/Release/` — full application directory including runtime DLLs and data.
-- `dist/Jellyfin-Cinema-1.0.0-rc.4-Windows-x64-portable.zip`
-- `dist/Jellyfin-Cinema-1.0.0-rc.4-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
+- `dist/Jellyfin-Cinema-1.0.0-rc.5-Windows-x64-portable.zip`
+- `dist/Jellyfin-Cinema-1.0.0-rc.5-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
 - `dist/SHA256SUMS.txt` — actual SHA-256 checksums of produced packages.
 
 GitHub Actions workflow: `.github/workflows/windows-build.yml`. Once committed to your GitHub repository, it can validate, build and upload the **candidate** portable archive; it does not publish a production release.
@@ -43,3 +43,7 @@ The client advertises common codecs and containers supported by its bundled libm
 ## Not yet verified
 
 Flutter analyzer and tests, actual Windows builds, real Jellyfin playback and transcoding, 4K/HDR output, installer/uninstaller, antivirus scanning and signing. See `RELEASE_CHECKLIST.md` for required sign-off. A release-candidate version is **not** a promise of stability or device support.
+
+### Experimental Dolby Vision path (RC5)
+
+Windows uses the pinned media_kit_hdr 0.1.0 and its Windows libmpv distribution. The native gpu-next surface can reshape Dolby Vision into a supported HDR/SDR output; it is not a Dolby-certified output path. If native output cannot start, the client requests H.264 video conversion from Jellyfin for identified DV sources instead of displaying incorrect colors with the legacy texture path. Server tone mapping and Windows/GPU compatibility still require testing. See THIRD_PARTY_NOTICES.md before distributing binaries.

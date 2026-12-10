@@ -6,6 +6,8 @@ import 'audio_session.dart';
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:media_kit_hdr/media_kit_hdr.dart';
+import 'close_coordinator.dart';
 import 'jellyfin_api.dart';
 import 'session_store.dart';
 import 'queue_controller.dart';
@@ -24,7 +26,6 @@ const _muted = Color(0xFFA0A3AD);
 // Session-only setting until preferences storage is introduced.
 class PlaybackPreferences {
   static bool hardwareAcceleration = true;
-  static bool hdrOutput = true;
   static bool multichannelAudio = true;
 }
 
@@ -41,6 +42,8 @@ Future<void> main() async {
 
 final audioSession = AudioSession();
 Future<void> Function()? _flushVideoProgress;
+final _nativeVideoVisible = ValueNotifier<bool>(false);
+bool _appClosing = false;
 
 class JellyfinCinemaApp extends StatelessWidget {
   const JellyfinCinemaApp({super.key});
@@ -84,6 +87,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     super.initState();
     windowManager.addListener(this);
     cinemaFullscreen.addListener(_fullscreenChanged);
+    _nativeVideoVisible.addListener(_fullscreenChanged);
     unawaited(_syncWindow());
   }
 
@@ -94,13 +98,18 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   Future<void> _close() async {
     if (closing) return;
     closing = true;
-    try {
-      await _flushVideoProgress?.call().timeout(const Duration(seconds: 3));
-      await audioSession.stop().timeout(const Duration(seconds: 3));
-    } catch (_) { /* Closing must remain available when the server is offline. */ }
-    finally {
-      await windowManager.destroy();
-    }
+    _appClosing = true;
+    final flushVideo = _flushVideoProgress;
+    await closeCinemaWindow(
+      hide: windowManager.hide, destroy: windowManager.destroy,
+      flush: [
+        if (flushVideo != null) flushVideo,
+        if (audioSession.current != null) () async {
+          unawaited(audioSession.player.pause().catchError((Object _) {}));
+          await audioSession.stop();
+        },
+      ],
+    );
   }
 
   @override
@@ -115,12 +124,14 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   void dispose() {
     windowManager.removeListener(this);
     cinemaFullscreen.removeListener(_fullscreenChanged);
+    _nativeVideoVisible.removeListener(_fullscreenChanged);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => Material(
-    color: _bg,
+    type: _nativeVideoVisible.value ? MaterialType.transparency : MaterialType.canvas,
+    color: _nativeVideoVisible.value ? Colors.transparent : _bg,
     child: Column(children: [
       if (!fullscreen) SizedBox(
         height: 40,
@@ -718,7 +729,89 @@ class DetailPage extends StatefulWidget {
 }
 
 class _DetailPageState extends State<DetailPage> {
-  late final Future<JellyfinItem> detail = widget.api.fetchDetail(widget.item.id);
+  late Future<JellyfinItem> detail = widget.api.fetchDetail(widget.item.id);
+
+  Future<void> _play(JellyfinItem item) async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlaybackPage(api: widget.api, item: item)));
+    if (mounted) setState(() => detail = widget.api.fetchDetail(item.id));
+  }
+
+  Widget _mediaDetail(JellyfinItem item, bool offline) {
+    final episode = item.type == 'Episode';
+    final duration = item.runTimeTicks == null ? null : (item.runTimeTicks! / 600000000).round();
+    final position = item.resumeAt;
+    final progress = item.hasResume && (item.runTimeTicks ?? 0) > 0
+      ? (item.playbackPositionTicks / item.runTimeTicks!).clamp(0.0, 1.0).toDouble() : null;
+    final details = <String>[
+      if (episode) item.subtitle,
+      if (item.year != null) '${item.year}',
+      if (duration != null) '$duration 分钟',
+      if (item.communityRating != null && item.communityRating! > 0) '评分 ${item.communityRating!.toStringAsFixed(1)}',
+    ];
+    return SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      SizedBox(height: 340, child: Stack(fit: StackFit.expand, children: [
+        const ColoredBox(color: _panel),
+        Image.network(widget.api.backdropUrl(item.seriesId ?? item.id).toString(),
+          headers: widget.api.mediaHeaders, fit: BoxFit.cover,
+          errorBuilder: (context, error, stack) => Image.network(widget.api.imageUrl(item.id, width: 960).toString(),
+            headers: widget.api.mediaHeaders, fit: BoxFit.cover,
+            errorBuilder: (context, error, stack) => const ColoredBox(color: _panel))),
+        const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+          begin: Alignment.topCenter, end: Alignment.bottomCenter,
+          colors: [Color(0x44101115), Color(0x80101115), _bg], stops: [0, .40, 1]))),
+        Positioned(left: 32, right: 32, bottom: 24, child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          ClipRRect(borderRadius: BorderRadius.circular(12), child: SizedBox(width: episode ? 236 : 140,
+            height: episode ? 133 : 210, child: Image.network(widget.api.imageUrl(item.id, width: 600).toString(),
+              headers: widget.api.mediaHeaders, fit: BoxFit.cover, errorBuilder: (context, error, stack) =>
+                const ColoredBox(color: _panel, child: Icon(Icons.movie_outlined, size: 42))))),
+          const SizedBox(width: 24),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            if (episode && item.seriesName?.isNotEmpty == true) Text(item.seriesName!,
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: _accent, fontWeight: FontWeight.w600, fontSize: 15)),
+            const SizedBox(height: 6),
+            Text(item.name, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800, height: 1.15)),
+            const SizedBox(height: 12),
+            Text(details.isEmpty ? item.subtitle : details.join('  ·  '), style: const TextStyle(color: Colors.white70, fontSize: 13)),
+            const SizedBox(height: 18),
+            Wrap(spacing: 10, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              FilledButton.icon(style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: _bg,
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14)),
+                onPressed: () => _play(item), icon: const Icon(Icons.play_arrow_rounded),
+                label: Text(item.hasResume ? '继续播放' : '播放', style: const TextStyle(fontWeight: FontWeight.w700))),
+              if (episode && item.seriesId != null) OutlinedButton.icon(
+                onPressed: () async {
+                  try {
+                    final series = await widget.api.fetchDetail(item.seriesId!);
+                    if (mounted) await Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetailPage(api: widget.api, item: series)));
+                  } catch (_) {
+                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('暂时无法加载剧集列表')));
+                  }
+                }, icon: const Icon(Icons.video_library_outlined), label: const Text('查看全部剧集')),
+            ]),
+          ])),
+        ])),
+      ])),
+      Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1100), child: Padding(
+        padding: const EdgeInsets.fromLTRB(32, 6, 32, 32), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (progress != null) ...[
+            Row(children: [const Icon(Icons.history_rounded, color: _accent, size: 18), const SizedBox(width: 8),
+              Text('已观看 ${position.inHours > 0 ? '${position.inHours} 小时 ' : ''}${position.inMinutes.remainder(60)} 分钟', style: const TextStyle(color: _muted)),
+              const Spacer(), Text('${(progress * 100).round()}%', style: const TextStyle(color: _muted))]),
+            const SizedBox(height: 10), LinearProgressIndicator(value: progress, minHeight: 4, borderRadius: BorderRadius.circular(4)),
+            const SizedBox(height: 24),
+          ] else if (item.played) const Padding(padding: EdgeInsets.only(bottom: 18), child: Text('已观看', style: TextStyle(color: _accent))),
+          if (item.genres.isNotEmpty) Wrap(spacing: 8, runSpacing: 6, children: [for (final genre in item.genres)
+            Chip(label: Text(genre), side: const BorderSide(color: _line), backgroundColor: _panel)]),
+          const SizedBox(height: 20),
+          const Text('剧情简介', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 12),
+          Text(item.overview?.trim().isNotEmpty == true ? item.overview! : '暂无剧情介绍',
+            style: const TextStyle(color: Colors.white70, fontSize: 14, height: 1.75)),
+          if (offline) const Padding(padding: EdgeInsets.only(top: 18), child: Text('详细信息暂不可用', style: TextStyle(color: _muted))),
+        ])))),
+    ]));
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -746,6 +839,7 @@ class _DetailPageState extends State<DetailPage> {
               PlaybackPage(api: widget.api, item: episode))))),
         ]);
       }
+      if (item.type == 'Movie' || item.type == 'Episode') return _mediaDetail(item, snapshot.hasError);
       return SingleChildScrollView(child: Padding(padding: const EdgeInsets.all(28),
         child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1000), child: Row(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -814,6 +908,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       hwdec: PlaybackPreferences.hardwareAcceleration ? 'auto-safe' : 'no',
       enableHardwareAcceleration: PlaybackPreferences.hardwareAcceleration,
     ));
+  HdrVideoController? hdrController;
+  bool nativeSurface = false;
+  bool textureSurface = false;
+  bool nativeUnavailable = false;
+  bool rendererStarting = false;
   final subscriptions = <StreamSubscription<dynamic>>[];
   Timer? heartbeat;
   PlaybackPlan? plan;
@@ -859,8 +958,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _configurePlaybackEngine() async {
     await _setEngineProperty('hwdec',
       PlaybackPreferences.hardwareAcceleration ? 'auto-safe' : 'no');
-    await _setEngineProperty('target-colorspace-hint',
-      PlaybackPreferences.hdrOutput ? 'yes' : 'no');
+    // The native surface controller sets the hint per actual video transfer function.
+    if (!nativeSurface) await _setEngineProperty('target-colorspace-hint', 'no');
     await _setEngineProperty('tone-mapping', 'auto');
     await _setEngineProperty('audio-channels',
       PlaybackPreferences.multichannelAudio ? 'auto' : 'stereo');
@@ -902,6 +1001,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _backFromPlayer() async {
     await _stopAndSave();
+    // Detach while the Windows host still exists, before popping the route.
+    final controller = hdrController;
+    if (controller != null) {
+      await controller.detach();
+      hdrController = null;
+      if (mounted) setState(() => nativeSurface = false);
+      _nativeVideoVisible.value = false;
+    }
     await _leaveFullscreen();
     if (mounted) Navigator.of(context).maybePop();
   }
@@ -951,12 +1058,21 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     _flushVideoProgress = _stopAndSave;
     subscriptions.add(player.stream.playing.listen((_) => _revealControls()));
     subscriptions.add(player.stream.error.listen((message) {
-      if (opening || disposed) return;
+      if (opening || rendererStarting || disposed || stopReported || _appClosing) return;
       if (_isHardwareDecodeError(message) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
         softwareFallbackAttempted = true;
         PlaybackPreferences.hardwareAcceleration = false;
         unawaited(_setEngineProperty('hwdec', 'no').then((_) => _openPlan()));
-      } else if (plan?.canFallback == true && !fallbackAttempted) {
+      } else if (plan?.isDolbyVision == true && !usingTranscode && !fallbackAttempted) {
+        fallbackAttempted = true;
+        opening = true;
+        final previous = _reportPosition();
+        unawaited(_fallbackDolby(plan!, previous).catchError((Object failure) {
+          opening = false;
+          rendererStarting = false;
+          if (mounted) setState(() => error = '$failure');
+        }));
+      } else if (plan?.canFallback == true && !usingTranscode && !fallbackAttempted) {
         fallbackAttempted = true;
         unawaited(_openPlan(forceTranscode: true));
       } else if (mounted) {
@@ -967,6 +1083,61 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (completed && !disposed && !advancing) unawaited(_advance(completed: true));
     }));
     _start();
+  }
+
+  Future<bool> _prepareOutput() async {
+    if (activeItem.isAudio) return true;
+    if (nativeSurface) return true;
+    if (textureSurface || nativeUnavailable) return false;
+    final eligibility = await hdrSurfaceEligibility();
+    if (disposed || stopReported || _appClosing) return false;
+    if (!eligibility.eligible) {
+      nativeUnavailable = true;
+      if (mounted) setState(() => textureSurface = true);
+      return false;
+    }
+    hdrController = HdrVideoController(player);
+    setState(() => nativeSurface = true);
+    _nativeVideoVisible.value = true;
+    await WidgetsBinding.instance.endOfFrame;
+    final result = await hdrController!.attach();
+    if (disposed || stopReported || _appClosing) return false;
+    if (result == HdrAttachResult.attached) {
+      // Native attach sets its own defaults; restore the user's software decode choice.
+      if (!PlaybackPreferences.hardwareAcceleration) await _setEngineProperty('hwdec', 'no');
+      return true;
+    }
+    await _useTexture();
+    return false;
+  }
+
+  Future<void> _useTexture() async {
+    nativeUnavailable = true;
+    final controller = hdrController;
+    if (controller != null) await controller.detach();
+    hdrController = null;
+    if (disposed || stopReported || _appClosing) return;
+    setState(() { nativeSurface = false; textureSurface = true; });
+    _nativeVideoVisible.value = false;
+    // Let the fallback Video initialize before opening its stream.
+    await WidgetsBinding.instance.endOfFrame;
+  }
+
+  Future<void> _fallbackDolby(PlaybackPlan original, Duration position) async {
+    final choices = await widget.api.negotiateSources(activeItem,
+      forceVideoTranscode: true, startAt: position);
+    if (disposed || stopReported || _appClosing) return;
+    final matching = choices.where((p) => p.mediaSourceId == original.mediaSourceId).toList();
+    if (matching.isEmpty || matching.first.transcodeUrl == null) {
+      throw StateError('当前设备无法使用杜比视界渲染，服务器未提供兼容转码');
+    }
+    plan = matching.first;
+    if (sessionStarted) {
+      sessionStarted = false;
+      try { await widget.api.reportPlayback('stopped', original, position: position); } catch (_) {}
+    }
+    if (disposed || stopReported || _appClosing) return;
+    await _openPlan(forceTranscode: true, resumeOverride: position);
   }
 
   Future<void> _start() async {
@@ -1004,13 +1175,13 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _openPlan({bool forceTranscode = false}) async {
+  Future<void> _openPlan({bool forceTranscode = false, Duration? resumeOverride}) async {
     final selection = plan;
-    if (selection == null || disposed) return;
+    if (selection == null || disposed || _appClosing) return;
     final target = forceTranscode ? selection.transcodeUrl : selection.preferredUrl;
     if (target == null) throw StateError('当前没有可用转码地址');
-    final seekTo = restartFromBeginning ? Duration.zero :
-        (!freshItem ? _reportPosition() : activeItem.resumeAt);
+    final seekTo = resumeOverride ?? (restartFromBeginning ? Duration.zero :
+        (!freshItem ? _reportPosition() : activeItem.resumeAt));
     pendingResume = seekTo;
     opening = true;
     stopReported = false;
@@ -1018,11 +1189,42 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     playbackOffset = usingTranscode ? seekTo : Duration.zero;
     if (mounted) setState(() { ready = false; error = null; });
     try {
+      rendererStarting = true;
+      final native = await _prepareOutput();
+      if (disposed || stopReported || _appClosing) return;
+      if (!native && !usingTranscode && selection.isDolbyVision) {
+        fallbackAttempted = true;
+        await _fallbackDolby(selection, seekTo);
+        return;
+      }
       // Let mpv apply its start position during opening, not an early seek
       // that can be discarded while the media is still loading.
       await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
         start: !usingTranscode && seekTo > Duration.zero ? seekTo : null));
-      if (disposed || stopReported) return;
+      if (disposed || stopReported || _appClosing) return;
+      if (nativeSurface && hdrController != null && !activeItem.isAudio) {
+        // Wait until the demuxer has exposed a video track before probing the VO.
+        if (!player.state.tracks.video.any((track) => isRealTrack(track.id))) {
+          try { await player.stream.tracks.firstWhere((tracks) => tracks.video.any((track) => isRealTrack(track.id)))
+            .timeout(const Duration(seconds: 8)); } on TimeoutException { /* Probe the actual output below. */ }
+        }
+        if (disposed || stopReported || _appClosing) return;
+        final output = await hdrController!.awaitVideoOutput();
+        if (disposed || stopReported || _appClosing) return;
+        if (output != HdrOutputStart.started) {
+          await player.pause();
+          await _useTexture();
+          if (disposed || stopReported || _appClosing) return;
+          if (selection.isDolbyVision && !usingTranscode) {
+            fallbackAttempted = true;
+            await _fallbackDolby(selection, seekTo);
+          } else {
+            await _openPlan(forceTranscode: forceTranscode, resumeOverride: seekTo);
+          }
+          return;
+        }
+      }
+      rendererStarting = false;
       if (!usingTranscode && seekTo > Duration.zero && player.state.position < seekTo - const Duration(seconds: 2)) {
         try {
           await player.stream.duration.firstWhere((d) => d > Duration.zero)
@@ -1034,21 +1236,34 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       freshItem = false;
       restartFromBeginning = false;
       if (!sessionStarted) {
-        await widget.api.reportPlayback('start', selection,
-          position: seekTo > Duration.zero ? seekTo : player.state.position,
-          playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
-        sessionStarted = true;
+        try {
+          await widget.api.reportPlayback('start', selection,
+            position: seekTo > Duration.zero ? seekTo : player.state.position,
+            playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
+          sessionStarted = true;
+        } catch (_) {
+          // A server sync failure is not a decoder failure. Retry on the heartbeat.
+          if (mounted) setState(() => syncError = '播放进度暂时无法同步到 Jellyfin');
+        }
       }
+      if (disposed || stopReported || _appClosing) return;
       heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_report('progress')));
       opening = false;
       if (mounted) setState(() => ready = true);
     } catch (e) {
+      rendererStarting = false;
       opening = false;
+      if (disposed || stopReported || _appClosing) return;
       if (_isHardwareDecodeError(e) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
         softwareFallbackAttempted = true;
         PlaybackPreferences.hardwareAcceleration = false;
         await _setEngineProperty('hwdec', 'no');
         await _openPlan(forceTranscode: forceTranscode);
+      } else if (!usingTranscode && selection.isDolbyVision && !fallbackAttempted) {
+        fallbackAttempted = true;
+        try { await _fallbackDolby(selection, seekTo); } catch (fallbackError) {
+          if (mounted) setState(() => error = '$fallbackError');
+        }
       } else if (!usingTranscode && selection.canFallback && !fallbackAttempted) {
         fallbackAttempted = true;
         await _openPlan(forceTranscode: true);
@@ -1060,8 +1275,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _report(String event) async {
     final selection = plan;
-    if (selection == null || !sessionStarted || opening || stopReported) return;
+    if (selection == null || opening || stopReported || _appClosing) return;
     try {
+      if (!sessionStarted) {
+        await widget.api.reportPlayback('start', selection, position: _reportPosition(),
+          paused: !player.state.playing, playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
+        if (disposed || stopReported || plan != selection) return;
+        sessionStarted = true;
+      }
       await widget.api.reportPlayback(event, selection,
         position: _reportPosition(), paused: !player.state.playing,
         playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
@@ -1085,10 +1306,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _stopAndSave() async {
     if (stopReported) return;
     stopReported = true;
+    if (_appClosing) unawaited(player.pause().catchError((Object _) {}));
     heartbeat?.cancel();
     heartbeat = null;
     final selection = plan;
-    if (sessionStarted && selection != null) {
+    if (selection != null && (sessionStarted || ready)) {
       sessionStarted = false;
       try {
         await widget.api.reportPlayback('stopped', selection, position: _reportPosition())
@@ -1111,13 +1333,18 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     cinemaFullscreen.removeListener(_fullscreenChanged);
-    if (cinemaFullscreen.value || cinemaFullscreen.transitioning) unawaited(_leaveFullscreen());
+    if (!_appClosing && (cinemaFullscreen.value || cinemaFullscreen.transitioning)) unawaited(_leaveFullscreen());
     _flushVideoProgress = null;
     controlsTimer?.cancel();
     heartbeat?.cancel();
     unawaited(_stopAndSave());
     for (final subscription in subscriptions) { subscription.cancel(); }
-    player.dispose();
+    final controller = hdrController;
+    if (nativeSurface) WidgetsBinding.instance.addPostFrameCallback((_) => _nativeVideoVisible.value = false);
+    unawaited(() async {
+      if (controller != null) await controller.detach();
+      await player.dispose();
+    }());
     super.dispose();
   }
 
@@ -1403,14 +1630,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         PlaybackPreferences.hardwareAcceleration = false;
         await _setEngineProperty('hwdec', 'no');
         break;
-      case 'hdr:on':
-        PlaybackPreferences.hdrOutput = true;
-        await _setEngineProperty('target-colorspace-hint', 'yes');
-        break;
-      case 'hdr:off':
-        PlaybackPreferences.hdrOutput = false;
-        await _setEngineProperty('target-colorspace-hint', 'no');
-        break;
       case 'audio:auto':
         PlaybackPreferences.multichannelAudio = true;
         await _setEngineProperty('audio-channels', 'auto');
@@ -1432,11 +1651,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         child: const Text('自动硬件解码')),
       CheckedPopupMenuItem(value: 'hw:off', checked: !PlaybackPreferences.hardwareAcceleration,
         child: const Text('软件解码')),
-      const PopupMenuDivider(),
-      CheckedPopupMenuItem(value: 'hdr:on', checked: PlaybackPreferences.hdrOutput,
-        child: const Text('HDR 显示提示（自动）')),
-      CheckedPopupMenuItem(value: 'hdr:off', checked: !PlaybackPreferences.hdrOutput,
-        child: const Text('关闭 HDR 显示提示')),
       const PopupMenuDivider(),
       CheckedPopupMenuItem(value: 'audio:auto', checked: PlaybackPreferences.multichannelAudio,
         child: const Text('按设备自动匹配声道')),
@@ -1472,7 +1686,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       _revealControls();
     },
   }, child: Focus(autofocus: true, child: Scaffold(
-    backgroundColor: Colors.black,
+    backgroundColor: nativeSurface ? Colors.transparent : Colors.black,
     body: MouseRegion(onHover: (_) => _revealControls(), child: Stack(children: [
       Positioned.fill(child: activeItem.isAudio
         ? DecoratedBox(
@@ -1491,7 +1705,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
               Text(activeItem.subtitle, style: const TextStyle(color: _muted, fontSize: 14)),
             ])),
           )
-        : Video(controller: video, fit: BoxFit.contain, controls: NoVideoControls)),
+        : nativeSurface && hdrController != null
+          ? HdrVideo(controller: hdrController!)
+          : textureSurface ? Video(controller: video, fit: BoxFit.contain, controls: NoVideoControls)
+          : const ColoredBox(color: Colors.black)),
       Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.translucent,
         onTap: _revealControls, onDoubleTap: _toggleFullscreen)),
       Positioned.fill(child: IgnorePointer(child: DecoratedBox(
@@ -1521,7 +1738,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
               if (ready) _statusPill(usingTranscode ? '服务器转码' : plan!.playMethodLabel,
                 usingTranscode ? Icons.swap_horiz_rounded : Icons.high_quality_rounded),
               if (ready && plan?.isHdr == true) ...[
-                const SizedBox(width: 8), _statusPill(plan!.videoTrack!.hdrLabel, Icons.hdr_on_rounded),
+                const SizedBox(width: 8), _statusPill('源：${plan!.videoTrack!.hdrLabel}', Icons.hdr_on_rounded),
               ],
               const SizedBox(width: 8),
               _playerRoundButton(Icons.info_outline_rounded, '播放信息 (I)', _showPlaybackInfo, enabled: ready),
@@ -1558,7 +1775,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
                   if (player.state.videoParams.w != null)
                     _statusPill('${player.state.videoParams.w} × ${player.state.videoParams.h}', Icons.aspect_ratio_rounded),
                   const SizedBox(width: 8),
-                  _statusPill(PlaybackPreferences.hardwareAcceleration ? '硬件解码：自动' : '软件解码',
+                  _statusPill(nativeSurface ? 'gpu-next' : '纹理渲染',
                     Icons.memory_rounded),
                   const Spacer(),
                   Text(activeItem.subtitle, style: const TextStyle(color: _muted, fontSize: 11)),

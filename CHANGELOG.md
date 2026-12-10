@@ -1,5 +1,12 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0-rc.7
+
+- Add HEVC Main/Main 10 profile conditions and explicit 8-channel audio capability for the MPV client.
+- Advertise embedded PGS/PGSSUB playback and server subtitle-encode fallback; add common external text subtitle formats.
+- Translate Jellyfin PlaybackInfo errors separately: NoCompatibleStream (server returned no readable media source), NotAllowed, and RateLimitExceeded. Distinguish an empty MediaSources list from sources that have no direct or transcode path.
+- Add regression coverage for the reported P8.1 + TrueHD 7.1 + default PGSSUB resource metadata.
+
 ## 1.0.0-rc.6
 
 - Enter Windows fullscreen from the original normal/maximized state instead of maximizing first; use temporary topmost while focused so the taskbar is covered, releasing topmost on Alt+Tab and restoring the prior setting on exit.

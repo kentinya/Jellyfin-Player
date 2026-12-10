@@ -31,8 +31,8 @@ void main() {
       expect(channelLimit['Value'], '8');
       final subtitles = (profile['SubtitleProfiles'] as List<dynamic>)
         .cast<Map<String, dynamic>>();
-      expect(subtitles, contains({'Format':'pgssub','Method':'Embed'}));
-      expect(subtitles, contains({'Format':'pgssub','Method':'Encode'}));
+      expect(subtitles.any((p) => p['Format'] == 'pgssub' && p['Method'] == 'Embed'), isTrue);
+      expect(subtitles.any((p) => p['Format'] == 'pgssub' && p['Method'] == 'Encode'), isTrue);
       return http.Response(jsonEncode({'MediaSources':[{
         'Id':'p81','Container':'mkv','SupportsDirectPlay':true,
         'MediaStreams':[

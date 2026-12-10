@@ -91,4 +91,29 @@ void main() {
     expect(window.top, false);
     controller.dispose();
   });
+
+  test('native fullscreen events also hide and restore the taskbar z-order', () async {
+    final window = FakeWindow();
+    final controller = CinemaFullscreen(window: window);
+    window.full = true;
+    await controller.syncNative();
+    expect(controller.value, true);
+    expect(window.top, true);
+    window.full = false;
+    await controller.syncNative();
+    expect(controller.value, false);
+    expect(window.top, false);
+    controller.dispose();
+  });
+
+  test('a window already topmost before fullscreen stays topmost after exit', () async {
+    final window = FakeWindow()..top = true;
+    final controller = CinemaFullscreen(window: window);
+    await controller.set(true);
+    await controller.setForeground(false);
+    expect(window.top, true);
+    await controller.set(false);
+    expect(window.top, true);
+    controller.dispose();
+  });
 }

@@ -9,6 +9,8 @@ abstract class FullscreenWindow {
   Future<void> maximize();
   Future<void> unmaximize();
   Future<void> setFullScreen(bool value);
+  Future<bool> isAlwaysOnTop();
+  Future<void> setAlwaysOnTop(bool value);
 }
 
 class NativeFullscreenWindow implements FullscreenWindow {
@@ -27,6 +29,10 @@ class NativeFullscreenWindow implements FullscreenWindow {
   Future<void> unmaximize() => windowManager.unmaximize();
   @override
   Future<void> setFullScreen(bool value) => windowManager.setFullScreen(value);
+  @override
+  Future<bool> isAlwaysOnTop() => windowManager.isAlwaysOnTop();
+  @override
+  Future<void> setAlwaysOnTop(bool value) => windowManager.setAlwaysOnTop(value);
 }
 
 /// One source of truth for the player and application chrome. The native
@@ -38,6 +44,7 @@ class CinemaFullscreen extends ValueNotifier<bool> {
   bool transitioning = false;
   int _revision = 0;
   bool? _wasMaximized;
+  bool? _wasAlwaysOnTop;
   Rect? _normalBounds;
 
   Future<void> syncNative() async {
@@ -50,6 +57,13 @@ class CinemaFullscreen extends ValueNotifier<bool> {
   Future<void> toggle() {
     if (transitioning) return _operation;
     return set(!value);
+  }
+
+  /// Keep the taskbar behind the active fullscreen window, but release topmost
+  /// when the user Alt+Tabs so other applications remain usable.
+  Future<void> setForeground(bool focused) async {
+    if (!value || transitioning) return;
+    await _window.setAlwaysOnTop(focused || (_wasAlwaysOnTop ?? false));
   }
 
   Future<void> set(bool target) {
@@ -88,15 +102,13 @@ class CinemaFullscreen extends ValueNotifier<bool> {
       if (target) {
         if (actual) { value = true; return; }
         _wasMaximized = await _window.isMaximized();
+        _wasAlwaysOnTop = await _window.isAlwaysOnTop();
         _normalBounds = _wasMaximized! ? null : await _window.getBounds();
-        // Hide Flutter chrome immediately, then make the native transition.
-        // Windows 0.5.x may require a maximized frame before entering fullscreen.
+        // Enter fullscreen from the original state. Pre-maximizing makes the
+        // Windows backend treat a normal window as maximized before its frame transition.
         value = true;
-        if (!_wasMaximized!) {
-          await _window.maximize();
-          await _waitMaximized(true);
-        }
         await _window.setFullScreen(true);
+        await _window.setAlwaysOnTop(true);
         for (var i = 0; i < 15 && !await _window.isFullScreen(); i++) {
           await Future<void>.delayed(const Duration(milliseconds: 30));
         }
@@ -112,6 +124,8 @@ class CinemaFullscreen extends ValueNotifier<bool> {
           if (await _window.isFullScreen()) throw StateError('Windows 未退出全屏');
         }
         await _restoreWindow();
+        if (_wasAlwaysOnTop != null) await _window.setAlwaysOnTop(_wasAlwaysOnTop!);
+        _wasAlwaysOnTop = null;
         value = false;
       }
     } catch (_) {
@@ -119,6 +133,8 @@ class CinemaFullscreen extends ValueNotifier<bool> {
         try {
           if (await _window.isFullScreen()) await _window.setFullScreen(false);
           await _restoreWindow();
+          if (_wasAlwaysOnTop != null) await _window.setAlwaysOnTop(_wasAlwaysOnTop!);
+          _wasAlwaysOnTop = null;
         } catch (_) { /* Best effort recovery. */ }
       }
       try { value = await _window.isFullScreen(); } catch (_) { value = false; }

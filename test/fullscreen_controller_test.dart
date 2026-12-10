@@ -6,6 +6,7 @@ class FakeWindow implements FullscreenWindow {
   bool full = false;
   bool max = false;
   bool failEnter = false;
+  bool top = false;
   Rect bounds = const Rect.fromLTWH(100, 120, 980, 640);
   final calls = <String>[];
   @override
@@ -26,6 +27,10 @@ class FakeWindow implements FullscreenWindow {
     if (failEnter && value) throw StateError('native failure');
     full = value;
   }
+  @override
+  Future<bool> isAlwaysOnTop() async => top;
+  @override
+  Future<void> setAlwaysOnTop(bool value) async { calls.add('top:$value'); top = value; }
 }
 
 void main() {
@@ -35,13 +40,15 @@ void main() {
     final original = window.bounds;
     await controller.toggle();
     expect(controller.value, true);
-    expect(window.calls, ['maximize', 'fullscreen:true']);
+    expect(window.calls, ['fullscreen:true', 'top:true']);
+    expect(window.top, true);
     window.bounds = const Rect.fromLTWH(0, 0, 1920, 1080);
     await controller.toggle();
     expect(controller.value, false);
     expect(window.max, false);
     expect(window.bounds, original);
-    expect(window.calls, ['maximize', 'fullscreen:true', 'fullscreen:false', 'unmaximize', 'bounds']);
+    expect(window.calls, ['fullscreen:true', 'top:true', 'fullscreen:false', 'bounds', 'top:false']);
+    expect(window.top, false);
     controller.dispose();
   });
   test('a previously maximized window remains maximized', () async {
@@ -50,7 +57,7 @@ void main() {
     await controller.set(true);
     await controller.set(false);
     expect(window.max, true);
-    expect(window.calls, ['fullscreen:true', 'fullscreen:false']);
+    expect(window.calls, ['fullscreen:true', 'top:true', 'fullscreen:false', 'top:false']);
     controller.dispose();
   });
   test('failed native entry rolls back window and chrome state', () async {
@@ -68,6 +75,20 @@ void main() {
     expect(controller.value, false);
     expect(window.full, false);
     expect(window.max, false);
+    expect(window.top, false);
+    controller.dispose();
+  });
+
+  test('Alt+Tab releases topmost while fullscreen and focus restores it', () async {
+    final window = FakeWindow();
+    final controller = CinemaFullscreen(window: window);
+    await controller.set(true);
+    await controller.setForeground(false);
+    expect(window.top, false);
+    await controller.setForeground(true);
+    expect(window.top, true);
+    await controller.set(false);
+    expect(window.top, false);
     controller.dispose();
   });
 }

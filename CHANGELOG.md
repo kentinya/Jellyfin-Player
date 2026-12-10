@@ -1,5 +1,12 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0-rc.6
+
+- Enter Windows fullscreen from the original normal/maximized state instead of maximizing first; use temporary topmost while focused so the taskbar is covered, releasing topmost on Alt+Tab and restoring the prior setting on exit.
+- Explicitly advertise HEVC Dolby Vision HDR10-compatible ranges (P8.1, including DOVIWithHDR10Plus) to Jellyfin while not claiming enhancement-layer profiles.
+- Parse DV BL compatibility ID, level, RPU/EL flags and HDR10+ metadata; label Profile 8.1 accurately.
+- Capture decoder errors emitted during open, verify P8.1 video parameters, retry once with software decode, then request server video transcode if needed.
+
 ## 1.0.0-rc.5
 
 - Experimental native mpv gpu-next surface with a newer Windows libmpv; detect Dolby Vision sources and request server video conversion when native output cannot start. The output is HDR/SDR mapped, not certified Dolby Vision passthrough.

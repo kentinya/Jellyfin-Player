@@ -461,6 +461,21 @@ class JellyfinApi {
               'AudioCodec': 'aac,ac3,eac3,truehd,dts,dca,flac,opus,vorbis,mp3,alac,pcm_s16le,pcm_s24le,pcm_s32le',
             },
           ],
+          'CodecProfiles': [
+            {
+              'Type': 'Video',
+              'Codec': 'hevc',
+              'Conditions': [
+                {
+                  'Condition': 'EqualsAny',
+                  'Property': 'VideoRangeType',
+                  // MPV 0.42 gpu-next handles single-layer DV P5/P8.1. Do not
+                  // claim enhancement-layer profiles that this client cannot apply.
+                  'Value': 'SDR|DOVIWithSDR|HLG|DOVIWithHLG|HDR10|HDR10Plus|DOVIWithHDR10|DOVIWithHDR10Plus|DOVI',
+                },
+              ],
+            },
+          ],
           'TranscodingProfiles': [
             {'Type': 'Video', 'Container': 'ts', 'Protocol': 'hls',
              'VideoCodec': 'h264', 'AudioCodec': 'aac', 'MaxAudioChannels': '8',
@@ -608,10 +623,14 @@ class ExternalSubtitle {
 }
 
 /// Server metadata is only used when it can be matched to an actual player track.
+int? _asInt(Object? value) => value is num ? value.toInt() : int.tryParse(value?.toString() ?? '');
+
 class MediaTrackInfo {
   final String type;
   final String? title, language, codec, displayTitle, profile, codecTag;
-  final int? dolbyVisionProfile;
+  final int? dolbyVisionProfile, dvBlSignalCompatibilityId, dvLevel;
+  final int? rpuPresentFlag, elPresentFlag, bitDepth;
+  final bool? hdr10PlusPresentFlag;
   final String? channels, channelLayout, colorSpace, colorTransfer;
   final String? colorPrimaries, videoRange, videoRangeType, deliveryMethod;
   final int? index, channelCount, sampleRate, bitRate, width, height;
@@ -619,7 +638,9 @@ class MediaTrackInfo {
   final bool? isDefault, isForced, isExternal;
   const MediaTrackInfo({
     required this.type, this.title, this.language, this.codec, this.displayTitle,
-    this.profile, this.codecTag, this.dolbyVisionProfile, this.channels, this.channelLayout, this.colorSpace,
+    this.profile, this.codecTag, this.dolbyVisionProfile, this.dvBlSignalCompatibilityId,
+    this.dvLevel, this.rpuPresentFlag, this.elPresentFlag, this.hdr10PlusPresentFlag,
+    this.bitDepth, this.channels, this.channelLayout, this.colorSpace,
     this.colorTransfer, this.colorPrimaries, this.videoRange, this.videoRangeType,
     this.deliveryMethod, this.index, this.channelCount, this.sampleRate,
     this.bitRate, this.width, this.height, this.frameRate, this.isDefault,
@@ -630,7 +651,13 @@ class MediaTrackInfo {
     title: json['Title']?.toString(), language: json['Language']?.toString(),
     codec: json['Codec']?.toString(), displayTitle: json['DisplayTitle']?.toString(),
     profile: json['Profile']?.toString(), codecTag: json['CodecTag']?.toString(),
-    dolbyVisionProfile: (json['DvProfile'] as num?)?.toInt(), channels: json['ChannelLayout']?.toString(),
+    dolbyVisionProfile: _asInt(json['DvProfile']),
+    dvBlSignalCompatibilityId: _asInt(json['DvBlSignalCompatibilityId']),
+    dvLevel: _asInt(json['DvLevel']),
+    rpuPresentFlag: _asInt(json['RpuPresentFlag']),
+    elPresentFlag: _asInt(json['ElPresentFlag']),
+    hdr10PlusPresentFlag: json['Hdr10PlusPresentFlag'] as bool?,
+    bitDepth: _asInt(json['BitDepth']), channels: json['ChannelLayout']?.toString(),
     channelLayout: json['ChannelLayout']?.toString(),
     colorSpace: json['ColorSpace']?.toString(),
     colorTransfer: json['ColorTransfer']?.toString(),
@@ -658,6 +685,12 @@ class MediaTrackInfo {
       (profile ?? '').toLowerCase().contains('dolby vision');
   }
 
+  bool get isDolbyVisionProfile81 {
+    final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
+    return (dolbyVisionProfile == 8 && dvBlSignalCompatibilityId == 1) ||
+      range.contains('doviwithhdr10');
+  }
+
   bool get isHdr {
     final transfer = (colorTransfer ?? '').toLowerCase();
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
@@ -670,6 +703,7 @@ class MediaTrackInfo {
   String get hdrLabel {
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
     final transfer = (colorTransfer ?? '').toLowerCase();
+    if (isDolbyVisionProfile81) return 'Dolby Vision P8.1';
     if (isDolbyVision) return dolbyVisionProfile == null ? 'Dolby Vision' : 'Dolby Vision P$dolbyVisionProfile';
     if (transfer.contains('arib') || transfer.contains('hlg') || range.contains('hlg')) return 'HLG';
     if ((profile ?? '').toLowerCase().contains('hdr10+') || range.contains('hdr10plus') || range.contains('hdr10+')) return 'HDR10+';
@@ -726,6 +760,7 @@ class PlaybackPlan {
   }
   bool get isHdr => videoTrack?.isHdr ?? false;
   bool get isDolbyVision => videoTrack?.isDolbyVision ?? false;
+  bool get isDolbyVisionProfile81 => videoTrack?.isDolbyVisionProfile81 ?? false;
   String get displayName =>
       "$name${container == null ? '' : ' · $container'}${bitrate == null ? '' : ' · ${(bitrate! / 1000000).toStringAsFixed(1)} Mbps'}";
 }

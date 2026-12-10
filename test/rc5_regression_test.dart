@@ -28,6 +28,15 @@ void main() {
     expect(profile.hdrLabel, 'Dolby Vision P5');
     expect(MediaTrackInfo.fromJson({'Type':'Video','VideoRangeType':'DOVIWithHDR10'}).isDolbyVision, true);
     expect(MediaTrackInfo.fromJson({'Type':'Video','CodecTag':'dvh1'}).isDolbyVision, true);
+    final p81 = MediaTrackInfo.fromJson({'Type':'Video','Codec':'hevc','DvProfile':8,
+      'DvBlSignalCompatibilityId':1,'DvLevel':6,'RpuPresentFlag':1,'ElPresentFlag':0,
+      'Hdr10PlusPresentFlag':true,'BitDepth':10,'VideoRangeType':'DOVIWithHDR10Plus'});
+    expect(p81.isDolbyVision, true);
+    expect(p81.isDolbyVisionProfile81, true);
+    expect(p81.hdrLabel, 'Dolby Vision P8.1');
+    expect(p81.rpuPresentFlag, 1);
+    expect(p81.elPresentFlag, 0);
+    expect(p81.hdr10PlusPresentFlag, true);
     expect(MediaTrackInfo.fromJson({'Type':'Video','VideoRangeType':'HDR10'}).isDolbyVision, false);
   });
   test('DV conversion requests actual video encoding and preserves start ticks', () async {

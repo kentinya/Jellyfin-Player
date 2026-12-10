@@ -42,7 +42,7 @@ void main() {
           {'Type':'Audio','Codec':'truehd','Channels':8,'IsDefault':true},
           {'Type':'Subtitle','Codec':'pgssub','IsDefault':true,'DisplayTitle':'简英双语'},
         ],
-      }]}), 200);
+      }]}), 200, headers: {'content-type':'application/json; charset=utf-8'});
     }));
     api.setServer('https://example.test');
     await api.login('user','password');

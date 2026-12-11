@@ -18,6 +18,7 @@ import 'episode_browser.dart';
 import 'playback_info.dart';
 import 'playback_controls.dart';
 import 'playback_reporter.dart';
+import 'video_playback_session.dart';
 
 const _bg = Color(0xFF101115);
 const _panel = Color(0xFF191B21);
@@ -904,7 +905,18 @@ class PlaybackPage extends StatefulWidget {
 
 class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver {
   late final Player player = Player(configuration: const PlayerConfiguration(libass: true));
-  late JellyfinItem activeItem = widget.item;
+  late final _session = VideoPlaybackSession(
+    initialItem: widget.item,
+    refresh: (item) => widget.api.refreshPlaybackItem(item),
+    negotiate: (item) => widget.api.negotiateSources(item),
+    readPosition: () => player.state.position,
+  );
+  JellyfinItem get activeItem => _session.item;
+  PlaybackPlan? get plan => _session.plan;
+  List<PlaybackPlan> get sources => _session.sources;
+  bool get usingTranscode => _session.usingTranscode;
+  Duration get playbackOffset => _session.offset;
+  bool get stopReported => _session.closed;
   late final List<JellyfinItem> playQueue = widget.queue.isNotEmpty
       ? widget.queue : [widget.item];
   late final MusicQueueController musicQueue = MusicQueueController(
@@ -913,8 +925,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   );
   int get queueIndex => musicQueue.index;
   bool advancing = false;
-  bool freshItem = true;
-  bool restartFromBeginning = false;
   late final VideoController video = VideoController(player,
     configuration: VideoControllerConfiguration(
       hwdec: PlaybackPreferences.hardwareAcceleration ? 'auto-safe' : 'no',
@@ -928,9 +938,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   final subscriptions = <StreamSubscription<dynamic>>[];
   PlaybackReporter get _reporter => PlaybackReporter(widget.api);
   Timer? heartbeat;
-  PlaybackPlan? plan;
-  List<PlaybackPlan> sources = [];
-  bool usingTranscode = false;
   bool fallbackAttempted = false;
   bool softwareFallbackAttempted = false;
   bool dolbySoftwareFallbackAttempted = false;
@@ -952,9 +959,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool get canControl => ready && !opening && !advancing && !disposed && !stopReported;
   bool get showControls => controlsVisible || !ready || error != null;
   bool opening = false;
-  bool stopReported = false;
-  Duration pendingResume = Duration.zero;
-  Duration playbackOffset = Duration.zero;
 
   bool _isHardwareDecodeError(Object error) {
     final message = error.toString().toLowerCase();
@@ -1198,26 +1202,39 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         return;
       }
       if (plan?.isDolbyVisionProfile81 == true && !usingTranscode && !dolbySoftwareFallbackAttempted) {
-        unawaited(_retryDolbyWithSoftware(_reportPosition()).catchError((Object failure) {
-          if (mounted) setState(() => error = '$failure');
-        }));
+        _recoverPlayback(() async {
+          if (usingTranscode || dolbySoftwareFallbackAttempted) return;
+          await _retryDolbyWithSoftware(_reportPosition());
+        });
       } else if (plan?.isDolbyVisionProfile81 != true &&
           _isHardwareDecodeError(message) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
-        softwareFallbackAttempted = true;
-        PlaybackPreferences.hardwareAcceleration = false;
-        unawaited(_setEngineProperty('hwdec', 'no').then((_) => _openPlan()));
+        _recoverPlayback(() async {
+          if (softwareFallbackAttempted || !PlaybackPreferences.hardwareAcceleration) return;
+          softwareFallbackAttempted = true;
+          PlaybackPreferences.hardwareAcceleration = false;
+          await _setEngineProperty('hwdec', 'no');
+          await _openPlan();
+        });
       } else if (plan?.isDolbyVision == true && !usingTranscode && !fallbackAttempted) {
-        fallbackAttempted = true;
-        opening = true;
-        final previous = _reportPosition();
-        unawaited(_fallbackDolby(plan!, previous).catchError((Object failure) {
-          opening = false;
-          rendererStarting = false;
-          if (mounted) setState(() => error = '$failure');
-        }));
+        final failedPlan = plan!;
+        _recoverPlayback(() async {
+          if (usingTranscode || fallbackAttempted) return;
+          fallbackAttempted = true;
+          opening = true;
+          try {
+            await _fallbackDolby(failedPlan, _reportPosition());
+          } catch (_) {
+            opening = false;
+            rendererStarting = false;
+            rethrow;
+          }
+        });
       } else if (plan?.canFallback == true && !usingTranscode && !fallbackAttempted) {
-        fallbackAttempted = true;
-        unawaited(_openPlan(forceTranscode: true));
+        _recoverPlayback(() async {
+          if (usingTranscode || fallbackAttempted) return;
+          fallbackAttempted = true;
+          await _openPlan(forceTranscode: true);
+        });
       } else if (mounted) {
         setState(() => error = message);
       }
@@ -1226,6 +1243,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (completed && !disposed && !advancing) unawaited(_advance(completed: true));
     }));
     _start();
+  }
+
+  void _recoverPlayback(Future<void> Function() repair) {
+    unawaited(_session.recover(() async {
+      if (disposed || stopReported || _appClosing) return;
+      await repair();
+    }).catchError((Object failure) {
+      if (mounted && !stopReported) setState(() => error = '$failure');
+    }));
   }
 
   Future<bool> _prepareOutput() async {
@@ -1303,7 +1329,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (matching.isEmpty || matching.first.transcodeUrl == null) {
       throw StateError('当前设备无法使用杜比视界渲染，服务器未提供兼容转码');
     }
-    plan = matching.first;
+    if (!_session.replacePlan(original, matching.first)) return;
     if (sessionStarted) {
       sessionStarted = false;
       await _reporter.stop(original, position: position);
@@ -1313,53 +1339,46 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _start() async {
+    if (opening || disposed || stopReported || _appClosing) return;
     try {
-      await _configurePlaybackEngine();
-      if (freshItem) activeItem = await widget.api.refreshPlaybackItem(activeItem);
-      if (disposed) return;
-      sources = await widget.api.negotiateSources(activeItem);
-      if (disposed) return;
-      plan = sources.first;
-      await _openPlan();
+      await _session.start(configure: _configurePlaybackEngine, open: _openPlan);
     } catch (e) {
-      if (mounted) setState(() => error = '$e');
+      if (mounted && !stopReported) setState(() => error = '$e');
     }
   }
 
   Future<void> _advance({bool backwards = false, bool completed = false}) async {
-    if (advancing || disposed || opening) return;
+    if (advancing || disposed || opening || stopReported) return;
     advancing = true;
     try {
-      JellyfinItem? target;
-      if (activeItem.isAudio) {
-        final next = backwards ? musicQueue.previous() : musicQueue.next(completed: completed);
-        if (next != null) target = playQueue[next];
-      } else if (!backwards && activeItem.type == 'Episode') {
-        target = await widget.api.fetchNextEpisode(activeItem);
-      }
-      if (target == null || disposed) return;
-      await _switchTo(target, restart: completed && activeItem.isAudio &&
-        musicQueue.repeat == RepeatMode.one);
+      final current = activeItem;
+      await _selectItem(() async {
+        if (current.isAudio) {
+          final next = backwards ? musicQueue.previous() : musicQueue.next(completed: completed);
+          return next == null ? null : playQueue[next];
+        }
+        if (!backwards && current.type == 'Episode') {
+          return widget.api.fetchNextEpisode(current);
+        }
+        return null;
+      }, restart: completed && current.isAudio && musicQueue.repeat == RepeatMode.one);
     } catch (e) {
-      if (mounted) setState(() => error = '切换下一项失败：$e');
+      if (mounted && !stopReported) setState(() => error = '切换下一项失败：$e');
     } finally {
       advancing = false;
     }
   }
 
   Future<void> _openPlan({bool forceTranscode = false, Duration? resumeOverride}) async {
-    final selection = plan;
-    if (selection == null || disposed || _appClosing) return;
-    final target = forceTranscode ? selection.transcodeUrl : selection.preferredUrl;
-    if (target == null) throw StateError('当前没有可用转码地址');
-    final seekTo = resumeOverride ?? (restartFromBeginning ? Duration.zero :
-        (!freshItem ? _reportPosition() : activeItem.resumeAt));
-    pendingResume = seekTo;
+    if (disposed || _appClosing) return;
+    final attempt = _session.beginOpen(
+      forceTranscode: forceTranscode, resumeOverride: resumeOverride);
+    if (attempt == null) return;
+    final selection = attempt.plan;
+    final target = attempt.target;
+    final seekTo = attempt.resume;
     opening = true;
     openingPlaybackError = null;
-    stopReported = false;
-    usingTranscode = forceTranscode || selection.transcodeFirst;
-    playbackOffset = usingTranscode ? seekTo : Duration.zero;
     if (mounted) setState(() { ready = false; error = null; });
     try {
       rendererStarting = true;
@@ -1412,13 +1431,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         if (disposed || stopReported) return;
         if (player.state.position < seekTo - const Duration(seconds: 2)) await player.seek(seekTo);
       }
-      freshItem = false;
-      restartFromBeginning = false;
+      if (disposed || stopReported || _appClosing) return;
+      _session.markOpened();
       if (!sessionStarted) {
         try {
           await _reporter.start(selection,
             position: seekTo > Duration.zero ? seekTo : player.state.position,
             playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
+          if (disposed || stopReported || _appClosing) return;
           sessionStarted = true;
         } catch (_) {
           // A server sync failure is not a decoder failure. Retry on the heartbeat.
@@ -1487,18 +1507,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
-  Duration _reportPosition() {
-    final current = player.state.position;
-    if (usingTranscode) return playbackOffset + current;
-    // Do not overwrite a saved nonzero position during initial buffering.
-    if (pendingResume > Duration.zero && current == Duration.zero) return pendingResume;
-    if (current > Duration.zero) pendingResume = Duration.zero;
-    return current;
-  }
+  Duration _reportPosition() => _session.position();
 
-  Future<void> _stopAndSave() async {
-    if (stopReported) return;
-    stopReported = true;
+  Future<void> _stopAndSave() => _session.close(() async {
     if (_appClosing) unawaited(player.pause().catchError((Object _) {}));
     heartbeat?.cancel();
     heartbeat = null;
@@ -1508,7 +1519,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       await _reporter.stop(selection, position: _reportPosition(),
         deadline: const Duration(seconds: 3));
     }
-  }
+  });
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -1556,31 +1567,31 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await _switchTo(playQueue[selected]);
   }
 
-  Future<void> _switchTo(JellyfinItem target, {bool restart = false}) async {
-    final nextItem = restart ? target : await widget.api.refreshPlaybackItem(target);
-    if (disposed) return;
-    dolbySoftwareFallbackAttempted = false;
-    openingPlaybackError = null;
-    await _setEngineProperty('hwdec', PlaybackPreferences.hardwareAcceleration ? 'auto-safe' : 'no');
-    final nextSources = await widget.api.negotiateSources(nextItem);
-    if (disposed) return;
-    if (sessionStarted && plan != null) {
-      await _reporter.stop(plan!, position: _reportPosition());
-    }
+  Future<void> _stopPrevious(PlaybackPlan previous, Duration position) async {
+    if (!sessionStarted) return;
     sessionStarted = false;
-    if (disposed) return;
-    activeItem = nextItem;
-    freshItem = true;
-    playbackOffset = Duration.zero;
-    restartFromBeginning = restart;
-    fallbackAttempted = false;
-    softwareFallbackAttempted = false;
-    usingTranscode = false;
-    sources = nextSources;
-    plan = sources.first;
-    if (mounted) setState(() { error = null; ready = false; });
-    await _openPlan();
+    await _reporter.stop(previous, position: position);
   }
+
+  Future<void> _selectItem(Future<JellyfinItem?> Function() resolve, {
+    bool restart = false,
+  }) => _session.switchItem(resolve, restart: restart,
+    prepareEngine: () async {
+      dolbySoftwareFallbackAttempted = false;
+      openingPlaybackError = null;
+      await _setEngineProperty('hwdec', PlaybackPreferences.hardwareAcceleration ? 'auto-safe' : 'no');
+    },
+    stopPrevious: _stopPrevious,
+    didSelect: () {
+      fallbackAttempted = false;
+      softwareFallbackAttempted = false;
+      if (mounted) setState(() { error = null; ready = false; });
+    },
+    open: _openPlan,
+  );
+
+  Future<void> _switchTo(JellyfinItem target, {bool restart = false}) =>
+    _selectItem(() async => target, restart: restart);
 
   Future<void> _chooseSource() async {
     if (sources.length <= 1) return;
@@ -1595,14 +1606,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         ),
       ]))));
     if (choice == null || !mounted || choice.mediaSourceId == plan?.mediaSourceId) return;
-    final old = plan;
-    if (old != null && sessionStarted) {
-      await _reporter.stop(old, position: _reportPosition());
-    }
-    sessionStarted = false;
-    plan = choice;
-    fallbackAttempted = false;
-    await _openPlan();
+    await _session.switchSource(choice,
+      stopPrevious: _stopPrevious,
+      didSelect: () => fallbackAttempted = false,
+      open: _openPlan);
   }
 
   Future<void> _chooseAudioTrack() async {

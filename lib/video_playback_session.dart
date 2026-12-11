@@ -1,0 +1,241 @@
+import 'dart:async';
+
+import 'jellyfin_api.dart';
+
+typedef OpenVideo = Future<void> Function({Duration? resumeOverride});
+typedef StopVideoReport = Future<void> Function(
+  PlaybackPlan plan,
+  Duration position,
+);
+
+/// Coordinates video selections independently of Flutter and the renderer.
+/// Network results are last-request-wins; native opens are serialized.
+class VideoPlaybackSession {
+  VideoPlaybackSession({
+    required JellyfinItem initialItem,
+    required Future<JellyfinItem> Function(JellyfinItem) refresh,
+    required Future<List<PlaybackPlan>> Function(JellyfinItem) negotiate,
+    required Duration Function() readPosition,
+  })  : _item = initialItem,
+        _refresh = refresh,
+        _negotiate = negotiate,
+        _readPosition = readPosition;
+
+  final Future<JellyfinItem> Function(JellyfinItem) _refresh;
+  final Future<List<PlaybackPlan>> Function(JellyfinItem) _negotiate;
+  final Duration Function() _readPosition;
+
+  JellyfinItem _item;
+  PlaybackPlan? _plan;
+  List<PlaybackPlan> _sources = const [];
+  bool _fresh = true;
+  bool _restart = false;
+  bool _usingTranscode = false;
+  Duration _pendingResume = Duration.zero;
+  Duration _offset = Duration.zero;
+  int _generation = 0;
+  bool _closed = false;
+  Future<void> _tail = Future.value();
+  Future<void>? _closeResult;
+
+  JellyfinItem get item => _item;
+  PlaybackPlan? get plan => _plan;
+  List<PlaybackPlan> get sources => _sources;
+  bool get closed => _closed;
+  bool get usingTranscode => _usingTranscode;
+  Duration get offset => _offset;
+
+  bool _current(int generation) => !_closed && generation == _generation;
+
+  Future<void> _serialize(Future<void> Function() work) {
+    final next = _tail.then((_) => work());
+    _tail = next.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return next;
+  }
+
+  void _select(JellyfinItem item, List<PlaybackPlan> sources) {
+    if (sources.isEmpty) throw StateError('没有可播放的媒体源');
+    _item = item;
+    _sources = List.unmodifiable(sources);
+    _plan = _sources.first;
+  }
+
+  Future<void> start({
+    required Future<void> Function() configure,
+    required OpenVideo open,
+  }) =>
+      _load(
+        resolve: () async => _item,
+        refresh: _fresh,
+        beforeSelect: configure,
+        open: open,
+        switching: false,
+      );
+
+  Future<void> switchItem(
+    Future<JellyfinItem?> Function() resolve, {
+    bool restart = false,
+    required Future<void> Function() prepareEngine,
+    required StopVideoReport stopPrevious,
+    required void Function() didSelect,
+    required OpenVideo open,
+  }) =>
+      _load(
+        resolve: resolve,
+        refresh: !restart,
+        beforeSelect: prepareEngine,
+        stopPrevious: stopPrevious,
+        didSelect: didSelect,
+        open: open,
+        switching: true,
+        restart: restart,
+      );
+
+  Future<void> _load({
+    required Future<JellyfinItem?> Function() resolve,
+    required bool refresh,
+    required Future<void> Function() beforeSelect,
+    StopVideoReport? stopPrevious,
+    void Function()? didSelect,
+    required OpenVideo open,
+    required bool switching,
+    bool restart = false,
+  }) async {
+    if (_closed) return;
+    final generation = ++_generation;
+    try {
+      final target = await resolve();
+      if (!_current(generation) || target == null) return;
+      final next = refresh ? await _refresh(target) : target;
+      if (!_current(generation)) return;
+      final options = await _negotiate(next);
+      if (!_current(generation)) return;
+      if (options.isEmpty) throw StateError('没有可播放的媒体源');
+      await _serialize(() async {
+        if (!_current(generation)) return;
+        await beforeSelect();
+        if (!_current(generation)) return;
+        final old = _plan;
+        if (old != null && stopPrevious != null) {
+          await stopPrevious(old, position());
+        }
+        if (!_current(generation)) return;
+        _select(next, options);
+        if (switching) {
+          _fresh = true;
+          _restart = restart;
+          _offset = Duration.zero;
+          _pendingResume = Duration.zero;
+          _usingTranscode = false;
+        }
+        didSelect?.call();
+        // Once a native open begins, let it finish or see the close fence.
+        // The next open cannot touch the engine until this one has returned.
+        await open();
+      });
+    } catch (_) {
+      if (_current(generation)) rethrow;
+    }
+  }
+
+  Future<void> switchSource(
+    PlaybackPlan choice, {
+    required StopVideoReport stopPrevious,
+    required void Function() didSelect,
+    required OpenVideo open,
+  }) {
+    if (_closed ||
+        !_sources.contains(choice) ||
+        choice.mediaSourceId == _plan?.mediaSourceId) {
+      return Future.value();
+    }
+    final generation = ++_generation;
+    return _serialize(() async {
+      if (!_current(generation) || !_sources.contains(choice)) return;
+      final old = _plan;
+      if (old == null || old.mediaSourceId == choice.mediaSourceId) return;
+      final resume = position();
+      await stopPrevious(old, resume);
+      if (!_current(generation)) return;
+      _plan = choice;
+      didSelect();
+      await open(resumeOverride: resume);
+    });
+  }
+
+  Future<void> recover(Future<void> Function() repair) {
+    final failedPlan = _plan;
+    final generation = _generation;
+    return _serialize(() async {
+      if (_current(generation) && identical(_plan, failedPlan)) await repair();
+    });
+  }
+
+  /// Native fallback can refresh the session/URL without changing the edition.
+  bool replacePlan(PlaybackPlan expected, PlaybackPlan replacement) {
+    if (_closed || !identical(_plan, expected)) return false;
+    _plan = replacement;
+    return true;
+  }
+
+  VideoOpenAttempt? beginOpen({
+    required bool forceTranscode,
+    Duration? resumeOverride,
+  }) {
+    final plan = _plan;
+    if (_closed || plan == null) return null;
+    final target = forceTranscode ? plan.transcodeUrl : plan.preferredUrl;
+    if (target == null) throw StateError('当前没有可用转码地址');
+    final resume = resumeOverride ??
+        (_restart
+            ? Duration.zero
+            : _fresh
+                ? _item.resumeAt
+                : position());
+    _pendingResume = resume;
+    _usingTranscode = forceTranscode || plan.transcodeFirst;
+    _offset = _usingTranscode ? resume : Duration.zero;
+    return VideoOpenAttempt(plan: plan, target: target, resume: resume);
+  }
+
+  void markOpened() {
+    _fresh = false;
+    _restart = false;
+  }
+
+  Duration position() {
+    final current = _readPosition();
+    if (_usingTranscode) return _offset + current;
+    if (_pendingResume > Duration.zero && current == Duration.zero) {
+      return _pendingResume;
+    }
+    if (current > Duration.zero) _pendingResume = Duration.zero;
+    return current;
+  }
+
+  Future<void> close(Future<void> Function() saveAndStop) {
+    final existing = _closeResult;
+    if (existing != null) return existing;
+    _closed = true;
+    ++_generation;
+    final result = Completer<void>();
+    _closeResult = result.future;
+    unawaited(Future<void>.sync(saveAndStop).then(
+      (_) => result.complete(),
+      onError: (Object error, StackTrace stack) =>
+          result.completeError(error, stack),
+    ));
+    return result.future;
+  }
+}
+
+class VideoOpenAttempt {
+  const VideoOpenAttempt({
+    required this.plan,
+    required this.target,
+    required this.resume,
+  });
+  final PlaybackPlan plan;
+  final Uri target;
+  final Duration resume;
+}

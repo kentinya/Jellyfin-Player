@@ -284,6 +284,37 @@ class JellyfinApi {
         .toList();
   }
 
+  /// Browse music independently of the mixed, capped home listing.
+  Future<SearchPage> fetchMusicPage({required String type,
+      int startIndex = 0, int limit = 60}) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    if (!const {'MusicAlbum', 'Audio'}.contains(type) ||
+        startIndex < 0 || limit < 1 || limit > 100) {
+      throw ArgumentError('无效的音乐分页参数');
+    }
+    final data = await _request('Users/$id/Items', query: {
+      'Recursive': 'true',
+      'IncludeItemTypes': type,
+      'SortBy': 'SortName',
+      'SortOrder': 'Ascending',
+      'StartIndex': '$startIndex',
+      'Limit': '$limit',
+      'EnableTotalRecordCount': 'true',
+      'EnableUserData': 'true',
+    });
+    final raw = data['Items'];
+    if (raw is! List) {
+      throw const JellyfinApiException('服务器未返回音乐列表',
+          kind: JellyfinFailureKind.invalidResponse);
+    }
+    return SearchPage(
+      items: _itemsFromResponse(data).where((item) => item.type == type).toList(),
+      total: (data['TotalRecordCount'] as num?)?.toInt(),
+      receivedCount: raw.length,
+    );
+  }
+
   List<JellyfinItem> _itemsFromResponse(Map<String, dynamic> response) =>
       (response['Items'] as List<dynamic>? ?? [])
           .whereType<Map<String, dynamic>>()
@@ -814,5 +845,6 @@ class PlaybackPlan {
 class SearchPage {
   final List<JellyfinItem> items;
   final int? total;
-  const SearchPage({required this.items, required this.total});
+  final int? receivedCount;
+  const SearchPage({required this.items, required this.total, this.receivedCount});
 }

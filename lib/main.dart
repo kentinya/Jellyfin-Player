@@ -1,3 +1,4 @@
+import 'music_library_view.dart';
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
@@ -171,14 +172,17 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
 }
 
 class CinemaHome extends StatefulWidget {
-  const CinemaHome({super.key});
+  const CinemaHome({super.key, this.api, this.sessionStore = const SecureSessionStore()});
+  final JellyfinApi? api;
+  final SessionStore sessionStore;
   @override
   State<CinemaHome> createState() => _CinemaHomeState();
 }
 
 class _CinemaHomeState extends State<CinemaHome> {
-  final api = JellyfinApi();
-  final SessionStore sessions = const SecureSessionStore();
+  late final api = widget.api ?? JellyfinApi();
+  SessionStore get sessions => widget.sessionStore;
+  int _musicRevision = 0;
   bool rememberLogin = true;
   bool restoring = true;
   final server = TextEditingController(text: 'http://localhost:8096');
@@ -284,6 +288,10 @@ class _CinemaHomeState extends State<CinemaHome> {
   }
 
   Future<void> refresh() async {
+    if (tab == 3 && search.text.trim().isEmpty) {
+      setState(() => _musicRevision++);
+      return;
+    }
     setState(() { busy = true; error = null; });
     try {
       final items = await api.fetchItems();
@@ -374,7 +382,7 @@ class _CinemaHomeState extends State<CinemaHome> {
   Future<void> openItem(JellyfinItem item) async {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
         DetailPage(api: api, item: item)));
-    if (mounted) await refresh();
+    if (mounted && tab != 3) await refresh();
   }
 
   @override
@@ -428,7 +436,6 @@ class _CinemaHomeState extends State<CinemaHome> {
     final grouped = switch (tab) {
       1 => all.where((i) => i.type == 'Movie').toList(),
       2 => all.where((i) => i.type == 'Series').toList(),
-      3 => all.where((i) => i.type == 'MusicAlbum').toList(),
       _ => all,
     };
     final term = search.text.trim().toLowerCase();
@@ -445,7 +452,8 @@ class _CinemaHomeState extends State<CinemaHome> {
       SizedBox(width: compact ? 76 : 216, child: Container(
           decoration: const BoxDecoration(color: _bg,
             border: Border(right: BorderSide(color: _line))),
-          padding: const EdgeInsets.fromLTRB(12, 22, 12, 16), child: Column(
+          padding: const EdgeInsets.fromLTRB(12, 22, 12, 16),
+          child: Material(type: MaterialType.transparency, child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               if (!compact) const Padding(padding: EdgeInsets.only(left: 12, bottom: 26), child: Row(children: [
                 Icon(Icons.play_circle_outline_rounded, color: _accent, size: 23), SizedBox(width: 9),
@@ -454,7 +462,7 @@ class _CinemaHomeState extends State<CinemaHome> {
               _nav(0, Icons.home_rounded, '首页', compact: compact),
               _nav(1, Icons.movie_outlined, '电影', compact: compact),
               _nav(2, Icons.tv_outlined, '电视剧', compact: compact),
-              _nav(3, Icons.album_outlined, '音乐专辑', compact: compact),
+              _nav(3, Icons.album_outlined, '音乐', compact: compact),
               const Spacer(),
               if (!compact) SwitchListTile(
                 dense: true,
@@ -471,7 +479,7 @@ class _CinemaHomeState extends State<CinemaHome> {
               if (compact) IconButton(tooltip: '退出登录', onPressed: signOut, icon: const Icon(Icons.logout))
               else TextButton.icon(onPressed: signOut, icon: const Icon(Icons.logout), label: const Text('退出登录')),
             ],
-          ))),
+          )))),
       Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Padding(padding: const EdgeInsets.fromLTRB(28, 24, 28, 12), child: Row(children: [
           Expanded(child: Text(term.isNotEmpty ? '搜索结果' : ['发现', '电影', '电视剧', '音乐'][tab],
@@ -497,7 +505,9 @@ class _CinemaHomeState extends State<CinemaHome> {
         if (searchError != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 28),
           child: Row(children: [Expanded(child: Text(searchError!, style: const TextStyle(color: Colors.orangeAccent))),
           TextButton(onPressed: () => _fetchSearchPage(version: _searchVersion, reset: true), child: const Text('重试'))])),
-        Expanded(child: ListView(children: [
+        if (tab == 3 && term.isEmpty)
+          Expanded(child: MusicLibraryView(key: ValueKey(_musicRevision), api: api, onOpen: openItem))
+        else Expanded(child: ListView(children: [
           if (tab == 0 && term.isEmpty) ...[
             if (dashboardWarning != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 28),
                 child: Text(dashboardWarning!, style: const TextStyle(color: Colors.amber))),

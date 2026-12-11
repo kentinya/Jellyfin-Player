@@ -1,8 +1,9 @@
-import 'music_library_view.dart';
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'audio_session.dart';
+import 'music_library_view.dart';
+import 'music_player_bar.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:media_kit/media_kit.dart';
@@ -46,6 +47,7 @@ Future<void> main() async {
 }
 
 final audioSession = AudioSession();
+final _cinemaNavigatorKey = GlobalKey<NavigatorState>();
 Future<void> Function()? _flushVideoProgress;
 final _nativeVideoVisible = ValueNotifier<bool>(false);
 bool _appClosing = false;
@@ -55,6 +57,7 @@ class JellyfinCinemaApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Jellyfin Cinema', debugShowCheckedModeBanner: false,
+    navigatorKey: _cinemaNavigatorKey,
     theme: ThemeData(
       useMaterial3: true, scaffoldBackgroundColor: _bg,
       colorScheme: ColorScheme.fromSeed(seedColor: _accent, brightness: Brightness.dark,
@@ -69,7 +72,9 @@ class JellyfinCinemaApp extends StatelessWidget {
           borderSide: const BorderSide(color: _accent)),
       ),
     ),
-    builder: (context, child) => DesktopShell(child: child ?? const SizedBox.shrink()),
+    builder: (context, child) => DesktopOverlay(
+      child: DesktopShell(child: child ?? const SizedBox.shrink()),
+    ),
     home: const CinemaHome(),
   );
 }
@@ -165,8 +170,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
         ),
       ),
       Expanded(child: widget.child),
-      if (!fullscreen) AnimatedBuilder(animation: audioSession, builder: (context, _) =>
-        audioSession.current == null ? const SizedBox.shrink() : const MiniPlayer()),
+      if (!fullscreen) MusicPlayerBar(audio: audioSession, navigatorKey: _cinemaNavigatorKey),
     ]),
   );
 }
@@ -379,9 +383,19 @@ class _CinemaHomeState extends State<CinemaHome> {
     }
   }
 
+  void _playMusic(JellyfinItem item, List<JellyfinItem> queue) =>
+      unawaited(audioSession.start(api, item, queue));
+
   Future<void> openItem(JellyfinItem item) async {
+    if (item.isAudio) {
+      final songs = searchResults.where((entry) => entry.isAudio).toList();
+      _playMusic(item, songs.any((entry) => entry.id == item.id) ? songs : [item]);
+      return;
+    }
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
-        DetailPage(api: api, item: item)));
+        item.type == 'MusicAlbum'
+            ? MusicAlbumPage(api: api, album: item, onPlay: _playMusic)
+            : DetailPage(api: api, item: item)));
     if (mounted && tab != 3) await refresh();
   }
 
@@ -506,7 +520,7 @@ class _CinemaHomeState extends State<CinemaHome> {
           child: Row(children: [Expanded(child: Text(searchError!, style: const TextStyle(color: Colors.orangeAccent))),
           TextButton(onPressed: () => _fetchSearchPage(version: _searchVersion, reset: true), child: const Text('重试'))])),
         if (tab == 3 && term.isEmpty)
-          Expanded(child: MusicLibraryView(key: ValueKey(_musicRevision), api: api, onOpen: openItem))
+          Expanded(child: MusicLibraryView(key: ValueKey(_musicRevision), api: api, onOpen: openItem, onPlay: _playMusic))
         else Expanded(child: ListView(children: [
           if (tab == 0 && term.isEmpty) ...[
             if (dashboardWarning != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 28),
@@ -526,6 +540,11 @@ class _CinemaHomeState extends State<CinemaHome> {
           ),
           if (filtered.isEmpty && !searching && searchError == null) Padding(padding: const EdgeInsets.all(32),
               child: Center(child: Text(term.isEmpty ? '暂无媒体，请刷新或切换分类' : '服务器上没有匹配的媒体')))
+          else if (tab == 3) ...[
+            for (final item in filtered)
+              Padding(padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: MusicTrackRow(api: api, item: item, onTap: () => openItem(item))),
+          ]
           else Padding(padding: const EdgeInsets.fromLTRB(28, 16, 28, 28), child: LayoutBuilder(builder: (context, constraints) {
             final columns = (constraints.maxWidth / 168).floor().clamp(1, 9);
             return GridView.builder(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
@@ -2073,52 +2092,5 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     _revealControls();
     try { await cinemaFullscreen.toggle(); }
     catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('全屏切换失败，请重试'))); }
-  }
-}
-
-/// Pinned above every route through MaterialApp.builder.
-class MiniPlayer extends StatelessWidget {
-  const MiniPlayer({super.key});
-  @override
-  Widget build(BuildContext context) {
-    final audio = audioSession;
-    final item = audio.current;
-    if (item == null) return const SizedBox.shrink();
-    return Material(color: _panel, child: SafeArea(top: false, child: Column(
-      mainAxisSize: MainAxisSize.min, children: [
-        if (audio.duration > Duration.zero) SizedBox(height: 3, child: LinearProgressIndicator(
-          value: (audio.position.inMilliseconds / audio.duration.inMilliseconds).clamp(0.0, 1.0),
-          color: _accent, backgroundColor: Colors.white12)),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-          child: Row(children: [
-            const Icon(Icons.album, color: _accent), const SizedBox(width: 12),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-              Text(audio.error ?? item.subtitle, maxLines: 1,
-                style: TextStyle(fontSize: 11, color: audio.error == null ? Colors.white54 : Colors.redAccent)),
-            ])),
-            IconButton(tooltip: '随机播放', icon: Icon(Icons.shuffle,
-              color: audio.controller?.shuffle == true ? _accent : null), onPressed: audio.toggleShuffle),
-            IconButton(tooltip: '上一首', onPressed: () => audio.previous(), icon: const Icon(Icons.skip_previous)),
-            IconButton(tooltip: audio.playing ? '暂停' : '播放', icon: Icon(
-              audio.playing ? Icons.pause_circle : Icons.play_circle, color: _accent, size: 30),
-              onPressed: audio.loading ? null : () => audio.player.playOrPause()),
-            IconButton(tooltip: '下一首', onPressed: () => audio.next(), icon: const Icon(Icons.skip_next)),
-            IconButton(tooltip: '循环播放', icon: Icon(audio.controller?.repeat == RepeatMode.one
-              ? Icons.repeat_one : Icons.repeat,
-              color: audio.controller?.repeat == RepeatMode.off ? null : _accent),
-              onPressed: audio.cycleRepeat),
-            IconButton(tooltip: '播放队列', icon: const Icon(Icons.queue_music), onPressed: () =>
-              showModalBottomSheet<void>(context: context, builder: (sheetContext) =>
-                SafeArea(child: ListView(shrinkWrap: true, children: [
-                  const ListTile(title: Text('音乐播放队列')),
-                  for (var i = 0; i < audio.queue.length; i++)
-                    ListTile(title: Text(audio.queue[i].name),
-                      selected: audio.controller?.index == i,
-                      onTap: () { Navigator.pop(sheetContext); audio.select(i); }),
-                ])))),
-            IconButton(tooltip: '停止音乐', onPressed: () => audio.stop(), icon: const Icon(Icons.close)),
-          ])),
-      ])));
   }
 }

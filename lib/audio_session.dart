@@ -5,11 +5,14 @@ import 'package:media_kit/media_kit.dart';
 
 import 'jellyfin_api.dart';
 import 'music_playback_session.dart';
+import 'music_player_bar.dart';
 import 'queue_controller.dart';
 
 /// Flutter/engine adapter for the app-wide mini-player.
-class AudioSession extends ChangeNotifier {
-  final Player player = Player();
+class AudioSession extends ChangeNotifier implements MusicControls {
+  final Player player = Player(
+    configuration: const PlayerConfiguration(vo: 'null'),
+  );
   late final _session = MusicPlaybackSession(
     engine: _MediaKitMusicEngine(player),
     onChange: _notifyUi,
@@ -45,14 +48,40 @@ class AudioSession extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  @override
   List<JellyfinItem> get queue => _session.queue;
+  @override
   MusicQueueController? get controller => _session.controller;
+  @override
   JellyfinItem? get current => _session.current;
+  @override
   bool get loading => _session.loading;
+  @override
   bool get playing => _playing;
+  @override
   String? get error => _session.error;
+  @override
   Duration get position => _session.position;
-  Duration get duration => _duration;
+  @override
+  Duration get duration {
+    final ticks = current?.runTimeTicks;
+    if (ticks != null && ticks > 0) {
+      return Duration(microseconds: ticks ~/ 10);
+    }
+    return loading ? Duration.zero : _session.streamOffset + _duration;
+  }
+
+  @override
+  Future<void> playPause() async {
+    if (!loading && current != null) await player.playOrPause();
+  }
+
+  @override
+  Future<void> seek(Duration target) async {
+    if (loading || current == null || duration <= Duration.zero) return;
+    final relative = target - _session.streamOffset;
+    await player.seek(relative < Duration.zero ? Duration.zero : relative);
+  }
 
   Future<void> start(
     JellyfinApi api,
@@ -60,12 +89,18 @@ class AudioSession extends ChangeNotifier {
     List<JellyfinItem> items,
   ) =>
       _session.start(api, item, items);
+  @override
   Future<void> next({bool completed = false}) =>
       _session.next(completed: completed);
+  @override
   Future<void> previous() => _session.previous();
+  @override
   Future<void> select(int index) => _session.select(index);
+  @override
   void toggleShuffle() => _session.toggleShuffle();
+  @override
   void cycleRepeat() => _session.cycleRepeat();
+  @override
   Future<void> stop() => _session.stop();
 
   @override
@@ -98,6 +133,7 @@ class _MediaKitMusicEngine implements MusicPlaybackEngine {
     await _player.handle;
     final native = _player.platform;
     if (native is NativePlayer) {
+      await native.setProperty('vid', 'no');
       await native.setProperty('audio-channels', 'auto');
     }
   }

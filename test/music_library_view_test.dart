@@ -110,4 +110,40 @@ void main() {
     await tester.tap(find.text('Second album'));
     expect(opened, 'album-2');
   });
+  testWidgets('album page plays chosen track with the full audio queue', (
+    tester,
+  ) async {
+    final api = JellyfinApi(client: MockClient((request) async {
+      expect(request.url.queryParameters['ParentId'], 'record');
+      expect(request.url.queryParameters['IncludeItemTypes'], 'Audio');
+      return _page([
+        _item('one', 'First song', 'Audio'),
+        _item('two', 'Second song', 'Audio'),
+      ], 2);
+    }));
+    addTearDown(api.dispose);
+    final saved = (await _SavedLogin().load())!;
+    api.restoreSession(
+        serverUrl: saved.serverUrl,
+        savedToken: saved.token,
+        savedUserId: saved.userId,
+        savedUsername: saved.username);
+    String? started;
+    List<String>? queued;
+    await tester.pumpWidget(MaterialApp(
+        home: MusicAlbumPage(
+      api: api,
+      album: const JellyfinItem(
+          id: 'record', name: 'Album Name', type: 'MusicAlbum'),
+      onPlay: (track, songs) {
+        started = track.id;
+        queued = songs.map((item) => item.id).toList();
+      },
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('剧情简介'), findsNothing);
+    await tester.tap(find.text('Second song'));
+    expect(started, 'two');
+    expect(queued, ['one', 'two']);
+  });
 }

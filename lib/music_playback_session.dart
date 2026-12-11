@@ -47,6 +47,7 @@ class MusicPlaybackSession {
   JellyfinItem? get current => _current;
   bool get loading => _loading;
   String? get error => _error;
+  Duration get streamOffset => _stream?.offset ?? Duration.zero;
   Duration get position => _stream?.position(engine.position) ?? Duration.zero;
 
   bool _isCurrent(int generation) => !_disposed && generation == _generation;
@@ -117,6 +118,7 @@ class MusicPlaybackSession {
       if (sources.isEmpty) throw StateError('没有可播放的音频源');
       final plan = sources.first;
       final headers = api.mediaHeaders;
+      Future<void>? publication;
       await _enqueue(() async {
         if (!_isCurrent(generation)) return;
         await engine.prepare();
@@ -151,11 +153,17 @@ class MusicPlaybackSession {
         );
         _stream = stream;
         _heartbeat ??= _scheduleHeartbeat(_progress);
-        await _reportStart(
+        if (_isCurrent(generation)) {
+          _loading = false;
+          _notify();
+        }
+        // A slow Jellyfin report must not keep the real track or controls stale.
+        publication = _reportStart(
           stream,
           startAt > Duration.zero ? startAt : position,
         );
       });
+      await publication;
     } catch (e) {
       if (_isCurrent(generation)) _error = '$e';
     } finally {

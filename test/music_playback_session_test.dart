@@ -96,6 +96,7 @@ class Harness {
   final negotiations = <({String id, String? ticks})>[];
   Future<void> Function(String id)? onNegotiate;
   int Function(String event)? reportStatus;
+  Future<void> Function(String event)? onReport;
 
   Future<http.Response> _handle(http.Request request) async {
     final path = request.url.pathSegments;
@@ -105,6 +106,7 @@ class Harness {
         event: event,
         data: jsonDecode(request.body) as Map<String, dynamic>
       ));
+      await onReport?.call(event);
       return http.Response('', reportStatus?.call(event) ?? 204);
     }
     if (path.last == 'PlaybackInfo') {
@@ -141,6 +143,29 @@ class Harness {
 }
 
 void main() {
+  test('opening and changing tracks does not hold the UI for Playing reports',
+      () async {
+    final h = Harness();
+    await h.session.start(h.api, a, [a, b]);
+    final arrival = Completer<void>();
+    final report = Completer<void>();
+    addTearDown(() {
+      if (!report.isCompleted) report.complete();
+    });
+    h.onReport = (event) async {
+      if (event == 'Playing') {
+        arrival.complete();
+        await report.future;
+      }
+    };
+    final switching = h.session.next();
+    await arrival.future.timeout(const Duration(seconds: 1));
+    expect(h.session.current, b);
+    expect(h.session.loading, isFalse);
+    report.complete();
+    await switching.timeout(const Duration(seconds: 1));
+  });
+
   test('starts an album, resumes, and uses the existing app-wide queue',
       () async {
     final h = Harness();

@@ -1,0 +1,116 @@
+import 'dart:ui' show PointerDeviceKind;
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/music_player_bar.dart';
+import 'package:jellyfin_universal_player/queue_controller.dart';
+
+class _Music extends ChangeNotifier implements MusicControls {
+  @override
+  final queue = const [
+    JellyfinItem(id: 'a', name: 'Track A', type: 'Audio'),
+    JellyfinItem(id: 'b', name: 'Track B', type: 'Audio'),
+  ];
+  @override
+  final MusicQueueController controller = MusicQueueController(length: 2);
+  @override
+  late JellyfinItem? current = queue.first;
+  @override
+  bool playing = true;
+  @override
+  bool get loading => false;
+  @override
+  String? get error => null;
+  @override
+  Duration position = const Duration(seconds: 7);
+  @override
+  Duration get duration => const Duration(seconds: 90);
+  @override
+  Future<void> playPause() async {
+    playing = !playing;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> seek(Duration target) async {
+    position = target;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> previous() => select(0);
+  @override
+  Future<void> next() => select(1);
+  @override
+  Future<void> select(int index) async {
+    controller.select(index);
+    current = queue[index];
+    position = Duration.zero;
+    playing = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async {
+    current = null;
+    notifyListeners();
+  }
+
+  @override
+  void toggleShuffle() {}
+  @override
+  void cycleRepeat() {}
+}
+
+void main() {
+  testWidgets(
+      'desktop bar can hover, pause, switch and pick from queue above navigator',
+      (tester) async {
+    final audio = _Music();
+    addTearDown(audio.dispose);
+    final key = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: key,
+      home: const Scaffold(body: Text('Library')),
+      builder: (context, child) => DesktopOverlay(
+        child: Material(
+            child: Column(children: [
+          Expanded(child: child!),
+          MusicPlayerBar(audio: audio, navigatorKey: key),
+        ])),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Track A'), findsOneWidget);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(10, 10));
+    await mouse.moveTo(tester.getCenter(find.byTooltip('暂停')));
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await mouse.removePointer();
+
+    await tester.tap(find.byTooltip('暂停'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('播放'), findsOneWidget);
+    await tester.tap(find.byTooltip('下一首'));
+    await tester.pumpAndSettle();
+    expect(find.text('Track A'), findsNothing);
+    expect(find.text('Track B'), findsOneWidget);
+    expect(find.text('0:00 / 1:30'), findsOneWidget);
+    await tester.tap(find.byTooltip('播放队列'));
+    await tester.pumpAndSettle();
+    expect(find.text('播放队列'), findsOneWidget);
+    await tester.tap(find.text('Track A'));
+    await tester.pumpAndSettle();
+    expect(find.text('Track A'), findsOneWidget);
+    expect(find.text('Track B'), findsNothing);
+    await tester.tap(find.byTooltip('停止音乐'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('停止音乐'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+}

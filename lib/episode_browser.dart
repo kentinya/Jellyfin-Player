@@ -47,7 +47,10 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
       if (snapshot.hasError) {
         return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
           const Text('剧集加载失败'),
-          TextButton.icon(onPressed: () => setState(() => future = widget.load()),
+          TextButton.icon(onPressed: () {
+            final retry = widget.load();
+            setState(() { future = retry; });
+          },
             icon: const Icon(Icons.refresh), label: const Text('重新加载')),
         ]));
       }

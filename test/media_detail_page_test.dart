@@ -1,0 +1,146 @@
+import 'dart:convert';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/media_detail_page.dart';
+
+const _movie = JellyfinItem(id: 'movie', name: 'Test Movie', type: 'Movie');
+const _series = JellyfinItem(id: 'show', name: 'Test Series', type: 'Series');
+
+JellyfinApi _api(Future<http.Response> Function(http.Request) respond) {
+  final api = JellyfinApi(client: MockClient(respond));
+  api.restoreSession(
+    serverUrl: 'https://example.org/jf',
+    savedToken: 'token',
+    savedUserId: 'viewer',
+    savedUsername: 'tester',
+  );
+  addTearDown(api.dispose);
+  return api;
+}
+
+http.Response _json(Map<String, Object> data) =>
+    http.Response(jsonEncode(data), 200,
+        headers: {'content-type': 'application/json'});
+
+Future<void> _mount(WidgetTester tester, JellyfinApi api, JellyfinItem item,
+    Widget Function(JellyfinApi, JellyfinItem) video) async {
+  await tester.binding.setSurfaceSize(const Size(1000, 675));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(MaterialApp(
+      home: DetailPage(
+    api: api,
+    item: item,
+    actions: MediaDetailActions(
+      videoPage: video,
+      playMusic: (_, item, queue) =>
+          fail('Unexpected music action for ${item.id}'),
+    ),
+  )));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+      'movie opens the injected player and refreshes progress on return',
+      (tester) async {
+    var requests = 0;
+    final api = _api((request) async {
+      expect(request.url.path, '/jf/Users/viewer/Items/movie');
+      requests++;
+      return _json({
+        'Id': 'movie',
+        'Name': 'Test Movie',
+        'Type': 'Movie',
+        'RunTimeTicks': 60000000000,
+        'UserData': {'PlaybackPositionTicks': requests == 1 ? 0 : 7300000000},
+      });
+    });
+    await _mount(tester, api, _movie, (client, item) {
+      expect(identical(client, api), isTrue);
+      expect(item.id, 'movie');
+      expect(item.hasResume, isFalse);
+      return const Scaffold(body: Text('Video destination'));
+    });
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+    expect(find.text('Video destination'), findsOneWidget);
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+    expect(requests, 2);
+    expect(find.text('继续播放'), findsOneWidget);
+  });
+
+  testWidgets('a failed movie detail lookup still allows playback',
+      (tester) async {
+    final api = _api((_) async => http.Response('', 500));
+    String? opened;
+    await _mount(tester, api, _movie, (_, item) {
+      opened = item.id;
+      return const Scaffold(body: Text('Video destination'));
+    });
+    expect(find.text('详细信息暂不可用'), findsOneWidget);
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+    expect(opened, 'movie');
+  });
+
+  testWidgets(
+      'series retries the episode query, then dispatches the selected season episode',
+      (tester) async {
+    var episodeRequests = 0;
+    final api = _api((request) async {
+      if (request.url.path == '/jf/Shows/show/Episodes') {
+        expect(request.url.queryParameters['UserId'], 'viewer');
+        if (++episodeRequests == 1) return http.Response('', 500);
+        return _json({
+          'Items': [
+            {
+              'Id': 's1e1',
+              'Name': 'Pilot',
+              'Type': 'Episode',
+              'ParentIndexNumber': 1,
+              'IndexNumber': 1,
+              'SeriesId': 'show'
+            },
+            {
+              'Id': 's2e1',
+              'Name': 'New Season',
+              'Type': 'Episode',
+              'ParentIndexNumber': 2,
+              'IndexNumber': 1,
+              'SeriesId': 'show',
+              'RunTimeTicks': 30000000000,
+              'UserData': {'PlaybackPositionTicks': 1300000000}
+            },
+          ],
+          'TotalRecordCount': 2,
+        });
+      }
+      expect(request.url.path, '/jf/Users/viewer/Items/show');
+      return _json({'Id': 'show', 'Name': 'Test Series', 'Type': 'Series'});
+    });
+    JellyfinItem? opened;
+    await _mount(tester, api, _series, (client, item) {
+      expect(identical(client, api), isTrue);
+      opened = item;
+      return const Scaffold(body: Text('Episode destination'));
+    });
+    await tester.tap(find.text('重新加载'));
+    await tester.pumpAndSettle();
+    expect(episodeRequests, 2);
+    expect(find.textContaining('Pilot'), findsOneWidget);
+    await tester.tap(find.text('第 2 季'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Pilot'), findsNothing);
+    await tester.tap(find.textContaining('New Season'));
+    await tester.pumpAndSettle();
+    expect(find.text('Episode destination'), findsOneWidget);
+    expect(opened?.id, 's2e1');
+    expect(opened?.resumeAt, const Duration(seconds: 130));
+  });
+}

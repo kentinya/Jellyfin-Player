@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/music_player_bar.dart';
+import 'package:jellyfin_universal_player/music_lyrics.dart';
 import 'package:jellyfin_universal_player/queue_controller.dart';
 
 class _Music extends ChangeNotifier implements MusicControls {
@@ -17,6 +18,13 @@ class _Music extends ChangeNotifier implements MusicControls {
   final MusicQueueController controller = MusicQueueController(length: 2);
   @override
   late JellyfinItem? current = queue.first;
+  @override
+  JellyfinApi? get currentApi => null;
+  @override
+  Future<List<MusicLyricLine>> fetchLyrics(JellyfinItem track) async => [
+        const MusicLyricLine(text: 'Line one', start: Duration.zero),
+        const MusicLyricLine(text: 'Line two', start: Duration(seconds: 10)),
+      ];
   @override
   bool playing = true;
   @override
@@ -99,7 +107,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Track A'), findsNothing);
     expect(find.text('Track B'), findsOneWidget);
-    expect(find.text('0:00 / 1:30'), findsOneWidget);
+    expect(find.text('0:00'), findsOneWidget);
+    expect(find.text('1:30'), findsOneWidget);
     await tester.tap(find.byTooltip('播放队列'));
     await tester.pumpAndSettle();
     expect(find.text('播放队列'), findsOneWidget);
@@ -107,6 +116,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Track A'), findsOneWidget);
     expect(find.text('Track B'), findsNothing);
+    await tester.tap(find.byTooltip('歌词'));
+    await tester.pumpAndSettle();
+    expect(find.text('Line one'), findsOneWidget);
+    await tester.tap(find.text('Line two'));
+    await tester.pumpAndSettle();
+    expect(audio.position, const Duration(seconds: 10));
+    await tester.tap(find.byTooltip('关闭歌词'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('停止音乐'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('停止音乐'), findsNothing);

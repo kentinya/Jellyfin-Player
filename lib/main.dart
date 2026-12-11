@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io' show Platform;
+import 'package:cinema_window/cinema_window.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'audio_session.dart';
@@ -10,6 +12,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:media_kit_hdr/media_kit_hdr.dart';
 import 'close_coordinator.dart';
+import 'window_close_options.dart';
 import 'jellyfin_api.dart';
 import 'session_store.dart';
 import 'queue_controller.dart';
@@ -91,11 +94,13 @@ class DesktopShell extends StatefulWidget {
 class _DesktopShellState extends State<DesktopShell> with WindowListener {
   bool get fullscreen => cinemaFullscreen.value;
   bool closing = false;
+  bool _choosingClose = false;
 
   @override
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    if (Platform.isWindows) CinemaWindow.onTrayExit(_close);
     cinemaFullscreen.addListener(_fullscreenChanged);
     _nativeVideoVisible.addListener(_fullscreenChanged);
     unawaited(_syncWindow());
@@ -130,8 +135,42 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     );
   }
 
+  Future<void> _handleWindowClose() async {
+    if (closing || _choosingClose) return;
+    if (!Platform.isWindows) {
+      await _close();
+      return;
+    }
+    final navigator = _cinemaNavigatorKey.currentState;
+    if (navigator == null) {
+      await _close();
+      return;
+    }
+    _choosingClose = true;
+    try {
+      if (fullscreen) await cinemaFullscreen.set(false);
+      if (!mounted || closing) return;
+      final choice = await showWindowCloseOptions(navigator.context);
+      if (!mounted || closing) return;
+      if (choice == WindowCloseChoice.tray) await CinemaWindow.hideToTray();
+      if (choice == WindowCloseChoice.exit) await _close();
+    } catch (error) {
+      // Keep the visible app available if the notification area failed.
+      if (mounted && !closing) {
+        await showDialog<void>(context: navigator.context, builder: (context) =>
+          AlertDialog(title: const Text('无法缩到托盘'),
+            content: const Text('窗口已保留。你可以关闭此提示后再试，或者选择直接退出。'),
+            actions: [TextButton(onPressed: () => Navigator.of(context).pop(),
+              child: const Text('确定'))]));
+      }
+      debugPrint('Close action failed: $error');
+    } finally {
+      _choosingClose = false;
+    }
+  }
+
   @override
-  void onWindowClose() => unawaited(_close());
+  void onWindowClose() => unawaited(_handleWindowClose());
 
   @override
   void onWindowBlur() => unawaited(_syncFocus(false));
@@ -142,6 +181,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   @override
   void dispose() {
     windowManager.removeListener(this);
+    if (Platform.isWindows) CinemaWindow.onTrayExit(null);
     cinemaFullscreen.removeListener(_fullscreenChanged);
     _nativeVideoVisible.removeListener(_fullscreenChanged);
     super.dispose();

@@ -14,4 +14,14 @@ class CinemaWindow {
   static Future<void> setForeground(bool focused) async {
     await _channel.invokeMethod<void>('setForeground', focused);
   }
+
+  static Future<void> hideToTray() => _channel.invokeMethod<void>('hideToTray');
+
+  static void onTrayExit(Future<void> Function()? onExit) {
+    _channel.setMethodCallHandler(onExit == null
+        ? null
+        : (call) async {
+            if (call.method == 'trayExit') await onExit();
+          });
+  }
 }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:async';
 import 'app_version.dart';
+import 'music_lyrics.dart';
 import 'track_labels.dart';
 import 'package:http/http.dart' as http;
 
@@ -198,7 +199,7 @@ class JellyfinApi {
       }
       if (response.body.isEmpty) return {};
       try {
-        final decoded = jsonDecode(response.body);
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
         if (decoded is Map<String, dynamic>) return decoded;
       } on FormatException {
         // Keep the response parse error separate from a network outage.
@@ -395,6 +396,18 @@ class JellyfinApi {
       }
     }
     return null;
+  }
+
+  Future<List<MusicLyricLine>> fetchMusicLyrics(String itemId) async {
+    if (userId == null || token == null) throw StateError('请先登录');
+    try {
+      return MusicLyricLine.parse(await _request(
+        'Audio/${Uri.encodeComponent(itemId)}/Lyrics',
+      ));
+    } on JellyfinApiException catch (error) {
+      if (error.statusCode == 404) return const [];
+      rethrow;
+    }
   }
 
   Future<JellyfinItem> fetchDetail(String itemId) async {

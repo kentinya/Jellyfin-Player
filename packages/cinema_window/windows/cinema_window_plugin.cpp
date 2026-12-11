@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "native_fullscreen.h"
+#include "native_tray.h"
 
 namespace {
 
@@ -20,7 +21,7 @@ class CinemaWindowPlugin : public flutter::Plugin {
         [this](const auto& call, auto result) {
           const auto method = call.method_name();
           if (method != "isFullScreen" && method != "setFullScreen" &&
-              method != "setForeground") {
+              method != "setForeground" && method != "hideToTray") {
             result->NotImplemented();
             return;
           }
@@ -29,6 +30,17 @@ class CinemaWindowPlugin : public flutter::Plugin {
                            : nullptr;
           if (!hwnd || !IsWindow(hwnd)) {
             result->Error("window_unavailable", "Flutter root HWND unavailable");
+            return;
+          }
+          if (method == "hideToTray") {
+            if (tray_.Hide(hwnd, [this]() {
+                  channel_->InvokeMethod("trayExit",
+                                         std::make_unique<flutter::EncodableValue>());
+                })) {
+              result->Success();
+            } else {
+              result->Error("tray_unavailable", "Notification area unavailable");
+            }
             return;
           }
           if (method == "isFullScreen") {
@@ -58,6 +70,7 @@ class CinemaWindowPlugin : public flutter::Plugin {
   flutter::PluginRegistrarWindows* registrar_;
   cinema::NativeFullscreen state_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  cinema::NativeTray tray_;
 };
 
 }  // namespace

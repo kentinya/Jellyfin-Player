@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'jellyfin_api.dart';
 import 'music_playback_session.dart';
+import 'music_lyrics.dart';
 import 'music_player_bar.dart';
 import 'queue_controller.dart';
 
@@ -70,6 +71,13 @@ class AudioSession extends ChangeNotifier implements MusicControls {
     }
     return loading ? Duration.zero : _session.streamOffset + _duration;
   }
+
+  @override
+  JellyfinApi? get currentApi => _session.currentApi;
+
+  @override
+  Future<List<MusicLyricLine>> fetchLyrics(JellyfinItem track) =>
+      _session.fetchLyrics(track);
 
   @override
   Future<void> playPause() async {

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'jellyfin_api.dart';
+import 'music_lyrics.dart';
 import 'playback_reporter.dart';
 import 'queue_controller.dart';
 
@@ -30,6 +31,7 @@ class MusicPlaybackSession {
   final void Function() _onChange;
   final Timer Function(Future<void> Function()) _scheduleHeartbeat;
   JellyfinApi? _api;
+  JellyfinApi? _currentApi;
   _MusicStream? _stream;
   List<JellyfinItem> _queue = const [];
   MusicQueueController? _controller;
@@ -49,6 +51,15 @@ class MusicPlaybackSession {
   String? get error => _error;
   Duration get streamOffset => _stream?.offset ?? Duration.zero;
   Duration get position => _stream?.position(engine.position) ?? Duration.zero;
+
+  JellyfinApi? get currentApi => _currentApi;
+
+  Future<List<MusicLyricLine>> fetchLyrics(JellyfinItem track) {
+    final api = _currentApi;
+    return api == null || track.id != _current?.id
+        ? Future.value(const [])
+        : api.fetchMusicLyrics(track.id);
+  }
 
   bool _isCurrent(int generation) => !_disposed && generation == _generation;
 
@@ -107,7 +118,10 @@ class MusicPlaybackSession {
     final generation = ++_generation;
     _loading = true;
     _error = null;
-    _current ??= item;
+    if (_current == null) {
+      _current = item;
+      _currentApi = api;
+    }
     _notify();
     try {
       final latest = restart ? item : await api.refreshPlaybackItem(item);
@@ -145,6 +159,7 @@ class MusicPlaybackSession {
         // A stop request, unlike discovery, always invalidates the open.
         if (_disposed || generation <= _lastStop) return;
         _current = item;
+        _currentApi = api;
         final stream = _MusicStream(
           reporter: PlaybackReporter(api),
           plan: plan,
@@ -269,6 +284,7 @@ class MusicPlaybackSession {
     _heartbeat?.cancel();
     _heartbeat = null;
     _current = null;
+    _currentApi = null;
     _queue = const [];
     _controller = null;
     _api = null;

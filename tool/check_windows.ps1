@@ -35,7 +35,7 @@ $smoke = Join-Path (Get-Location) 'build/windows/x64/cinema_window_smoke/Release
 if (-not (Test-Path $smoke)) { throw "Native fullscreen smoke executable missing: $smoke" }
 & $smoke
 if ($LASTEXITCODE -ne 0) { throw "Native fullscreen smoke test failed (exit $LASTEXITCODE)" }
-Write-Host 'Native fullscreen smoke test passed'
+Write-Host 'Native fullscreen and tray smoke tests passed (tray shell registration simulated)'
 $release = Join-Path (Get-Location) 'build/windows/x64/runner/Release'
 if (-not (Test-Path $release)) { throw "Release folder not found: $release" }
 $exe = Join-Path $release 'jellyfin_universal_player.exe'

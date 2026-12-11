@@ -2,10 +2,15 @@
 import 'package:flutter/material.dart' hide RepeatMode;
 
 import 'jellyfin_api.dart';
+import 'music_library_view.dart';
+import 'music_lyrics.dart';
+import 'music_lyrics_view.dart';
 import 'queue_controller.dart';
 
 abstract class MusicControls implements Listenable {
   JellyfinItem? get current;
+  JellyfinApi? get currentApi;
+  Future<List<MusicLyricLine>> fetchLyrics(JellyfinItem track);
   List<JellyfinItem> get queue;
   MusicQueueController? get controller;
   Duration get position;
@@ -105,6 +110,31 @@ class MusicPlayerBar extends StatelessWidget {
     );
   }
 
+  Future<void> _showLyrics() async {
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return;
+    await showModalBottomSheet<void>(
+      context: navigator.context,
+      isScrollControlled: true,
+      builder: (context) => ListenableBuilder(
+        listenable: audio,
+        builder: (context, _) {
+          final track = audio.current;
+          if (track == null) {
+            return const SafeArea(child: ListTile(title: Text('没有正在播放的歌曲')));
+          }
+          return MusicLyricsView(
+            key: ValueKey((audio.currentApi, track.id)),
+            title: track.name,
+            reload: () => audio.fetchLyrics(track),
+            position: audio.position,
+            seek: audio.loading ? null : audio.seek,
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: audio,
@@ -112,106 +142,170 @@ class MusicPlayerBar extends StatelessWidget {
           final item = audio.current;
           if (item == null) return const SizedBox.shrink();
           final theme = Theme.of(context);
-          final accent = theme.colorScheme.primary;
+          final colors = theme.colorScheme;
           final length = audio.duration.inMilliseconds;
           final position = audio.position.inMilliseconds.clamp(0, length);
           final multi = audio.queue.length > 1;
+          final api = audio.currentApi;
+          final themeButton = IconButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            foregroundColor: colors.onSurfaceVariant,
+          );
+
+          Widget action(String label, IconData icon, VoidCallback? press,
+                  {bool active = false}) =>
+              IconButton(
+                  tooltip: label,
+                  icon: Icon(icon, size: 19),
+                  color: active ? colors.primary : null,
+                  style: active
+                      ? themeButton.copyWith(
+                          foregroundColor:
+                              WidgetStatePropertyAll(colors.primary))
+                      : themeButton,
+                  onPressed: press);
+
           return Material(
-            color: theme.colorScheme.surfaceContainerHigh,
-            child: SafeArea(
-              top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (length > 0)
-                    SizedBox(
-                      height: 20,
-                      child: _TrackSlider(
-                        key: ValueKey(item.id),
-                        position: position,
-                        length: length,
-                        enabled: !audio.loading,
-                        onSeek: audio.seek,
-                      ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 5, 12, 8),
-                    child: Row(
-                      children: [
-                        Icon(Icons.graphic_eq_rounded, color: accent),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(item.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w600)),
-                              Text(
-                                audio.error ??
-                                    (audio.loading ? '正在打开音频…' : item.subtitle),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: audio.error == null
-                                      ? theme.colorScheme.onSurfaceVariant
-                                      : theme.colorScheme.error,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (length > 0)
-                          Text(
-                              '${_time(Duration(milliseconds: position))} / ${_time(audio.duration)}',
-                              style: theme.textTheme.bodySmall),
-                        const SizedBox(width: 8),
-                        IconButton(
-                            tooltip: '随机播放',
-                            icon: const Icon(Icons.shuffle),
-                            color: audio.controller?.shuffle == true
-                                ? accent
-                                : null,
-                            onPressed: multi ? audio.toggleShuffle : null),
-                        IconButton(
-                            tooltip: '上一首',
-                            icon: const Icon(Icons.skip_previous_rounded),
-                            onPressed: multi ? () => audio.previous() : null),
-                        IconButton.filled(
-                            tooltip: audio.playing ? '暂停' : '播放',
-                            icon: Icon(audio.playing
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded),
-                            onPressed:
-                                audio.loading ? null : () => audio.playPause()),
-                        IconButton(
-                            tooltip: '下一首',
-                            icon: const Icon(Icons.skip_next_rounded),
-                            onPressed: multi ? () => audio.next() : null),
-                        IconButton(
-                            tooltip: '循环播放',
-                            icon: Icon(
-                                audio.controller?.repeat == RepeatMode.one
-                                    ? Icons.repeat_one
-                                    : Icons.repeat),
-                            color: audio.controller?.repeat == RepeatMode.off
-                                ? null
-                                : accent,
-                            onPressed: audio.cycleRepeat),
-                        IconButton(
-                            tooltip: '播放队列',
-                            icon: const Icon(Icons.queue_music),
-                            onPressed: _showQueue),
-                        IconButton(
-                            tooltip: '停止音乐',
-                            icon: const Icon(Icons.close_rounded),
-                            onPressed: () => audio.stop()),
-                      ],
-                    ),
+            color: colors.surface,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: colors.outlineVariant)),
+                gradient: LinearGradient(
+                    colors: [colors.surfaceContainer, colors.surface],
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 9, 14, 7),
+                  child: Row(
+                    children: [
+                      Expanded(
+                          flex: 3,
+                          child: Row(children: [
+                            SizedBox(
+                                width: 48,
+                                height: 48,
+                                child: api == null
+                                    ? DecoratedBox(
+                                        decoration: BoxDecoration(
+                                            color: colors.primaryContainer,
+                                            borderRadius:
+                                                BorderRadius.circular(10)),
+                                        child: Icon(Icons.graphic_eq_rounded,
+                                            color: colors.onPrimaryContainer))
+                                    : MusicArtwork(
+                                        api: api,
+                                        item: item,
+                                        width: 112,
+                                        radius: 10)),
+                            const SizedBox(width: 10),
+                            Expanded(
+                                child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                  Text(item.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.titleSmall),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                      audio.error ??
+                                          (audio.loading
+                                              ? '正在打开音频…'
+                                              : item.subtitle),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                              color: audio.error == null
+                                                  ? colors.onSurfaceVariant
+                                                  : colors.error)),
+                                ])),
+                          ])),
+                      Expanded(
+                          flex: 5,
+                          child:
+                              Column(mainAxisSize: MainAxisSize.min, children: [
+                            Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  action('随机播放', Icons.shuffle_rounded,
+                                      multi ? audio.toggleShuffle : null,
+                                      active:
+                                          audio.controller?.shuffle == true),
+                                  action('上一首', Icons.skip_previous_rounded,
+                                      multi ? () => audio.previous() : null),
+                                  const SizedBox(width: 5),
+                                  IconButton.filled(
+                                    tooltip: audio.playing ? '暂停' : '播放',
+                                    style: IconButton.styleFrom(
+                                        minimumSize: const Size.square(42),
+                                        padding: const EdgeInsets.all(6)),
+                                    icon: Icon(
+                                        audio.playing
+                                            ? Icons.pause_rounded
+                                            : Icons.play_arrow_rounded,
+                                        size: 24),
+                                    onPressed: audio.loading
+                                        ? null
+                                        : () => audio.playPause(),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  action('下一首', Icons.skip_next_rounded,
+                                      multi ? () => audio.next() : null),
+                                  action(
+                                      '循环播放',
+                                      audio.controller?.repeat == RepeatMode.one
+                                          ? Icons.repeat_one_rounded
+                                          : Icons.repeat_rounded,
+                                      audio.cycleRepeat,
+                                      active: audio.controller?.repeat !=
+                                          RepeatMode.off),
+                                ]),
+                            if (length > 0)
+                              Row(children: [
+                                SizedBox(
+                                    width: 40,
+                                    child: Text(
+                                        _time(Duration(milliseconds: position)),
+                                        textAlign: TextAlign.right,
+                                        style: theme.textTheme.labelSmall)),
+                                Expanded(
+                                    child: SizedBox(
+                                        height: 24,
+                                        child: _TrackSlider(
+                                          key: ValueKey(item.id),
+                                          position: position,
+                                          length: length,
+                                          enabled: !audio.loading,
+                                          onSeek: audio.seek,
+                                        ))),
+                                SizedBox(
+                                    width: 40,
+                                    child: Text(_time(audio.duration),
+                                        style: theme.textTheme.labelSmall)),
+                              ])
+                            else
+                              const SizedBox(height: 24),
+                          ])),
+                      Expanded(
+                          flex: 3,
+                          child: Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                action(
+                                    '歌词', Icons.lyrics_outlined, _showLyrics),
+                                action('播放队列', Icons.queue_music_rounded,
+                                    _showQueue),
+                                action('停止音乐', Icons.stop_rounded,
+                                    () => audio.stop()),
+                              ])),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           );
@@ -249,7 +343,11 @@ class _TrackSliderState extends State<_TrackSlider> {
   }
 
   @override
-  Widget build(BuildContext context) => Slider(
+  Widget build(BuildContext context) => SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+          trackHeight: 3,
+          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5)),
+      child: Slider(
         value: (_preview ?? widget.position.toDouble())
             .clamp(0.0, widget.length.toDouble()),
         max: widget.length.toDouble(),
@@ -261,5 +359,5 @@ class _TrackSliderState extends State<_TrackSlider> {
           setState(() => _preview = null);
           widget.onSeek(Duration(milliseconds: value.round()));
         },
-      );
+      ));
 }

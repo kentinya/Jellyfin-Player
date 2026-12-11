@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 import 'jellyfin_api.dart';
+import 'playback_reporter.dart';
 import 'queue_controller.dart';
 
 /// Application-owned audio player: route changes never dispose this session.
@@ -52,7 +53,7 @@ class AudioSession extends ChangeNotifier {
     final api = _api;
     if (_started && plan != null && api != null) {
       _started = false;
-      try { await api.reportPlayback('stopped', plan, position: position); } catch (_) {}
+      await PlaybackReporter(api).stop(plan, position: position);
     }
   }
 
@@ -90,10 +91,10 @@ class AudioSession extends ChangeNotifier {
       _activePlayMethod = usingTranscode ? 'Transcode' : plan.playMethod;
       if (!usingTranscode) _resumeOffset = Duration.zero;
       position = _resumeOffset + player.state.position;
-      await api.reportPlayback('start', plan, position: latest.resumeAt > Duration.zero
+      await PlaybackReporter(api).start(plan, position: latest.resumeAt > Duration.zero
         ? latest.resumeAt : player.state.position, playMethod: _activePlayMethod);
       _started = true;
-      _heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_progress()));
+      _heartbeat ??= PlaybackReporter.heartbeat(_progress);
     } catch (e) {
       if (generation == _generation) error = '$e';
     } finally {
@@ -104,7 +105,7 @@ class AudioSession extends ChangeNotifier {
   Future<void> _progress() async {
     if (!_started || _plan == null || _api == null) return;
     try {
-      await _api!.reportPlayback('progress', _plan!, position: _resumeOffset + player.state.position,
+      await PlaybackReporter(_api!).progress(_plan!, position: _resumeOffset + player.state.position,
         paused: !player.state.playing, playMethod: _activePlayMethod ?? _plan!.playMethod);
     } catch (_) { /* Restore on the next heartbeat; keep playback uninterrupted. */ }
   }

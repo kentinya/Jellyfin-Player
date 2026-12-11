@@ -2,7 +2,7 @@ name: Windows installer build (release candidate)
 on:
   workflow_dispatch:
   push:
-    branches: [main, fix/jellyfin-modern-auth-header]
+    branches: [main, fix/jellyfin-modern-auth-header, "refactor/rc9-playback-reporting"]
   pull_request:
     branches: [main]
 permissions:

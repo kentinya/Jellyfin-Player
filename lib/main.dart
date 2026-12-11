@@ -17,6 +17,7 @@ import 'fullscreen_controller.dart';
 import 'episode_browser.dart';
 import 'playback_info.dart';
 import 'playback_controls.dart';
+import 'playback_reporter.dart';
 
 const _bg = Color(0xFF101115);
 const _panel = Color(0xFF191B21);
@@ -925,6 +926,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool nativeUnavailable = false;
   bool rendererStarting = false;
   final subscriptions = <StreamSubscription<dynamic>>[];
+  PlaybackReporter get _reporter => PlaybackReporter(widget.api);
   Timer? heartbeat;
   PlaybackPlan? plan;
   List<PlaybackPlan> sources = [];
@@ -1304,7 +1306,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     plan = matching.first;
     if (sessionStarted) {
       sessionStarted = false;
-      try { await widget.api.reportPlayback('stopped', original, position: position); } catch (_) {}
+      await _reporter.stop(original, position: position);
     }
     if (disposed || stopReported || _appClosing) return;
     await _openPlan(forceTranscode: true, resumeOverride: position);
@@ -1414,7 +1416,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       restartFromBeginning = false;
       if (!sessionStarted) {
         try {
-          await widget.api.reportPlayback('start', selection,
+          await _reporter.start(selection,
             position: seekTo > Duration.zero ? seekTo : player.state.position,
             playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
           sessionStarted = true;
@@ -1424,7 +1426,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         }
       }
       if (disposed || stopReported || _appClosing) return;
-      heartbeat ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_report('progress')));
+      heartbeat ??= PlaybackReporter.heartbeat(_reportProgress);
       opening = false;
       if (mounted) {
         setState(() => ready = true);
@@ -1464,17 +1466,17 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _report(String event) async {
+  Future<void> _reportProgress() async {
     final selection = plan;
     if (selection == null || opening || stopReported || _appClosing) return;
     try {
       if (!sessionStarted) {
-        await widget.api.reportPlayback('start', selection, position: _reportPosition(),
+        await _reporter.start(selection, position: _reportPosition(),
           paused: !player.state.playing, playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
         if (disposed || stopReported || plan != selection) return;
         sessionStarted = true;
       }
-      await widget.api.reportPlayback(event, selection,
+      await _reporter.progress(selection,
         position: _reportPosition(), paused: !player.state.playing,
         playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
       if (syncError != null && mounted) setState(() => syncError = null);
@@ -1503,17 +1505,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final selection = plan;
     if (selection != null && (sessionStarted || ready)) {
       sessionStarted = false;
-      try {
-        await widget.api.reportPlayback('stopped', selection, position: _reportPosition())
-          .timeout(const Duration(seconds: 3));
-      } catch (_) { /* Best effort; do not trap the user in playback. */ }
+      await _reporter.stop(selection, position: _reportPosition(),
+        deadline: const Duration(seconds: 3));
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
-      unawaited(_report('progress'));
+      unawaited(_reportProgress());
     } else if (state == AppLifecycleState.resumed) {
       _revealControls();
     }
@@ -1565,8 +1565,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final nextSources = await widget.api.negotiateSources(nextItem);
     if (disposed) return;
     if (sessionStarted && plan != null) {
-      try { await widget.api.reportPlayback('stopped', plan!,
-        position: _reportPosition(), playMethod: usingTranscode ? 'Transcode' : plan!.playMethod); } catch (_) { /* best effort */ }
+      await _reporter.stop(plan!, position: _reportPosition());
     }
     sessionStarted = false;
     if (disposed) return;
@@ -1598,8 +1597,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (choice == null || !mounted || choice.mediaSourceId == plan?.mediaSourceId) return;
     final old = plan;
     if (old != null && sessionStarted) {
-      try { await widget.api.reportPlayback('stopped', old,
-        position: _reportPosition(), playMethod: usingTranscode ? 'Transcode' : old.playMethod); } catch (_) { /* best effort */ }
+      await _reporter.stop(old, position: _reportPosition());
     }
     sessionStarted = false;
     plan = choice;

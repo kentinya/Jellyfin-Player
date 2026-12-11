@@ -1,3 +1,5 @@
+// Keep the existing Flutter Material import for SDK compatibility.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import 'jellyfin_api.dart';

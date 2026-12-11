@@ -113,21 +113,57 @@ class MusicPlayerBar extends StatelessWidget {
   Future<void> _showLyrics() async {
     final navigator = navigatorKey.currentState;
     if (navigator == null) return;
-    await showModalBottomSheet<void>(
+    await showGeneralDialog<void>(
       context: navigator.context,
-      isScrollControlled: true,
-      builder: (context) => ListenableBuilder(
+      barrierDismissible: true,
+      barrierLabel: '关闭歌词',
+      barrierColor: const Color(0xC8080710),
+      transitionDuration: const Duration(milliseconds: 210),
+      transitionBuilder: (context, animation, secondary, child) =>
+          FadeTransition(
+        opacity: animation.drive(CurveTween(curve: Curves.easeOut)),
+        child: child,
+      ),
+      pageBuilder: (context, animation, secondary) => ListenableBuilder(
         listenable: audio,
         builder: (context, _) {
           final track = audio.current;
           if (track == null) {
-            return const SafeArea(child: ListTile(title: Text('没有正在播放的歌曲')));
+            return Center(
+                child: Material(
+              borderRadius: BorderRadius.circular(20),
+              child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('没有正在播放的歌曲'),
+                      const SizedBox(width: 20),
+                      IconButton(
+                          tooltip: '关闭歌词',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => Navigator.of(context).pop()),
+                    ],
+                  )),
+            ));
           }
+          final api = audio.currentApi;
+          final multi = audio.queue.length > 1;
           return MusicLyricsView(
-            key: ValueKey((audio.currentApi, track.id)),
+            key: ValueKey((api, track.id)),
             title: track.name,
+            artist: track.artist,
+            album: track.album,
+            artwork: api == null
+                ? null
+                : MusicArtwork(api: api, item: track, width: 370, radius: 16),
             reload: () => audio.fetchLyrics(track),
             position: audio.position,
+            duration: audio.duration,
+            playing: audio.playing,
+            togglePlayback: audio.loading ? null : audio.playPause,
+            previous: multi ? () => audio.previous() : null,
+            next: multi ? () => audio.next() : null,
             seek: audio.loading ? null : audio.seek,
           );
         },

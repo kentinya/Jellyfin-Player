@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
-import 'package:jellyfin_universal_player/main.dart';
+import 'package:jellyfin_universal_player/library_page.dart';
 import 'package:jellyfin_universal_player/music_library_view.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
@@ -51,8 +51,16 @@ void main() {
           ? _page([_item('single-id', 'Standalone FLAC', 'Audio')], 1)
           : _page([], type == 'Movie,Series,MusicAlbum' ? 850 : 0);
     }));
+    String? played;
     await tester.pumpWidget(MaterialApp(
-      home: CinemaHome(api: api, sessionStore: _SavedLogin()),
+      home: LibraryPage(
+        api: api,
+        sessionStore: _SavedLogin(),
+        openMediaDetails: (api, item) => const SizedBox.shrink(),
+        openVideo: (api, item) => const SizedBox.shrink(),
+        playMusic: (api, track, queue) => played = track.id,
+        stopMusic: () async {},
+      ),
     ));
     await tester.pumpAndSettle();
     expect(
@@ -63,6 +71,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Standalone FLAC'), findsOneWidget);
+    await tester.tap(find.text('Standalone FLAC'));
+    expect(played, 'single-id');
     final music = requests.where((r) => {'MusicAlbum', 'Audio'}
         .contains(r.url.queryParameters['IncludeItemTypes']));
     expect(music.map((r) => r.url.queryParameters['IncludeItemTypes']),
@@ -71,6 +81,90 @@ void main() {
       expect(request.url.path, '/jellyfin/Users/user-id/Items');
       expect(request.url.queryParameters['Recursive'], 'true');
     }
+  });
+
+  testWidgets(
+      'library keeps video resume and refresh-on-return at the route boundary',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var catalogRequests = 0;
+    final api = JellyfinApi(client: MockClient((request) async {
+      if (request.url.path.endsWith('/Resume')) {
+        return _page([_item('movie-1', 'Resume Movie', 'Movie')], 1);
+      }
+      if (request.url.path.endsWith('/Items')) catalogRequests++;
+      return _page([], 0);
+    }));
+    JellyfinItem? opened;
+    await tester.pumpWidget(MaterialApp(
+        home: LibraryPage(
+      api: api,
+      sessionStore: _SavedLogin(),
+      openMediaDetails: (_, item) => Text('Details ${item.id}'),
+      openVideo: (client, item) {
+        expect(identical(client, api), isTrue);
+        opened = item;
+        return const Scaffold(body: Text('Video route'));
+      },
+      playMusic: (_, item, queue) => fail('A video should not start music'),
+      stopMusic: () async {},
+    )));
+    await tester.pumpAndSettle();
+    final resume = find.descendant(
+      of: find.byWidgetPredicate((w) => w is FilledButton),
+      matching: find.text('继续观看'),
+    );
+    await tester.tap(resume);
+    await tester.pumpAndSettle();
+    expect(opened?.id, 'movie-1');
+    expect(find.text('Video route'), findsOneWidget);
+    expect(catalogRequests, 1);
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+    expect(catalogRequests, 2);
+  });
+
+  testWidgets(
+      'library sends scoped search pages and opens the chosen detail route',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final searchCalls = <Map<String, String>>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      final query = request.url.queryParameters;
+      if (query.containsKey('SearchTerm')) {
+        searchCalls.add(query);
+        if (query['StartIndex'] == '0') {
+          return _page([_item('series-1', 'First Series', 'Series')], 2);
+        }
+        return _page([_item('series-2', 'Second Series', 'Series')], 2);
+      }
+      return _page([], 0);
+    }));
+    await tester.pumpWidget(MaterialApp(
+        home: LibraryPage(
+      api: api,
+      sessionStore: _SavedLogin(),
+      openMediaDetails: (_, item) => Scaffold(body: Text('Details ${item.id}')),
+      openVideo: (_, item) => const SizedBox.shrink(),
+      playMusic: (_, item, queue) => fail('A series should not start music'),
+      stopMusic: () async {},
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, '电视剧'));
+    await tester.enterText(find.byType(TextField), 'series');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.text('First Series'), findsOneWidget);
+    await tester.tap(find.text('已显示 1 / 2 · 加载更多'));
+    await tester.pumpAndSettle();
+    expect(searchCalls.map((query) => query['StartIndex']), ['0', '1']);
+    expect(searchCalls.map((query) => query['IncludeItemTypes']),
+        ['Series', 'Series']);
+    await tester.tap(find.text('Second Series'));
+    await tester.pumpAndSettle();
+    expect(find.text('Details series-2'), findsOneWidget);
   });
 
   testWidgets('music errors stay visible, retry works, and pages append', (

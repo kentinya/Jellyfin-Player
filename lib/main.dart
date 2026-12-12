@@ -24,6 +24,7 @@ import 'fullscreen_controller.dart';
 import 'episode_browser.dart';
 import 'playback_info.dart';
 import 'playback_controls.dart';
+import 'windows_video_handoff.dart';
 import 'playback_reporter.dart';
 import 'video_playback_session.dart';
 
@@ -475,7 +476,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     // Detach while the Windows host still exists, before popping the route.
     final controller = hdrController;
     if (controller != null) {
-      await controller.detach();
+      await _detachVideoHost(controller);
       hdrController = null;
       if (mounted) setState(() => nativeSurface = false);
       _nativeVideoVisible.value = false;
@@ -598,13 +599,29 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (mounted) setState(() => textureSurface = true);
       return false;
     }
-    hdrController = HdrVideoController(player);
-    setState(() => nativeSurface = true);
-    _nativeVideoVisible.value = true;
-    await WidgetsBinding.instance.endOfFrame;
-    final result = await hdrController!.attach();
-    if (disposed || stopReported || _appClosing) return false;
-    if (result == HdrAttachResult.attached) {
+    final controller = HdrVideoController(player);
+    hdrController = controller;
+    bool canReveal() => mounted && !disposed && !stopReported && !_appClosing;
+    void reveal() {
+      setState(() => nativeSurface = true);
+      _nativeVideoVisible.value = true;
+    }
+    final bool attached;
+    if (Platform.isWindows) {
+      attached = await attachWindowsVideoHost(
+        attach: () async => await controller.attach() == HdrAttachResult.attached,
+        canReveal: canReveal,
+        reveal: reveal,
+      );
+    } else {
+      // A platform view (or the Linux video box) must lay out before attach.
+      reveal();
+      await WidgetsBinding.instance.endOfFrame;
+      if (!canReveal()) return false;
+      attached = await controller.attach() == HdrAttachResult.attached;
+    }
+    if (!canReveal()) return false;
+    if (attached) {
       // Native attach sets its own defaults; restore the user's software decode choice.
       if (!PlaybackPreferences.hardwareAcceleration) await _setEngineProperty('hwdec', 'no');
       return true;
@@ -613,10 +630,25 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     return false;
   }
 
+  Future<void> _detachVideoHost(HdrVideoController controller) async {
+    if (Platform.isWindows && mounted && nativeSurface) {
+      await detachWindowsVideoHost(
+        cover: () {
+          setState(() => nativeSurface = false);
+          _nativeVideoVisible.value = false;
+        },
+        afterFrame: () => WidgetsBinding.instance.endOfFrame,
+        detach: controller.detach,
+      );
+    } else {
+      await controller.detach();
+    }
+  }
+
   Future<void> _useTexture() async {
     nativeUnavailable = true;
     final controller = hdrController;
-    if (controller != null) await controller.detach();
+    if (controller != null) await _detachVideoHost(controller);
     hdrController = null;
     if (disposed || stopReported || _appClosing) return;
     setState(() { nativeSurface = false; textureSurface = true; });

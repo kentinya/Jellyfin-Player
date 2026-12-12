@@ -139,7 +139,7 @@ class VideoPlaybackControlBar extends StatelessWidget {
               end: Alignment.bottomCenter,
               colors: [Color(0x55000000), Color(0xE8101117)])),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        if (!ready && error == null)
+        if (isAudio && !ready && error == null)
           const Padding(
               padding: EdgeInsets.only(bottom: 8),
               child: LinearProgressIndicator(minHeight: 2)),

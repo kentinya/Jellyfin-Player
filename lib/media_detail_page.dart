@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'cinema_palette.dart';
 import 'episode_browser.dart';
 import 'jellyfin_api.dart';
+import 'video_playback_route.dart';
 
 const _bg = CinemaPalette.background;
 const _panel = CinemaPalette.panel;
@@ -44,7 +45,7 @@ class _CollectionPageState extends State<_CollectionPage> {
                 api: widget.api,
                 load: () => widget.api.children(widget.item),
                 onSelect: (episode) => Navigator.of(context).push(
-                    MaterialPageRoute(
+                    VideoPlaybackRoute(
                         builder: (_) =>
                             widget.actions.videoPage(widget.api, episode))))
             : FutureBuilder<List<JellyfinItem>>(
@@ -119,7 +120,7 @@ class _DetailPageState extends State<DetailPage> {
   late Future<JellyfinItem> detail = widget.api.fetchDetail(widget.item.id);
 
   Future<void> _play(JellyfinItem item) async {
-    await Navigator.of(context).push(MaterialPageRoute(
+    await Navigator.of(context).push(VideoPlaybackRoute(
         builder: (_) => widget.actions.videoPage(widget.api, item)));
     if (!mounted) return;
     final updated = widget.api.fetchDetail(item.id);
@@ -380,7 +381,7 @@ class _DetailPageState extends State<DetailPage> {
                                   ? widget.api.fetchSeriesEpisodes(item.id)
                                   : widget.api.children(item),
                               onSelect: (episode) => Navigator.of(context).push(
-                                  MaterialPageRoute(
+                                  VideoPlaybackRoute(
                                       builder: (_) => widget.actions
                                           .videoPage(widget.api, episode))))),
                     ]);
@@ -444,7 +445,7 @@ class _DetailPageState extends State<DetailPage> {
                                                   widget.api, item, [item]);
                                             } else {
                                               Navigator.of(context).push(
-                                                  MaterialPageRoute<void>(
+                                                  VideoPlaybackRoute<void>(
                                                       builder: (_) => widget
                                                           .actions
                                                           .videoPage(widget.api,

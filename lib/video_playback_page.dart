@@ -19,6 +19,7 @@ import 'queue_controller.dart';
 import 'track_labels.dart';
 import 'video_playback_chrome.dart';
 import 'video_playback_host.dart';
+import 'video_playback_loading.dart';
 import 'video_playback_panels.dart';
 import 'video_playback_session.dart';
 import 'windows_video_handoff.dart';
@@ -919,6 +920,13 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           begin: Alignment.topCenter, end: Alignment.bottomCenter,
           colors: [Color(0xB8000000), Colors.transparent, Colors.transparent, Color(0xB8000000)],
           stops: [0, .19, .72, 1])))))),
+      if (!activeItem.isAudio && !ready && error == null)
+        Positioned.fill(child: StreamBuilder<bool>(
+          stream: player.stream.playing, initialData: player.state.playing,
+          builder: (context, playing) => playing.data == true
+            ? const SizedBox.shrink()
+            : VideoPlaybackLoadingNotice(key: ValueKey(activeItem.id)),
+        )),
       if (controlFeedback != null) Positioned.fill(child: IgnorePointer(child: Center(
         child: Container(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
           decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(12)),

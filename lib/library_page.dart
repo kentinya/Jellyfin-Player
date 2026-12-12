@@ -9,6 +9,7 @@ import 'jellyfin_api.dart';
 import 'music_library_view.dart';
 import 'playback_preferences.dart';
 import 'session_store.dart';
+import 'video_playback_route.dart';
 
 typedef LibraryRoute = Widget Function(JellyfinApi api, JellyfinItem item);
 typedef LibraryMusicAction = void Function(
@@ -772,7 +773,7 @@ class _LibraryPageState extends State<LibraryPage> {
                                       item.playable &&
                                       !item.isAudio) {
                                     await Navigator.of(context).push(
-                                        MaterialPageRoute(
+                                        VideoPlaybackRoute(
                                             builder: (_) =>
                                                 widget.openVideo(api, item)));
                                     if (mounted) await refresh();

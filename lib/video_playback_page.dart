@@ -1,0 +1,995 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_hdr/media_kit_hdr.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import 'cinema_palette.dart';
+import 'fullscreen_controller.dart';
+import 'jellyfin_api.dart';
+import 'playback_controls.dart';
+import 'playback_info.dart';
+import 'playback_preferences.dart';
+import 'playback_reporter.dart';
+import 'queue_controller.dart';
+import 'track_labels.dart';
+import 'video_playback_chrome.dart';
+import 'video_playback_host.dart';
+import 'video_playback_panels.dart';
+import 'video_playback_session.dart';
+import 'windows_video_handoff.dart';
+
+const _accent = CinemaPalette.accent;
+const _muted = CinemaPalette.muted;
+
+class PlaybackPage extends StatefulWidget {
+  final VideoPlaybackHost host;
+  final JellyfinApi api;
+  final JellyfinItem item;
+  final List<JellyfinItem> queue;
+  const PlaybackPage({super.key, required this.host, required this.api, required this.item,
+      this.queue = const []});
+  @override
+  State<PlaybackPage> createState() => _PlaybackPageState();
+}
+
+class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver {
+  late final VideoPlaybackHost _host = widget.host;
+  late final Player player = Player(configuration: const PlayerConfiguration(libass: true));
+  late final _session = VideoPlaybackSession(
+    initialItem: widget.item,
+    refresh: (item) => widget.api.refreshPlaybackItem(item),
+    negotiate: (item) => widget.api.negotiateSources(item),
+    readPosition: () => player.state.position,
+  );
+  JellyfinItem get activeItem => _session.item;
+  PlaybackPlan? get plan => _session.plan;
+  List<PlaybackPlan> get sources => _session.sources;
+  bool get usingTranscode => _session.usingTranscode;
+  Duration get playbackOffset => _session.offset;
+  bool get stopReported => _session.closed;
+  late final List<JellyfinItem> playQueue = widget.queue.isNotEmpty
+      ? widget.queue : [widget.item];
+  late final MusicQueueController musicQueue = MusicQueueController(
+    length: playQueue.length,
+    index: playQueue.indexWhere((i) => i.id == widget.item.id).clamp(0, playQueue.length - 1),
+  );
+  int get queueIndex => musicQueue.index;
+  bool advancing = false;
+  late final VideoController video = VideoController(player,
+    configuration: VideoControllerConfiguration(
+      hwdec: PlaybackPreferences.hardwareAcceleration ? 'auto-safe' : 'no',
+      enableHardwareAcceleration: PlaybackPreferences.hardwareAcceleration,
+    ));
+  HdrVideoController? hdrController;
+  bool nativeSurface = false;
+  bool textureSurface = false;
+  bool nativeUnavailable = false;
+  bool rendererStarting = false;
+  final subscriptions = <StreamSubscription<dynamic>>[];
+  PlaybackReporter get _reporter => PlaybackReporter(widget.api);
+  Timer? heartbeat;
+  bool fallbackAttempted = false;
+  bool softwareFallbackAttempted = false;
+  bool dolbySoftwareFallbackAttempted = false;
+  String? openingPlaybackError;
+  bool sessionStarted = false;
+  bool disposed = false;
+  String? error;
+  bool ready = false;
+  String? syncError;
+  bool controlsVisible = true;
+  Timer? controlsTimer;
+  Timer? feedbackTimer;
+  final playerFocus = FocusNode(debugLabel: 'Playback');
+  final controlHolds = <String>{};
+  String? controlFeedback;
+  Offset? lastPointer;
+  Offset? hiddenAt;
+  double lastVolume = 100;
+  bool get canControl => ready && !opening && !advancing && !disposed && !stopReported;
+  bool get showControls => controlsVisible || !ready || error != null;
+  bool opening = false;
+
+  bool _isHardwareDecodeError(Object error) {
+    final message = error.toString().toLowerCase();
+    return ['hwdec', 'hardware decoder', 'd3d11', 'dxva', 'nvdec', 'amf',
+      'failed to create decoder', 'failed to initialize decoder'].any(message.contains);
+  }
+
+  Future<void> _setEngineProperty(String name, String value) async {
+    try {
+      await player.handle;
+      final platform = player.platform;
+      if (platform is NativePlayer) await platform.setProperty(name, value);
+    } catch (_) {
+      // Optional libmpv properties vary by bundled renderer/build.
+    }
+  }
+
+  Future<void> _applySubtitleSafeArea() async {
+    if (!mounted) return;
+    final height = MediaQuery.sizeOf(context).height;
+    final margin = showControls ? (height * .19).clamp(108.0, 190.0).round() : 48;
+    await _setEngineProperty('sub-margin-y', '$margin');
+  }
+
+  Future<void> _configurePlaybackEngine() async {
+    await _setEngineProperty('hwdec',
+      PlaybackPreferences.hardwareAcceleration ? 'auto-safe' : 'no');
+    // The native surface controller sets the hint per actual video transfer function.
+    if (!nativeSurface) await _setEngineProperty('target-colorspace-hint', 'no');
+    await _setEngineProperty('tone-mapping', 'auto');
+    await _setEngineProperty('audio-channels',
+      PlaybackPreferences.multichannelAudio ? 'auto' : 'stereo');
+    await _setEngineProperty('sub-font-provider', 'auto');
+    await _setEngineProperty('sub-font', 'Microsoft YaHei UI');
+    await _setEngineProperty('sub-font-size', '42');
+    await _setEngineProperty('sub-border-size', '3');
+    await _setEngineProperty('sub-shadow-offset', '1');
+    await _setEngineProperty('sub-use-margins', 'yes');
+    await _applySubtitleSafeArea();
+  }
+
+  void _scheduleHide() {
+    controlsTimer?.cancel();
+    if (!mounted || disposed || !controlsVisible ||
+        !canHideControls(playing: player.state.playing, ready: canControl,
+          hasError: error != null, held: controlHolds.isNotEmpty)) {
+      return;
+    }
+    controlsTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && !disposed && canHideControls(playing: player.state.playing,
+          ready: canControl, hasError: error != null, held: controlHolds.isNotEmpty)) {
+        _hideControls();
+      }
+    });
+  }
+
+  void _hideControls() {
+    controlsTimer?.cancel();
+    if (!mounted || disposed || !controlsVisible || !canControl || error != null) return;
+    hiddenAt = lastPointer;
+    controlHolds.remove('top');
+    controlHolds.remove('bottom');
+    setState(() => controlsVisible = false);
+    unawaited(_applySubtitleSafeArea());
+  }
+
+  void _revealControls() {
+    if (disposed || !mounted) return;
+    hiddenAt = null;
+    if (!controlsVisible) {
+      setState(() => controlsVisible = true);
+      unawaited(_applySubtitleSafeArea());
+    }
+    _scheduleHide();
+  }
+
+  void _pointerMoved(Offset position) {
+    lastPointer = position;
+    // Hiding the overlay can generate synthetic hover events at the old
+    // position. Only actual pointer movement should wake it again.
+    final origin = hiddenAt;
+    if (!showControls && origin != null && (position - origin).distance < 8) return;
+    _revealControls();
+  }
+
+  void _toggleControls() {
+    if (!canControl || error != null || controlHolds.contains('panel')) return;
+    if (controlsVisible) {
+      _hideControls();
+    } else {
+      _revealControls();
+    }
+  }
+
+  void _holdControls(String reason, bool held) {
+    if (held) {
+      controlHolds.add(reason);
+      _revealControls();
+    } else {
+      controlHolds.remove(reason);
+      _scheduleHide();
+    }
+  }
+
+  Future<T?> _withPanel<T>(Future<T?> Function() open) async {
+    if (!mounted || disposed || controlHolds.contains('panel')) return null;
+    _holdControls('panel', true);
+    try {
+      return await open();
+    } finally {
+      if (mounted && !disposed) {
+        _holdControls('panel', false);
+        playerFocus.requestFocus();
+        _revealControls();
+      }
+    }
+  }
+
+  void _showFeedback(String message) {
+    if (!mounted || disposed) return;
+    feedbackTimer?.cancel();
+    setState(() => controlFeedback = message);
+    feedbackTimer = Timer(const Duration(milliseconds: 850), () {
+      if (mounted && !disposed) setState(() => controlFeedback = null);
+    });
+  }
+
+  Future<void> _togglePlaying() async {
+    if (!canControl) return;
+    try {
+      final wasPlaying = player.state.playing;
+      await player.playOrPause();
+      _showFeedback(wasPlaying ? '已暂停' : '继续播放');
+    } catch (_) { _showFeedback('播放操作失败'); }
+  }
+
+  Future<void> _seekTo(Duration target) async {
+    if (!canControl || player.state.duration <= Duration.zero) return;
+    try {
+      await player.seek(clampPlaybackPosition(target, player.state.duration));
+    } catch (_) { _showFeedback('当前媒体无法跳转'); }
+  }
+
+  Future<void> _skip(int seconds) async {
+    if (!canControl || player.state.duration <= Duration.zero) return;
+    _revealControls();
+    _showFeedback(seconds < 0 ? '快退 ${-seconds} 秒' : '快进 $seconds 秒');
+    await _seekTo(player.state.position + Duration(seconds: seconds));
+  }
+
+  Future<void> _setVolume(double value, {bool notify = false}) async {
+    if (!canControl) return;
+    final target = value.clamp(0.0, 100.0).toDouble();
+    if (target > 0) lastVolume = target;
+    try {
+      await player.setVolume(target);
+      if (notify) _showFeedback(target == 0 ? '已静音' : '音量 ${target.round()}%');
+    } catch (_) { _showFeedback('音量调整失败'); }
+  }
+
+  Future<void> _mute() async {
+    final current = player.state.volume;
+    if (current > 0) lastVolume = current;
+    await _setVolume(current > 0 ? 0 : lastVolume, notify: true);
+  }
+
+  Future<void> _leaveFullscreen() async {
+    try { await cinemaFullscreen.set(false); } catch (_) { /* A native window may already be closing. */ }
+  }
+
+  void _fullscreenChanged() {
+    if (!mounted) return;
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_applySubtitleSafeArea());
+    });
+  }
+
+  Future<void> _backFromPlayer() async {
+    await _stopAndSave();
+    // Detach while the Windows host still exists, before popping the route.
+    final controller = hdrController;
+    if (controller != null) {
+      await _detachVideoHost(controller);
+      hdrController = null;
+      if (mounted) setState(() => nativeSurface = false);
+      _host.setNativeVideoVisible(false);
+    }
+    await _leaveFullscreen();
+    if (mounted) Navigator.of(context).maybePop();
+  }
+
+  Future<T?> _sidePanel<T>(Widget child, {double width = 490}) {
+    _revealControls();
+    return _withPanel(() => showDialog<T>(context: context, barrierColor: Colors.black45,
+      builder: (ctx) => Dialog(alignment: Alignment.centerRight,
+        insetPadding: const EdgeInsets.all(16),
+        backgroundColor: const Color(0xFF171920),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: SizedBox(width: width, height: MediaQuery.sizeOf(ctx).height * .86, child: child))));
+  }
+
+  Future<void> _showPlaybackInfo() async {
+    if (!ready || opening || advancing) return;
+    await _sidePanel<void>(PlaybackInfoPanel(player: player, plan: plan, transcoding: usingTranscode));
+    if (mounted) _revealControls();
+  }
+
+  Future<void> _chooseEpisode() async {
+    final current = activeItem;
+    if (current.type != 'Episode' || current.seriesId == null || opening || advancing || !ready) return;
+    final choice = await _sidePanel<JellyfinItem>(
+      Builder(builder: (ctx) => buildPlaybackEpisodePanel(ctx,
+        api: widget.api,
+        current: current,
+        load: () => widget.api.fetchSeriesEpisodes(current.seriesId!),
+      )),
+      width: 530,
+    );
+    if (choice == null || choice.id == activeItem.id || !mounted || opening || advancing) return;
+    setState(() => advancing = true);
+    try { await _switchTo(choice); }
+    catch (e) { if (mounted) setState(() => error = '切换剧集失败：$e'); }
+    finally { if (mounted) { setState(() => advancing = false); _revealControls(); } }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    cinemaFullscreen.addListener(_fullscreenChanged);
+    // Avoid simultaneous audio from the persistent mini-player and a video.
+    unawaited(_host.stopMusic());
+    _host.setProgressFlusher(_stopAndSave);
+    subscriptions.add(player.stream.playing.listen((_) => _revealControls()));
+    subscriptions.add(player.stream.error.listen((message) {
+      if (disposed || stopReported || _host.isClosing) return;
+      if (opening || rendererStarting) {
+        if (plan?.isDolbyVisionProfile81 == true) openingPlaybackError = message;
+        return;
+      }
+      if (plan?.isDolbyVisionProfile81 == true && !usingTranscode && !dolbySoftwareFallbackAttempted) {
+        _recoverPlayback(() async {
+          if (usingTranscode || dolbySoftwareFallbackAttempted) return;
+          await _retryDolbyWithSoftware(_reportPosition());
+        });
+      } else if (plan?.isDolbyVisionProfile81 != true &&
+          _isHardwareDecodeError(message) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
+        _recoverPlayback(() async {
+          if (softwareFallbackAttempted || !PlaybackPreferences.hardwareAcceleration) return;
+          softwareFallbackAttempted = true;
+          PlaybackPreferences.hardwareAcceleration = false;
+          await _setEngineProperty('hwdec', 'no');
+          await _openPlan();
+        });
+      } else if (plan?.isDolbyVision == true && !usingTranscode && !fallbackAttempted) {
+        final failedPlan = plan!;
+        _recoverPlayback(() async {
+          if (usingTranscode || fallbackAttempted) return;
+          fallbackAttempted = true;
+          opening = true;
+          try {
+            await _fallbackDolby(failedPlan, _reportPosition());
+          } catch (_) {
+            opening = false;
+            rendererStarting = false;
+            rethrow;
+          }
+        });
+      } else if (plan?.canFallback == true && !usingTranscode && !fallbackAttempted) {
+        _recoverPlayback(() async {
+          if (usingTranscode || fallbackAttempted) return;
+          fallbackAttempted = true;
+          await _openPlan(forceTranscode: true);
+        });
+      } else if (mounted) {
+        setState(() => error = message);
+      }
+    }));
+    subscriptions.add(player.stream.completed.listen((completed) {
+      if (completed && !disposed && !advancing) unawaited(_advance(completed: true));
+    }));
+    _start();
+  }
+
+  void _recoverPlayback(Future<void> Function() repair) {
+    unawaited(_session.recover(() async {
+      if (disposed || stopReported || _host.isClosing) return;
+      await repair();
+    }).catchError((Object failure) {
+      if (mounted && !stopReported) setState(() => error = '$failure');
+    }));
+  }
+
+  Future<bool> _prepareOutput() async {
+    if (activeItem.isAudio) return true;
+    if (nativeSurface) return true;
+    if (textureSurface || nativeUnavailable) return false;
+    final eligibility = await hdrSurfaceEligibility();
+    if (disposed || stopReported || _host.isClosing) return false;
+    if (!eligibility.eligible) {
+      nativeUnavailable = true;
+      if (mounted) setState(() => textureSurface = true);
+      return false;
+    }
+    final controller = HdrVideoController(player);
+    hdrController = controller;
+    bool canReveal() => mounted && !disposed && !stopReported && !_host.isClosing;
+    void reveal() {
+      setState(() => nativeSurface = true);
+      _host.setNativeVideoVisible(true);
+    }
+    final bool attached;
+    if (Platform.isWindows) {
+      attached = await attachWindowsVideoHost(
+        attach: () async => await controller.attach() == HdrAttachResult.attached,
+        canReveal: canReveal,
+        reveal: reveal,
+      );
+    } else {
+      // A platform view (or the Linux video box) must lay out before attach.
+      reveal();
+      await WidgetsBinding.instance.endOfFrame;
+      if (!canReveal()) return false;
+      attached = await controller.attach() == HdrAttachResult.attached;
+    }
+    if (!canReveal()) return false;
+    if (attached) {
+      // Native attach sets its own defaults; restore the user's software decode choice.
+      if (!PlaybackPreferences.hardwareAcceleration) await _setEngineProperty('hwdec', 'no');
+      return true;
+    }
+    await _useTexture();
+    return false;
+  }
+
+  Future<void> _detachVideoHost(HdrVideoController controller) async {
+    if (Platform.isWindows && mounted && nativeSurface) {
+      await detachWindowsVideoHost(
+        cover: () {
+          setState(() => nativeSurface = false);
+          _host.setNativeVideoVisible(false);
+        },
+        afterFrame: () => WidgetsBinding.instance.endOfFrame,
+        detach: controller.detach,
+      );
+    } else {
+      await controller.detach();
+    }
+  }
+
+  Future<void> _useTexture() async {
+    nativeUnavailable = true;
+    final controller = hdrController;
+    if (controller != null) await _detachVideoHost(controller);
+    hdrController = null;
+    if (disposed || stopReported || _host.isClosing) return;
+    setState(() { nativeSurface = false; textureSurface = true; });
+    _host.setNativeVideoVisible(false);
+    // Let the fallback Video initialize before opening its stream.
+    await WidgetsBinding.instance.endOfFrame;
+  }
+
+  Future<void> _retryDolbyWithSoftware(Duration position) async {
+    if (disposed || _host.isClosing || usingTranscode || dolbySoftwareFallbackAttempted) return;
+    dolbySoftwareFallbackAttempted = true;
+    opening = true;
+    await _setEngineProperty('hwdec', 'no');
+    if (disposed || _host.isClosing) return;
+    await _openPlan(resumeOverride: position);
+  }
+
+  Future<bool> _waitForDecodedVideoParams() async {
+    final native = player.platform;
+    if (native is! NativePlayer) return false;
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (DateTime.now().isBefore(deadline)) {
+      if (disposed || stopReported || _host.isClosing || openingPlaybackError != null) return false;
+      try {
+        final values = await Future.wait([
+          native.getProperty('video-params/w').timeout(const Duration(milliseconds: 500)),
+          native.getProperty('video-params/h').timeout(const Duration(milliseconds: 500)),
+        ]);
+        final width = double.tryParse(values[0]) ?? 0;
+        final height = double.tryParse(values[1]) ?? 0;
+        if (width > 0 && height > 0) return true;
+      } catch (_) { /* mpv may not publish video parameters until its first decoded frame. */ }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return false;
+  }
+
+  Future<void> _fallbackDolby(PlaybackPlan original, Duration position) async {
+    final choices = await widget.api.negotiateSources(activeItem,
+      forceVideoTranscode: true, startAt: position);
+    if (disposed || stopReported || _host.isClosing) return;
+    final matching = choices.where((p) => p.mediaSourceId == original.mediaSourceId).toList();
+    if (matching.isEmpty || matching.first.transcodeUrl == null) {
+      throw StateError('当前设备无法使用杜比视界渲染，服务器未提供兼容转码');
+    }
+    if (!_session.replacePlan(original, matching.first)) return;
+    if (sessionStarted) {
+      sessionStarted = false;
+      await _reporter.stop(original, position: position);
+    }
+    if (disposed || stopReported || _host.isClosing) return;
+    await _openPlan(forceTranscode: true, resumeOverride: position);
+  }
+
+  Future<void> _start() async {
+    if (opening || disposed || stopReported || _host.isClosing) return;
+    try {
+      await _session.start(configure: _configurePlaybackEngine, open: _openPlan);
+    } catch (e) {
+      if (mounted && !stopReported) setState(() => error = '$e');
+    }
+  }
+
+  Future<void> _advance({bool backwards = false, bool completed = false}) async {
+    if (advancing || disposed || opening || stopReported) return;
+    advancing = true;
+    try {
+      final current = activeItem;
+      await _selectItem(() async {
+        if (current.isAudio) {
+          final next = backwards ? musicQueue.previous() : musicQueue.next(completed: completed);
+          return next == null ? null : playQueue[next];
+        }
+        if (!backwards && current.type == 'Episode') {
+          return widget.api.fetchNextEpisode(current);
+        }
+        return null;
+      }, restart: completed && current.isAudio && musicQueue.repeat == RepeatMode.one);
+    } catch (e) {
+      if (mounted && !stopReported) setState(() => error = '切换下一项失败：$e');
+    } finally {
+      advancing = false;
+    }
+  }
+
+  Future<void> _openPlan({bool forceTranscode = false, Duration? resumeOverride}) async {
+    if (disposed || _host.isClosing) return;
+    final attempt = _session.beginOpen(
+      forceTranscode: forceTranscode, resumeOverride: resumeOverride);
+    if (attempt == null) return;
+    final selection = attempt.plan;
+    final target = attempt.target;
+    final seekTo = attempt.resume;
+    opening = true;
+    openingPlaybackError = null;
+    if (mounted) setState(() { ready = false; error = null; });
+    try {
+      rendererStarting = true;
+      final native = await _prepareOutput();
+      if (disposed || stopReported || _host.isClosing) return;
+      if (!native && !usingTranscode && selection.isDolbyVision) {
+        fallbackAttempted = true;
+        await _fallbackDolby(selection, seekTo);
+        return;
+      }
+      // Let mpv apply its start position during opening, not an early seek
+      // that can be discarded while the media is still loading.
+      await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
+        start: !usingTranscode && seekTo > Duration.zero ? seekTo : null));
+      if (disposed || stopReported || _host.isClosing) return;
+      if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
+      if (nativeSurface && hdrController != null && !activeItem.isAudio) {
+        // Wait until the demuxer has exposed a video track before probing the VO.
+        if (!player.state.tracks.video.any((track) => isRealTrack(track.id))) {
+          try { await player.stream.tracks.firstWhere((tracks) => tracks.video.any((track) => isRealTrack(track.id)))
+            .timeout(const Duration(seconds: 8)); } on TimeoutException { /* Probe the actual output below. */ }
+        }
+        if (disposed || stopReported || _host.isClosing) return;
+        final output = await hdrController!.awaitVideoOutput();
+        if (disposed || stopReported || _host.isClosing) return;
+        if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
+        if (output != HdrOutputStart.started) {
+          await player.pause();
+          await _useTexture();
+          if (disposed || stopReported || _host.isClosing) return;
+          if (selection.isDolbyVision && !usingTranscode) {
+            fallbackAttempted = true;
+            await _fallbackDolby(selection, seekTo);
+          } else {
+            await _openPlan(forceTranscode: forceTranscode, resumeOverride: seekTo);
+          }
+          return;
+        }
+      }
+      rendererStarting = false;
+      if (selection.isDolbyVisionProfile81 && !usingTranscode) {
+        final decoded = await _waitForDecodedVideoParams();
+        if (!decoded) throw StateError('Dolby Vision P8.1 未输出有效视频帧');
+      }
+      if (!usingTranscode && seekTo > Duration.zero && player.state.position < seekTo - const Duration(seconds: 2)) {
+        try {
+          await player.stream.duration.firstWhere((d) => d > Duration.zero)
+            .timeout(const Duration(seconds: 3));
+        } on TimeoutException { /* Some streams do not publish a duration. */ }
+        if (disposed || stopReported) return;
+        if (player.state.position < seekTo - const Duration(seconds: 2)) await player.seek(seekTo);
+      }
+      if (disposed || stopReported || _host.isClosing) return;
+      _session.markOpened();
+      if (!sessionStarted) {
+        try {
+          await _reporter.start(selection,
+            position: seekTo > Duration.zero ? seekTo : player.state.position,
+            playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
+          if (disposed || stopReported || _host.isClosing) return;
+          sessionStarted = true;
+        } catch (_) {
+          // A server sync failure is not a decoder failure. Retry on the heartbeat.
+          if (mounted) setState(() => syncError = '播放进度暂时无法同步到 Jellyfin');
+        }
+      }
+      if (disposed || stopReported || _host.isClosing) return;
+      heartbeat ??= PlaybackReporter.heartbeat(_reportProgress);
+      opening = false;
+      if (mounted) {
+        setState(() => ready = true);
+        _revealControls();
+      }
+    } catch (e) {
+      rendererStarting = false;
+      opening = false;
+      if (disposed || stopReported || _host.isClosing) return;
+      if (selection.isDolbyVisionProfile81 && !usingTranscode) {
+        if (!dolbySoftwareFallbackAttempted) {
+          await _retryDolbyWithSoftware(seekTo);
+        } else if (!fallbackAttempted) {
+          fallbackAttempted = true;
+          try { await _fallbackDolby(selection, seekTo); } catch (fallbackError) {
+            if (mounted) setState(() => error = '$fallbackError');
+          }
+        } else if (mounted) {
+          setState(() => error = '$e');
+        }
+      } else if (_isHardwareDecodeError(e) && PlaybackPreferences.hardwareAcceleration && !softwareFallbackAttempted) {
+        softwareFallbackAttempted = true;
+        PlaybackPreferences.hardwareAcceleration = false;
+        await _setEngineProperty('hwdec', 'no');
+        await _openPlan(forceTranscode: forceTranscode);
+      } else if (!usingTranscode && selection.isDolbyVision && !fallbackAttempted) {
+        fallbackAttempted = true;
+        try { await _fallbackDolby(selection, seekTo); } catch (fallbackError) {
+          if (mounted) setState(() => error = '$fallbackError');
+        }
+      } else if (!usingTranscode && selection.canFallback && !fallbackAttempted) {
+        fallbackAttempted = true;
+        await _openPlan(forceTranscode: true);
+      } else if (mounted) {
+        setState(() => error = '$e');
+      }
+    }
+  }
+
+  Future<void> _reportProgress() async {
+    final selection = plan;
+    if (selection == null || opening || stopReported || _host.isClosing) return;
+    try {
+      if (!sessionStarted) {
+        await _reporter.start(selection, position: _reportPosition(),
+          paused: !player.state.playing, playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
+        if (disposed || stopReported || plan != selection) return;
+        sessionStarted = true;
+      }
+      await _reporter.progress(selection,
+        position: _reportPosition(), paused: !player.state.playing,
+        playMethod: usingTranscode ? 'Transcode' : selection.playMethod);
+      if (syncError != null && mounted) setState(() => syncError = null);
+    } catch (_) {
+      if (mounted && syncError == null) {
+        setState(() => syncError = '播放进度暂时无法同步到 Jellyfin');
+      }
+    }
+  }
+
+  Duration _reportPosition() => _session.position();
+
+  Future<void> _stopAndSave() => _session.close(() async {
+    if (_host.isClosing) unawaited(player.pause().catchError((Object _) {}));
+    heartbeat?.cancel();
+    heartbeat = null;
+    final selection = plan;
+    if (selection != null && (sessionStarted || ready)) {
+      sessionStarted = false;
+      await _reporter.stop(selection, position: _reportPosition(),
+        deadline: const Duration(seconds: 3));
+    }
+  });
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      unawaited(_reportProgress());
+    } else if (state == AppLifecycleState.resumed) {
+      _revealControls();
+    }
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    cinemaFullscreen.removeListener(_fullscreenChanged);
+    if (!_host.isClosing && (cinemaFullscreen.value || cinemaFullscreen.transitioning)) unawaited(_leaveFullscreen());
+    _host.setProgressFlusher(null);
+    controlsTimer?.cancel();
+    feedbackTimer?.cancel();
+    playerFocus.dispose();
+    heartbeat?.cancel();
+    unawaited(_stopAndSave());
+    for (final subscription in subscriptions) { subscription.cancel(); }
+    final controller = hdrController;
+    if (nativeSurface) WidgetsBinding.instance.addPostFrameCallback((_) => _host.setNativeVideoVisible(false));
+    unawaited(() async {
+      if (controller != null) await controller.detach();
+      await player.dispose();
+    }());
+    super.dispose();
+  }
+
+  Future<void> _showQueue() async {
+    final selected = await _withPanel(() => showModalBottomSheet<int>(context: context,
+      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
+        const ListTile(title: Text('当前专辑播放队列')),
+        for (var i = 0; i < playQueue.length; i++)
+          ListTile(selected: i == queueIndex,
+            leading: Text('${i + 1}'), title: Text(playQueue[i].name),
+            onTap: () => Navigator.pop(ctx, i)),
+      ]))));
+    if (selected == null || selected == queueIndex || !mounted) return;
+    musicQueue.select(selected);
+    // A direct track selection should use the same session-stop/start flow.
+    await _switchTo(playQueue[selected]);
+  }
+
+  Future<void> _stopPrevious(PlaybackPlan previous, Duration position) async {
+    if (!sessionStarted) return;
+    sessionStarted = false;
+    await _reporter.stop(previous, position: position);
+  }
+
+  Future<void> _selectItem(Future<JellyfinItem?> Function() resolve, {
+    bool restart = false,
+  }) => _session.switchItem(resolve, restart: restart,
+    prepareEngine: () async {
+      dolbySoftwareFallbackAttempted = false;
+      openingPlaybackError = null;
+      await _setEngineProperty('hwdec', PlaybackPreferences.hardwareAcceleration ? 'auto-safe' : 'no');
+    },
+    stopPrevious: _stopPrevious,
+    didSelect: () {
+      fallbackAttempted = false;
+      softwareFallbackAttempted = false;
+      if (mounted) setState(() { error = null; ready = false; });
+    },
+    open: _openPlan,
+  );
+
+  Future<void> _switchTo(JellyfinItem target, {bool restart = false}) =>
+    _selectItem(() async => target, restart: restart);
+
+  Future<void> _chooseSource() async {
+    if (sources.length <= 1) return;
+    final choice = await _withPanel(() => showModalBottomSheet<PlaybackPlan>(context: context,
+      builder: (ctx) => buildPlaybackSourcePanel(ctx,
+        sources: sources, selectedSourceId: plan?.mediaSourceId)));
+    if (choice == null || !mounted || choice.mediaSourceId == plan?.mediaSourceId) return;
+    await _session.switchSource(choice,
+      stopPrevious: _stopPrevious,
+      didSelect: () => fallbackAttempted = false,
+      open: _openPlan);
+  }
+
+  Future<void> _chooseAudioTrack() async {
+    final available = player.state.tracks.audio.where((t) => isRealTrack(t.id)).toList();
+    final selectedId = player.state.track.audio.id;
+    await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackAudioPanel(ctx,
+      available: available,
+      selectedId: selectedId,
+      metadataPlan: usingTranscode ? null : plan,
+      onSelect: player.setAudioTrack,
+    )));
+  }
+
+  Future<void> _chooseSubtitleTrack() async {
+    final available = player.state.tracks.subtitle.where((t) => isRealTrack(t.id)).toList();
+    final selectedId = player.state.track.subtitle.id;
+    await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackSubtitlePanel(ctx,
+      available: available,
+      selectedId: selectedId,
+      metadataPlan: usingTranscode ? null : plan,
+      externalSubtitles: plan?.externalSubtitles ?? const [],
+      onSelect: player.setSubtitleTrack,
+      onExternal: _loadExternalSubtitle,
+    )));
+  }
+
+  Future<void> _loadExternalSubtitle(ExternalSubtitle subtitle) async {
+    try {
+      final content = await widget.api.downloadSubtitle(subtitle);
+      await player.setSubtitleTrack(SubtitleTrack.data(content, title: subtitle.label));
+    } catch (e) {
+      if (mounted) setState(() => error = '字幕加载失败：$e');
+    }
+  }
+
+  Future<void> _chooseAudioOutput() async {
+    final devices = player.state.audioDevices;
+    final selected = player.state.audioDevice.name;
+    await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackOutputPanel(ctx,
+      devices: devices, selected: selected, onSelect: player.setAudioDevice,
+    )));
+  }
+
+  Future<void> _applyEngineSetting(String value) async {
+    switch (value) {
+      case 'hw:on':
+        PlaybackPreferences.hardwareAcceleration = true;
+        await _setEngineProperty('hwdec', 'auto-safe');
+        break;
+      case 'hw:off':
+        PlaybackPreferences.hardwareAcceleration = false;
+        await _setEngineProperty('hwdec', 'no');
+        break;
+      case 'audio:auto':
+        PlaybackPreferences.multichannelAudio = true;
+        await _setEngineProperty('audio-channels', 'auto');
+        break;
+      case 'audio:stereo':
+        PlaybackPreferences.multichannelAudio = false;
+        await _setEngineProperty('audio-channels', 'stereo');
+        break;
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _showSettings() async {
+    if (!canControl) return;
+    final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
+      buildPlaybackSettingsPanel(ctx,
+        currentRate: player.state.rate,
+        hardwareAcceleration: PlaybackPreferences.hardwareAcceleration,
+        multichannelAudio: PlaybackPreferences.multichannelAudio,
+        hasMultipleSources: sources.length > 1,
+      )));
+    if (choice == null || !mounted || !canControl) return;
+    if (choice.startsWith('rate:')) {
+      final rate = double.parse(choice.substring(5));
+      await player.setRate(rate);
+      _showFeedback('播放速度 $rate×');
+    } else if (choice == 'output') {
+      await _chooseAudioOutput();
+    } else if (choice == 'source') {
+      await _chooseSource();
+    } else {
+      await _applyEngineSetting(choice);
+    }
+  }
+
+  String _format(Duration duration) {
+    final hours = duration.inHours;
+    final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:$minutes:$seconds' : '${duration.inMinutes}:$seconds';
+  }
+
+  @override
+  Widget build(BuildContext context) => CallbackShortcuts(bindings: {
+    const SingleActivator(LogicalKeyboardKey.space): () => unawaited(_togglePlaying()),
+    const SingleActivator(LogicalKeyboardKey.arrowLeft): () => unawaited(_skip(-10)),
+    const SingleActivator(LogicalKeyboardKey.arrowRight): () => unawaited(_skip(10)),
+    const SingleActivator(LogicalKeyboardKey.arrowUp): () => unawaited(_setVolume(player.state.volume + 5, notify: true)),
+    const SingleActivator(LogicalKeyboardKey.arrowDown): () => unawaited(_setVolume(player.state.volume - 5, notify: true)),
+    const SingleActivator(LogicalKeyboardKey.keyM): () => unawaited(_mute()),
+    const SingleActivator(LogicalKeyboardKey.f11): () => unawaited(_toggleFullscreen()),
+    const SingleActivator(LogicalKeyboardKey.keyF): () => unawaited(_toggleFullscreen()),
+    const SingleActivator(LogicalKeyboardKey.keyI): () => unawaited(_showPlaybackInfo()),
+    const SingleActivator(LogicalKeyboardKey.keyE): () => unawaited(_chooseEpisode()),
+    const SingleActivator(LogicalKeyboardKey.escape): () async {
+      if (cinemaFullscreen.value) {
+        await _leaveFullscreen();
+        _revealControls();
+      } else {
+        _hideControls();
+      }
+    },
+  }, child: Focus(focusNode: playerFocus, autofocus: true, child: Scaffold(
+    backgroundColor: nativeSurface ? Colors.transparent : Colors.black,
+    body: MouseRegion(cursor: showControls ? SystemMouseCursors.basic : SystemMouseCursors.none,
+      onHover: (event) => _pointerMoved(event.position),
+      child: Stack(children: [
+      Positioned.fill(child: activeItem.isAudio
+        ? DecoratedBox(
+            decoration: const BoxDecoration(gradient: RadialGradient(
+              colors: [Color(0xFF29243E), Color(0xFF090A0E)], radius: 1.1)),
+            child: Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Container(width: 210, height: 210,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  gradient: const LinearGradient(colors: [Color(0xFF51466F), Color(0xFF24202F)]),
+                  boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 36, offset: Offset(0, 18))]),
+                child: const Icon(Icons.album_rounded, size: 112, color: _accent)),
+              const SizedBox(height: 26),
+              Text(activeItem.name, style: const TextStyle(fontSize: 25, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Text(activeItem.subtitle, style: const TextStyle(color: _muted, fontSize: 14)),
+            ])),
+          )
+        : nativeSurface && hdrController != null
+          ? HdrVideo(controller: hdrController!)
+          : textureSurface ? Video(controller: video, fit: BoxFit.contain, controls: NoVideoControls)
+          : const ColoredBox(color: Colors.black)),
+      Positioned.fill(child: PlaybackSurfaceGestures(
+        onSingleTap: _toggleControls, onDoubleTap: _togglePlaying,
+        onScroll: (direction) => unawaited(_setVolume(player.state.volume + direction * 5, notify: true)),
+        onPointerDown: (position) { lastPointer = position; playerFocus.requestFocus(); })),
+      Positioned.fill(child: IgnorePointer(child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 180), opacity: showControls ? 1 : 0,
+        child: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+          begin: Alignment.topCenter, end: Alignment.bottomCenter,
+          colors: [Color(0xB8000000), Colors.transparent, Colors.transparent, Color(0xB8000000)],
+          stops: [0, .19, .72, 1])))))),
+      if (controlFeedback != null) Positioned.fill(child: IgnorePointer(child: Center(
+        child: Container(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+          decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(12)),
+          child: Text(controlFeedback!, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600)))))),
+      Positioned(top: 0, left: 0, right: 0, child: _controlOverlay('top',
+        child: VideoPlaybackHeader(
+          title: activeItem.name,
+          subtitle: activeItem.subtitle,
+          playMethod: ready && plan != null
+              ? (usingTranscode ? '服务器转码' : plan!.playMethodLabel) : null,
+          usingTranscode: usingTranscode,
+          canControl: canControl,
+          onBack: _backFromPlayer,
+          onInfo: _showPlaybackInfo,
+        ))),
+      Positioned(left: 0, right: 0, bottom: 0, child: _controlOverlay('bottom',
+        child: VideoPlaybackControlBar(
+          ready: ready,
+          error: error,
+          syncError: syncError,
+          canControl: canControl,
+          isAudio: activeItem.isAudio,
+          isEpisode: activeItem.type == 'Episode',
+          fullscreen: cinemaFullscreen.value,
+          timelineKey: ValueKey('${activeItem.id}:${plan?.mediaSourceId}:$usingTranscode:$playbackOffset'),
+          timelineOffset: usingTranscode ? playbackOffset : Duration.zero,
+          position: (stream: player.stream.position, initial: player.state.position),
+          duration: (stream: player.stream.duration, initial: player.state.duration),
+          playing: (stream: player.stream.playing, initial: player.state.playing),
+          volumeStream: player.stream.volume,
+          readVolume: () => player.state.volume,
+          format: _format,
+          onSeek: (value) => unawaited(_seekTo(value)),
+          onScrubbing: (held) => _holdControls('timeline', held),
+          onVolume: (value) => unawaited(_setVolume(value)),
+          onAdjustingVolume: (held) => _holdControls('volume', held),
+          onRetry: () { fallbackAttempted = false; unawaited(_start()); },
+          onRewind: () => _skip(-10),
+          onForward: () => _skip(10),
+          onTogglePlaying: _togglePlaying,
+          onMute: _mute,
+          onNext: _advance,
+          onChooseEpisode: activeItem.seriesId == null ? null : _chooseEpisode,
+          onChooseAudioTrack: _chooseAudioTrack,
+          onChooseSubtitleTrack: _chooseSubtitleTrack,
+          onSettings: _showSettings,
+          onFullscreen: _toggleFullscreen,
+          audioQueue: activeItem.isAudio && playQueue.length > 1 ? (
+            shuffle: musicQueue.shuffle,
+            repeat: musicQueue.repeat,
+            onPrevious: () => _advance(backwards: true),
+            onShuffle: () => setState(() => musicQueue.shuffle = !musicQueue.shuffle),
+            onRepeat: () => setState(() => musicQueue.repeat =
+                RepeatMode.values[(musicQueue.repeat.index + 1) % RepeatMode.values.length]),
+            onQueue: _showQueue,
+          ) : null,
+        ))),
+    ])),
+  )));
+
+  Widget _controlOverlay(String region, {required Widget child}) => IgnorePointer(
+    ignoring: !showControls,
+    child: AnimatedOpacity(duration: const Duration(milliseconds: 180),
+      opacity: showControls ? 1 : 0,
+      child: MouseRegion(
+        onEnter: (_) { if (showControls) _holdControls(region, true); },
+        onExit: (_) => _holdControls(region, false), child: child)));
+
+  Future<void> _toggleFullscreen() async {
+    _revealControls();
+    try { await cinemaFullscreen.toggle(); }
+    catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('全屏切换失败，请重试'))); }
+  }
+}

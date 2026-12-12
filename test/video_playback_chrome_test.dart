@@ -1,0 +1,157 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_universal_player/video_playback_chrome.dart';
+
+Widget _scene(Widget child) => MaterialApp(home: Scaffold(body: child));
+
+Finder _button(String label) => find.byWidgetPredicate(
+    (widget) => widget is IconButton && widget.tooltip == label);
+
+void main() {
+  testWidgets('title, play method and info reflect supplied state',
+      (tester) async {
+    final actions = <String>[];
+    Widget header(bool ready, bool transcoding) => _scene(VideoPlaybackHeader(
+          title: '第 2 集',
+          subtitle: '第 1 季',
+          playMethod: !ready ? null : (transcoding ? '服务器转码' : '直接播放'),
+          usingTranscode: transcoding,
+          canControl: ready,
+          onBack: () => actions.add('back'),
+          onInfo: () => actions.add('info'),
+        ));
+
+    await tester.pumpWidget(header(false, false));
+    expect(find.text('第 2 集'), findsOneWidget);
+    expect(find.text('第 1 季'), findsOneWidget);
+    expect(find.text('直接播放'), findsNothing);
+    expect(
+      tester.widget<IconButton>(_button('播放信息 (I)')).onPressed,
+      isNull,
+    );
+    await tester.pumpWidget(header(true, false));
+    expect(find.text('直接播放'), findsOneWidget);
+    expect(find.byIcon(Icons.high_quality_rounded), findsOneWidget);
+    await tester.tap(find.byTooltip('播放信息 (I)'));
+    await tester.pumpWidget(header(true, true));
+    expect(find.text('服务器转码'), findsOneWidget);
+    expect(find.byIcon(Icons.swap_horiz_rounded), findsOneWidget);
+    await tester.tap(find.byTooltip('返回'));
+    expect(actions, ['info', 'back']);
+  });
+
+  testWidgets('episode controls and status use current stream values',
+      (tester) async {
+    final harness = _ControlsHarness();
+    addTearDown(harness.close);
+    await tester.pumpWidget(harness.bar());
+    expect(find.byTooltip('下一集'), findsOneWidget);
+    await tester.tap(find.byTooltip('选集 (E)'));
+    await tester.tap(find.byTooltip('播放 (Space)'));
+    await tester.tap(find.byTooltip('下一集'));
+    expect(harness.actions, ['episode', 'play', 'next']);
+
+    harness.playing.add(true);
+    harness.volume.add(0);
+    harness.position.add(const Duration(seconds: 28));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byTooltip('暂停 (Space)'), findsOneWidget);
+    expect(find.byTooltip('取消静音 (M)'), findsOneWidget);
+    expect(find.text('38'), findsOneWidget); // 28s + 10s transcode offset
+    await tester.tap(find.byTooltip('取消静音 (M)'));
+    await tester.tap(find.byTooltip('全屏 (F / F11)'));
+    await tester.pumpWidget(harness.bar(isEpisode: false, fullscreen: true));
+    expect(find.byTooltip('选集 (E)'), findsNothing);
+    expect(find.byTooltip('下一集'), findsNothing);
+    await tester.tap(find.byTooltip('退出全屏 (Esc)'));
+    expect(harness.actions,
+        ['episode', 'play', 'next', 'mute', 'fullscreen', 'fullscreen']);
+
+    await tester.pumpWidget(harness.bar(canControl: false));
+    expect(tester.widget<IconButton>(_button('选集 (E)')).onPressed, isNull);
+    expect(tester.widget<IconButton>(_button('暂停 (Space)')).onPressed, isNull);
+  });
+
+  testWidgets('dragging the extracted timeline holds controls and seeks once',
+      (tester) async {
+    final harness = _ControlsHarness();
+    addTearDown(harness.close);
+    await tester.pumpWidget(harness.bar());
+    final rect = tester.getRect(find.byType(Slider).first);
+    final gesture = await tester
+        .startGesture(Offset(rect.left + rect.width * .18, rect.center.dy));
+    await gesture.moveBy(const Offset(100, 0));
+    await tester.pump();
+    await gesture.moveBy(const Offset(80, 0));
+    await tester.pump();
+    expect(harness.actions, ['seek:true']);
+    expect(harness.seeks, isEmpty);
+    await gesture.up();
+    await tester.pump();
+    expect(harness.actions, ['seek:true', 'seek:false']);
+    expect(harness.seeks, hasLength(1));
+    expect(harness.seeks.single, greaterThan(const Duration(seconds: 20)));
+  });
+}
+
+class _ControlsHarness {
+  final actions = <String>[];
+  final seeks = <Duration>[];
+  final playing = StreamController<bool>.broadcast();
+  final volume = StreamController<double>.broadcast();
+  final position = StreamController<Duration>.broadcast();
+
+  void close() {
+    unawaited(playing.close());
+    unawaited(volume.close());
+    unawaited(position.close());
+  }
+
+  Widget bar({
+    bool isEpisode = true,
+    bool canControl = true,
+    bool fullscreen = false,
+  }) =>
+      _scene(VideoPlaybackControlBar(
+        ready: true,
+        error: null,
+        syncError: null,
+        canControl: canControl,
+        isAudio: false,
+        isEpisode: isEpisode,
+        fullscreen: fullscreen,
+        timelineKey: const ValueKey('episode-a'),
+        timelineOffset: const Duration(seconds: 10),
+        position: (
+          stream: position.stream,
+          initial: const Duration(seconds: 20)
+        ),
+        duration: (
+          stream: const Stream.empty(),
+          initial: const Duration(seconds: 120)
+        ),
+        playing: (stream: playing.stream, initial: false),
+        volumeStream: volume.stream,
+        readVolume: () => 65,
+        format: (value) => '${value.inSeconds}',
+        onSeek: seeks.add,
+        onScrubbing: (held) => actions.add('seek:$held'),
+        onVolume: (value) => actions.add('volume:$value'),
+        onAdjustingVolume: (held) => actions.add('volume-hold:$held'),
+        onRetry: () => actions.add('retry'),
+        onRewind: () => actions.add('rewind'),
+        onForward: () => actions.add('forward'),
+        onTogglePlaying: () => actions.add('play'),
+        onMute: () => actions.add('mute'),
+        onNext: () => actions.add('next'),
+        onChooseEpisode: () => actions.add('episode'),
+        onChooseAudioTrack: () => actions.add('audio'),
+        onChooseSubtitleTrack: () => actions.add('subtitles'),
+        onSettings: () => actions.add('settings'),
+        onFullscreen: () => actions.add('fullscreen'),
+      ));
+}

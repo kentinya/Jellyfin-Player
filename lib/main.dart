@@ -27,6 +27,7 @@ import 'playback_controls.dart';
 import 'windows_video_handoff.dart';
 import 'playback_reporter.dart';
 import 'video_playback_session.dart';
+import 'video_playback_chrome.dart';
 
 const _bg = CinemaPalette.background;
 const _panel = CinemaPalette.panel;
@@ -1292,108 +1293,57 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(12)),
           child: Text(controlFeedback!, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600)))))),
       Positioned(top: 0, left: 0, right: 0, child: _controlOverlay('top',
-        child: Padding(padding: const EdgeInsets.fromLTRB(20, 12, 20, 12), child: Row(children: [
-          _playerRoundButton(Icons.arrow_back_rounded, '返回', _backFromPlayer),
-          const SizedBox(width: 12),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(activeItem.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-            if (activeItem.subtitle.isNotEmpty) Text(activeItem.subtitle,
-              maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white70, fontSize: 12)),
-          ])),
-          if (ready && plan != null) _statusPill(usingTranscode ? '服务器转码' : plan!.playMethodLabel,
-            usingTranscode ? Icons.swap_horiz_rounded : Icons.high_quality_rounded),
-          const SizedBox(width: 8),
-          _playerRoundButton(Icons.info_outline_rounded, '播放信息 (I)', _showPlaybackInfo, enabled: canControl),
-        ])))),
+        child: VideoPlaybackHeader(
+          title: activeItem.name,
+          subtitle: activeItem.subtitle,
+          playMethod: ready && plan != null
+              ? (usingTranscode ? '服务器转码' : plan!.playMethodLabel) : null,
+          usingTranscode: usingTranscode,
+          canControl: canControl,
+          onBack: _backFromPlayer,
+          onInfo: _showPlaybackInfo,
+        ))),
       Positioned(left: 0, right: 0, bottom: 0, child: _controlOverlay('bottom',
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-          decoration: const BoxDecoration(gradient: LinearGradient(
-            begin: Alignment.topCenter, end: Alignment.bottomCenter,
-            colors: [Color(0x55000000), Color(0xE8101117)])),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            if (!ready && error == null) const Padding(padding: EdgeInsets.only(bottom: 8),
-              child: LinearProgressIndicator(minHeight: 2)),
-            if (error != null) Padding(padding: const EdgeInsets.all(8),
-              child: Row(children: [
-                Expanded(child: Text('播放遇到问题：$error', maxLines: 3,
-                  overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.redAccent))),
-                TextButton.icon(onPressed: () { fallbackAttempted = false; unawaited(_start()); },
-                  icon: const Icon(Icons.refresh_rounded), label: const Text('重试')),
-              ])),
-            if (syncError != null) Padding(padding: const EdgeInsets.only(bottom: 6),
-              child: Text(syncError!, style: const TextStyle(color: Colors.amberAccent))),
-            StreamBuilder<Duration>(stream: player.stream.position, initialData: player.state.position,
-              builder: (context, position) => StreamBuilder<Duration>(
-                stream: player.stream.duration, initialData: player.state.duration,
-                builder: (context, duration) => PlaybackTimeline(
-                  key: ValueKey('${activeItem.id}:${plan?.mediaSourceId}:$usingTranscode:$playbackOffset'),
-                  position: position.data ?? Duration.zero,
-                  duration: duration.data ?? Duration.zero,
-                  offset: usingTranscode ? playbackOffset : Duration.zero,
-                  enabled: canControl, format: _format,
-                  onScrubbing: (held) => _holdControls('timeline', held),
-                  onSeek: (value) => unawaited(_seekTo(value))))),
-            const SizedBox(height: 2),
-            SizedBox(width: double.infinity, child: Wrap(
-              alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center,
-              runSpacing: 4, children: [
-                Row(mainAxisSize: MainAxisSize.min, children: [
-                  if (activeItem.isAudio && playQueue.length > 1)
-                    _playerRoundButton(Icons.skip_previous_rounded, '上一首', () => _advance(backwards: true), enabled: canControl),
-                  _playerRoundButton(Icons.replay_10_rounded, '快退 10 秒 (←)', () => _skip(-10), enabled: canControl),
-                  StreamBuilder<bool>(stream: player.stream.playing, initialData: player.state.playing,
-                    builder: (context, snapshot) => IconButton.filled(
-                      tooltip: snapshot.data == true ? '暂停 (Space)' : '播放 (Space)',
-                      style: IconButton.styleFrom(backgroundColor: Colors.white, foregroundColor: _bg,
-                        disabledBackgroundColor: Colors.white24, minimumSize: const Size(48, 48)),
-                      onPressed: canControl ? _togglePlaying : null,
-                      icon: Icon(snapshot.data == true ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 27))),
-                  _playerRoundButton(Icons.forward_10_rounded, '快进 10 秒 (→)', () => _skip(10), enabled: canControl),
-                  if (activeItem.type == 'Episode' || (activeItem.isAudio && playQueue.length > 1))
-                    _playerRoundButton(Icons.skip_next_rounded, activeItem.isAudio ? '下一首' : '下一集', _advance, enabled: canControl),
-                  const SizedBox(width: 8),
-                  StreamBuilder<double>(stream: player.stream.volume, initialData: player.state.volume,
-                    builder: (context, snapshot) {
-                      final volume = (snapshot.data ?? player.state.volume).clamp(0.0, 100.0).toDouble();
-                      return Row(mainAxisSize: MainAxisSize.min, children: [
-                        _playerRoundButton(volume == 0 ? Icons.volume_off_rounded :
-                          volume < 50 ? Icons.volume_down_rounded : Icons.volume_up_rounded,
-                          volume == 0 ? '取消静音 (M)' : '静音 (M)', _mute, enabled: canControl),
-                        SizedBox(width: 80, child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(trackHeight: 3,
-                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
-                            overlayShape: const RoundSliderOverlayShape(overlayRadius: 12)),
-                          child: Slider(value: volume, max: 100, label: '${volume.round()}%',
-                            onChanged: canControl ? (v) => unawaited(_setVolume(v)) : null,
-                            onChangeStart: (_) => _holdControls('volume', true),
-                            onChangeEnd: (_) => _holdControls('volume', false)))),
-                      ]);
-                    }),
-                ]),
-                Row(mainAxisSize: MainAxisSize.min, children: [
-                  if (activeItem.isAudio && playQueue.length > 1) ...[
-                    _playerRoundButton(Icons.shuffle_rounded, musicQueue.shuffle ? '关闭随机播放' : '随机播放',
-                      () => setState(() => musicQueue.shuffle = !musicQueue.shuffle)),
-                    _playerRoundButton(musicQueue.repeat == RepeatMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded,
-                      '循环：${musicQueue.repeat.name}', () => setState(() => musicQueue.repeat =
-                        RepeatMode.values[(musicQueue.repeat.index + 1) % RepeatMode.values.length])),
-                    _playerRoundButton(Icons.queue_music_rounded, '播放队列', _showQueue, enabled: canControl),
-                  ],
-                  if (activeItem.type == 'Episode') _playerRoundButton(Icons.video_library_outlined,
-                    '选集 (E)', _chooseEpisode, enabled: canControl && activeItem.seriesId != null),
-                  _playerRoundButton(Icons.audiotrack_rounded, '音轨', _chooseAudioTrack, enabled: canControl),
-                  if (!activeItem.isAudio) _playerRoundButton(Icons.subtitles_rounded, '字幕',
-                    _chooseSubtitleTrack, enabled: canControl),
-                  _playerRoundButton(Icons.settings_outlined, '播放设置', _showSettings, enabled: canControl),
-                  const SizedBox(width: 4),
-                  _playerRoundButton(cinemaFullscreen.value ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
-                    cinemaFullscreen.value ? '退出全屏 (Esc)' : '全屏 (F / F11)', _toggleFullscreen),
-                ]),
-              ])),
-          ]),
+        child: VideoPlaybackControlBar(
+          ready: ready,
+          error: error,
+          syncError: syncError,
+          canControl: canControl,
+          isAudio: activeItem.isAudio,
+          isEpisode: activeItem.type == 'Episode',
+          fullscreen: cinemaFullscreen.value,
+          timelineKey: ValueKey('${activeItem.id}:${plan?.mediaSourceId}:$usingTranscode:$playbackOffset'),
+          timelineOffset: usingTranscode ? playbackOffset : Duration.zero,
+          position: (stream: player.stream.position, initial: player.state.position),
+          duration: (stream: player.stream.duration, initial: player.state.duration),
+          playing: (stream: player.stream.playing, initial: player.state.playing),
+          volumeStream: player.stream.volume,
+          readVolume: () => player.state.volume,
+          format: _format,
+          onSeek: (value) => unawaited(_seekTo(value)),
+          onScrubbing: (held) => _holdControls('timeline', held),
+          onVolume: (value) => unawaited(_setVolume(value)),
+          onAdjustingVolume: (held) => _holdControls('volume', held),
+          onRetry: () { fallbackAttempted = false; unawaited(_start()); },
+          onRewind: () => _skip(-10),
+          onForward: () => _skip(10),
+          onTogglePlaying: _togglePlaying,
+          onMute: _mute,
+          onNext: _advance,
+          onChooseEpisode: activeItem.seriesId == null ? null : _chooseEpisode,
+          onChooseAudioTrack: _chooseAudioTrack,
+          onChooseSubtitleTrack: _chooseSubtitleTrack,
+          onSettings: _showSettings,
+          onFullscreen: _toggleFullscreen,
+          audioQueue: activeItem.isAudio && playQueue.length > 1 ? (
+            shuffle: musicQueue.shuffle,
+            repeat: musicQueue.repeat,
+            onPrevious: () => _advance(backwards: true),
+            onShuffle: () => setState(() => musicQueue.shuffle = !musicQueue.shuffle),
+            onRepeat: () => setState(() => musicQueue.repeat =
+                RepeatMode.values[(musicQueue.repeat.index + 1) % RepeatMode.values.length]),
+            onQueue: _showQueue,
+          ) : null,
         ))),
     ])),
   )));
@@ -1405,24 +1355,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       child: MouseRegion(
         onEnter: (_) { if (showControls) _holdControls(region, true); },
         onExit: (_) => _holdControls(region, false), child: child)));
-
-  Widget _statusPill(String label, IconData icon) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-    decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(20),
-      border: Border.all(color: Colors.white12)),
-    child: Row(mainAxisSize: MainAxisSize.min, children: [
-      Icon(icon, size: 13, color: _accent), const SizedBox(width: 6),
-      Text(label, style: const TextStyle(fontSize: 10, color: Colors.white70)),
-    ]),
-  );
-
-  Widget _playerRoundButton(IconData icon, String tooltip, VoidCallback onPressed,
-      {bool enabled = true}) => IconButton(
-    tooltip: tooltip, onPressed: enabled ? onPressed : null,
-    style: IconButton.styleFrom(foregroundColor: Colors.white70,
-      disabledForegroundColor: Colors.white24),
-    icon: Icon(icon, size: 21),
-  );
 
   Future<void> _toggleFullscreen() async {
     _revealControls();

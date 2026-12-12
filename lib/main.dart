@@ -21,13 +21,13 @@ import 'queue_controller.dart';
 import 'app_version.dart';
 import 'track_labels.dart';
 import 'fullscreen_controller.dart';
-import 'episode_browser.dart';
 import 'playback_info.dart';
 import 'playback_controls.dart';
 import 'windows_video_handoff.dart';
 import 'playback_reporter.dart';
 import 'video_playback_session.dart';
 import 'video_playback_chrome.dart';
+import 'video_playback_panels.dart';
 
 const _bg = CinemaPalette.background;
 const _panel = CinemaPalette.panel;
@@ -505,15 +505,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _chooseEpisode() async {
     final current = activeItem;
     if (current.type != 'Episode' || current.seriesId == null || opening || advancing || !ready) return;
-    final choice = await _sidePanel<JellyfinItem>(Builder(builder: (ctx) => Column(children: [
-      Padding(padding: const EdgeInsets.fromLTRB(20, 14, 12, 12), child: Row(children: [
-        const Expanded(child: Text('选集', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
-        IconButton(tooltip: '关闭', onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close)),
-      ])),
-      Expanded(child: EpisodeBrowser(api: widget.api, current: current,
+    final choice = await _sidePanel<JellyfinItem>(
+      Builder(builder: (ctx) => buildPlaybackEpisodePanel(ctx,
+        api: widget.api,
+        current: current,
         load: () => widget.api.fetchSeriesEpisodes(current.seriesId!),
-        onSelect: (episode) => Navigator.pop(ctx, episode))),
-    ])), width: 530);
+      )),
+      width: 530,
+    );
     if (choice == null || choice.id == activeItem.id || !mounted || opening || advancing) return;
     setState(() => advancing = true);
     try { await _switchTo(choice); }
@@ -962,15 +961,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _chooseSource() async {
     if (sources.length <= 1) return;
     final choice = await _withPanel(() => showModalBottomSheet<PlaybackPlan>(context: context,
-      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('切换媒体源')),
-        for (final option in sources) ListTile(
-          selected: option.mediaSourceId == plan?.mediaSourceId,
-          title: Text(option.displayName),
-          subtitle: Text(option.transcodeFirst ? '服务器转码' : '支持直接播放'),
-          onTap: () => Navigator.pop(ctx, option),
-        ),
-      ]))));
+      builder: (ctx) => buildPlaybackSourcePanel(ctx,
+        sources: sources, selectedSourceId: plan?.mediaSourceId)));
     if (choice == null || !mounted || choice.mediaSourceId == plan?.mediaSourceId) return;
     await _session.switchSource(choice,
       stopPrevious: _stopPrevious,
@@ -981,185 +973,42 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _chooseAudioTrack() async {
     final available = player.state.tracks.audio.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.audio.id;
-    await _sidePanel<void>(Builder(builder: (ctx) => _trackSheet(ctx, title: '音频', subtitle: '选择声音语言与声道',
-        children: [
-          _trackOption(ctx, title: '自动选择', detail: '由播放器选择默认音轨',
-            icon: Icons.auto_awesome_rounded, selected: selectedId == 'auto',
-            onTap: () async { await player.setAudioTrack(AudioTrack.auto()); if (ctx.mounted) Navigator.pop(ctx); }),
-          if (available.isEmpty) _trackEmpty('当前媒体没有可切换的音轨'),
-          for (var i = 0; i < available.length; i++)
-            _audioTrackTile(ctx, available[i], i + 1, selectedId),
-        ])));
-  }
-
-  Widget _audioTrackTile(BuildContext ctx, AudioTrack track, int number, String selectedId) {
-    final metadata = usingTranscode ? null : plan?.matchTrack('Audio',
-      title: track.title, language: track.language, codec: track.codec,
-      channelCount: track.channelscount);
-    final name = trackName(title: metadata?.displayTitle ?? track.title ?? metadata?.title,
-      language: track.language ?? metadata?.language, fallback: '未标注语言');
-    final details = [
-      if ((track.codec ?? metadata?.codec)?.isNotEmpty == true)
-        (track.codec ?? metadata!.codec!).toUpperCase(),
-      if ((track.channels ?? metadata?.channels)?.isNotEmpty == true)
-        (track.channels ?? metadata!.channels!),
-      if ((track.channelscount ?? metadata?.channelCount) != null)
-        '${track.channelscount ?? metadata?.channelCount} 声道',
-      if ((track.samplerate ?? metadata?.sampleRate) != null)
-        '${((track.samplerate ?? metadata?.sampleRate)! / 1000).toStringAsFixed(1)} kHz',
-      if ((track.bitrate ?? metadata?.bitRate) != null)
-        '${((track.bitrate ?? metadata?.bitRate)! / 1000).round()} kbps',
-      if (track.isDefault == true || metadata?.isDefault == true) '默认',
-    ].join(' · ');
-    return _trackOption(ctx, title: name, detail: details, index: number,
-      icon: Icons.graphic_eq_rounded, selected: selectedId == track.id,
-      onTap: () async {
-        await player.setAudioTrack(track);
-        if (ctx.mounted) Navigator.pop(ctx);
-      });
+    await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackAudioPanel(ctx,
+      available: available,
+      selectedId: selectedId,
+      metadataPlan: usingTranscode ? null : plan,
+      onSelect: player.setAudioTrack,
+    )));
   }
 
   Future<void> _chooseSubtitleTrack() async {
     final available = player.state.tracks.subtitle.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.subtitle.id;
-    await _sidePanel<void>(Builder(builder: (ctx) => _trackSheet(ctx, title: '字幕', subtitle: '选择画面字幕',
-        children: [
-          _trackOption(ctx, title: '关闭字幕', detail: '不显示字幕',
-            icon: Icons.subtitles_off_rounded, selected: selectedId == 'no',
-            onTap: () async { await player.setSubtitleTrack(SubtitleTrack.no()); if (ctx.mounted) Navigator.pop(ctx); }),
-          _trackOption(ctx, title: '自动选择', detail: '使用媒体文件的默认字幕',
-            icon: Icons.auto_awesome_rounded, selected: selectedId == 'auto',
-            onTap: () async { await player.setSubtitleTrack(SubtitleTrack.auto()); if (ctx.mounted) Navigator.pop(ctx); }),
-          if (available.isNotEmpty) _trackSection('内嵌字幕'),
-          if (available.isEmpty) _trackEmpty('当前媒体没有内嵌字幕'),
-          for (var i = 0; i < available.length; i++)
-            _subtitleTrackTile(ctx, available[i], i + 1, selectedId),
-          if (plan?.externalSubtitles.isNotEmpty == true) ...[
-            _trackSection('外置字幕'),
-            for (final subtitle in plan!.externalSubtitles)
-              _trackOption(ctx, title: subtitle.label, detail: 'Jellyfin 字幕文件',
-                icon: Icons.closed_caption_rounded, selected: false,
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  try {
-                    final content = await widget.api.downloadSubtitle(subtitle);
-                    await player.setSubtitleTrack(SubtitleTrack.data(content, title: subtitle.label));
-                  } catch (e) {
-                    if (mounted) setState(() => error = '字幕加载失败：$e');
-                  }
-                }),
-          ],
-        ])));
+    await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackSubtitlePanel(ctx,
+      available: available,
+      selectedId: selectedId,
+      metadataPlan: usingTranscode ? null : plan,
+      externalSubtitles: plan?.externalSubtitles ?? const [],
+      onSelect: player.setSubtitleTrack,
+      onExternal: _loadExternalSubtitle,
+    )));
   }
 
-  Widget _subtitleTrackTile(BuildContext ctx, SubtitleTrack track, int number, String selectedId) {
-    final metadata = usingTranscode ? null : plan?.matchTrack('Subtitle',
-      title: track.title, language: track.language, codec: track.codec);
-    final name = trackName(title: metadata?.displayTitle ?? track.title ?? metadata?.title,
-      language: track.language ?? metadata?.language, fallback: '未标注语言');
-    final details = [
-      if ((track.codec ?? metadata?.codec)?.isNotEmpty == true)
-        (track.codec ?? metadata!.codec!).toUpperCase(),
-      if (track.isDefault == true || metadata?.isDefault == true) '默认',
-      if (metadata?.isForced == true) '强制字幕',
-    ].join(' · ');
-    return _trackOption(ctx, title: name, detail: details, index: number,
-      icon: Icons.subtitles_rounded, selected: selectedId == track.id,
-      onTap: () async {
-        await player.setSubtitleTrack(track);
-        if (ctx.mounted) Navigator.pop(ctx);
-      });
+  Future<void> _loadExternalSubtitle(ExternalSubtitle subtitle) async {
+    try {
+      final content = await widget.api.downloadSubtitle(subtitle);
+      await player.setSubtitleTrack(SubtitleTrack.data(content, title: subtitle.label));
+    } catch (e) {
+      if (mounted) setState(() => error = '字幕加载失败：$e');
+    }
   }
-
-
-  Widget _trackSheet(BuildContext ctx, {required String title,
-      required String subtitle, required List<Widget> children}) => Column(children: [
-        Padding(padding: const EdgeInsets.fromLTRB(22, 18, 12, 16), child: Row(children: [
-          Icon(title == '音频' ? Icons.graphic_eq_rounded : Icons.subtitles_rounded, color: _accent),
-          const SizedBox(width: 12),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            Text(subtitle, style: const TextStyle(color: _muted, fontSize: 12)),
-          ])),
-          IconButton(tooltip: '关闭', onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close_rounded)),
-        ])),
-        const Divider(height: 1, color: _line),
-        Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(10, 12, 10, 22), children: children)),
-      ]);
-
-  Widget _trackSection(String label) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 15, 12, 7),
-    child: Text(label, style: const TextStyle(color: _muted, fontSize: 11,
-      fontWeight: FontWeight.w700, letterSpacing: 1.1)),
-  );
-
-  Widget _trackEmpty(String message) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
-    child: Row(children: [
-      const Icon(Icons.info_outline_rounded, color: _muted, size: 18),
-      const SizedBox(width: 10),
-      Expanded(child: Text(message, style: const TextStyle(color: _muted, fontSize: 13))),
-    ]),
-  );
-
-  Widget _trackOption(BuildContext ctx, {required String title, required String detail,
-      required IconData icon, required bool selected, required VoidCallback onTap, int? index}) =>
-    Padding(padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 4),
-      child: Material(color: selected ? _accent.withValues(alpha: .13) : Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: onTap,
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 66),
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: selected ? _accent.withValues(alpha: .65) : Colors.white10),
-            ),
-            child: Row(children: [
-              Container(width: 38, height: 38,
-                decoration: BoxDecoration(color: Colors.white.withValues(alpha: .045),
-                  borderRadius: BorderRadius.circular(11)),
-                child: Center(child: index == null
-                  ? Icon(icon, color: selected ? _accent : Colors.white70, size: 19)
-                  : Text('$index', style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.w700)))),
-              const SizedBox(width: 13),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 14, fontWeight: selected ? FontWeight.w700 : FontWeight.w600)),
-                  if (detail.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: _muted, fontSize: 11.5)),
-                  ],
-                ])),
-              const SizedBox(width: 8),
-              Icon(selected ? Icons.check_circle_rounded : Icons.circle_outlined,
-                size: 19, color: selected ? _accent : Colors.white24),
-            ]),
-          ),
-        ),
-      ),
-    );
 
   Future<void> _chooseAudioOutput() async {
     final devices = player.state.audioDevices;
     final selected = player.state.audioDevice.name;
-    await _sidePanel<void>(Builder(builder: (ctx) => _trackSheet(ctx, title: '音频输出', subtitle: '选择扬声器、耳机或 HDMI / AVR 设备',
-        children: [
-          _trackOption(ctx, title: '系统默认设备', detail: '跟随 Windows 当前默认输出',
-            icon: Icons.speaker_rounded, selected: selected == 'auto',
-            onTap: () async { await player.setAudioDevice(AudioDevice.auto()); if (ctx.mounted) Navigator.pop(ctx); }),
-          for (final device in devices.where((device) => device.name != 'auto'))
-            _trackOption(ctx,
-              title: device.description.isEmpty ? device.name : device.description,
-              detail: device.name, icon: Icons.surround_sound_rounded,
-              selected: selected == device.name,
-              onTap: () async { await player.setAudioDevice(device); if (ctx.mounted) Navigator.pop(ctx); }),
-        ])));
+    await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackOutputPanel(ctx,
+      devices: devices, selected: selected, onSelect: player.setAudioDevice,
+    )));
   }
 
   Future<void> _applyEngineSetting(String value) async {
@@ -1186,31 +1035,13 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _showSettings() async {
     if (!canControl) return;
-    final choice = await _sidePanel<String>(Builder(builder: (ctx) => _trackSheet(ctx,
-      title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
-        _trackSection('播放速度'),
-        for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
-          ListTile(dense: true, title: Text(rate == 1 ? '正常速度' : '$rate×'),
-            trailing: player.state.rate == rate ? const Icon(Icons.check_rounded, color: _accent) : null,
-            onTap: () => Navigator.pop(ctx, 'rate:$rate')),
-        _trackSection('解码与输出'),
-        ListTile(title: const Text('自动硬件解码'),
-          trailing: Icon(PlaybackPreferences.hardwareAcceleration ? Icons.check_circle : Icons.circle_outlined),
-          onTap: () => Navigator.pop(ctx, 'hw:on')),
-        ListTile(title: const Text('软件解码'),
-          trailing: Icon(!PlaybackPreferences.hardwareAcceleration ? Icons.check_circle : Icons.circle_outlined),
-          onTap: () => Navigator.pop(ctx, 'hw:off')),
-        ListTile(title: const Text('按设备自动匹配声道'),
-          trailing: Icon(PlaybackPreferences.multichannelAudio ? Icons.check_circle : Icons.circle_outlined),
-          onTap: () => Navigator.pop(ctx, 'audio:auto')),
-        ListTile(title: const Text('立体声输出'),
-          trailing: Icon(!PlaybackPreferences.multichannelAudio ? Icons.check_circle : Icons.circle_outlined),
-          onTap: () => Navigator.pop(ctx, 'audio:stereo')),
-        ListTile(title: const Text('音频输出设备'), trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.pop(ctx, 'output')),
-        if (sources.length > 1) ListTile(title: const Text('媒体源'),
-          trailing: const Icon(Icons.chevron_right), onTap: () => Navigator.pop(ctx, 'source')),
-      ])));
+    final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
+      buildPlaybackSettingsPanel(ctx,
+        currentRate: player.state.rate,
+        hardwareAcceleration: PlaybackPreferences.hardwareAcceleration,
+        multichannelAudio: PlaybackPreferences.multichannelAudio,
+        hasMultipleSources: sources.length > 1,
+      )));
     if (choice == null || !mounted || !canControl) return;
     if (choice.startsWith('rate:')) {
       final rate = double.parse(choice.substring(5));

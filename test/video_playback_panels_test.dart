@@ -1,0 +1,139 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/video_playback_panels.dart';
+import 'package:media_kit/media_kit.dart';
+
+Future<void> _open<T>(
+  WidgetTester tester,
+  WidgetBuilder panel,
+  void Function(T?) onClose,
+) async {
+  await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+          body: Builder(
+    builder: (context) => TextButton(
+      onPressed: () async {
+        onClose(await showDialog<T>(
+          context: context,
+          builder: (ctx) => Dialog(
+            child: SizedBox(width: 500, height: 480, child: panel(ctx)),
+          ),
+        ));
+      },
+      child: const Text('打开面板'),
+    ),
+  ))));
+  await tester.tap(find.text('打开面板'));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('choosing an episode returns that item and its resume position',
+      (tester) async {
+    final api = JellyfinApi()..setServer('https://example.test');
+    addTearDown(api.dispose);
+    final episode = JellyfinItem.fromJson({
+      'Id': 'e2',
+      'Name': '第二集测试',
+      'Type': 'Episode',
+      'SeriesId': 'series',
+      'ParentIndexNumber': 1,
+      'IndexNumber': 2,
+      'UserData': {'PlaybackPositionTicks': 650000000},
+    });
+    JellyfinItem? result;
+    await _open<JellyfinItem>(
+        tester,
+        (ctx) => buildPlaybackEpisodePanel(
+              ctx,
+              api: api,
+              current: episode,
+              load: () async => [episode],
+            ),
+        (value) => result = value);
+    await tester.tap(find.textContaining('第二集测试'));
+    await tester.pumpAndSettle();
+    expect(result, same(episode));
+  });
+
+  testWidgets('audio panel stays open until track selection completes',
+      (tester) async {
+    final switchDone = Completer<void>();
+    final selected = <AudioTrack>[];
+    final track = AudioTrack('2', '测试音轨', null);
+    await _open<void>(
+        tester,
+        (ctx) => buildPlaybackAudioPanel(
+              ctx,
+              available: [track],
+              selectedId: 'auto',
+              metadataPlan: null,
+              onSelect: (value) {
+                selected.add(value);
+                return switchDone.future;
+              },
+            ),
+        (_) {});
+    await tester.tap(find.text('测试音轨'));
+    await tester.pumpAndSettle();
+    expect(selected.single, same(track));
+    expect(find.byType(Dialog), findsOneWidget);
+    switchDone.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+  });
+
+  testWidgets('external subtitle closes panel before starting download',
+      (tester) async {
+    final subtitle = ExternalSubtitle(
+        label: '外挂字幕测试', uri: Uri.parse('https://example.test/subtitle'));
+    final transfer = Completer<void>();
+    ExternalSubtitle? selected;
+    Route<dynamic>? panelRoute;
+    await _open<void>(tester, (ctx) {
+      panelRoute = ModalRoute.of(ctx);
+      return buildPlaybackSubtitlePanel(
+        ctx,
+        available: [],
+        selectedId: 'no',
+        metadataPlan: null,
+        externalSubtitles: [subtitle],
+        onSelect: (_) async => fail('Not an embedded subtitle'),
+        onExternal: (value) {
+          expect(panelRoute!.isCurrent, isFalse);
+          selected = value;
+          return transfer.future;
+        },
+      );
+    }, (_) {});
+    await tester.tap(find.text('外挂字幕测试'));
+    await tester.pumpAndSettle();
+    expect(selected, same(subtitle));
+    expect(find.byType(Dialog), findsNothing);
+    transfer.complete();
+    await tester.pump();
+  });
+
+  testWidgets('settings return the requested value, not a player side effect',
+      (tester) async {
+    String? choice;
+    await _open<String>(
+        tester,
+        (ctx) => buildPlaybackSettingsPanel(
+              ctx,
+              currentRate: 1,
+              hardwareAcceleration: true,
+              multichannelAudio: true,
+              hasMultipleSources: false,
+            ),
+        (value) => choice = value);
+    expect(find.text('媒体源'), findsNothing);
+    await tester.tap(find.text('1.25×'));
+    await tester.pumpAndSettle();
+    expect(choice, 'rate:1.25');
+  });
+}

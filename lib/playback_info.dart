@@ -57,6 +57,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'decoder-frame-drop-count',
     'tone-mapping',
     'scale',
+    'deband',
     'video-target-params/primaries',
     'video-target-params/gamma',
     'audio-out-params/format',
@@ -345,6 +346,11 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('渲染器', _read('current-vo')),
           _line('色调映射设置', _read('tone-mapping')),
           _line('放大算法设置', _read('scale')),
+          _line('去色带设置', switch (_read('deband')) {
+            'yes' => '开启',
+            'no' => '关闭',
+            _ => null,
+          }),
         ]),
         _section('音频与字幕 · 实时', [
           _line('音频解码器', _read('audio-codec')),

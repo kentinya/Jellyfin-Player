@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/video_debanding.dart';
 import 'package:jellyfin_universal_player/video_playback_panels.dart';
 import 'package:jellyfin_universal_player/video_tone_mapping.dart';
 import 'package:jellyfin_universal_player/video_upscaling.dart';
@@ -34,6 +35,33 @@ Future<void> _open<T>(
 }
 
 void main() {
+  test('unavailable debanding readback is not the same as off', () {
+    expect(VideoDebanding.fromEngine('yes'), VideoDebanding.on);
+    expect(VideoDebanding.fromEngine('no'), VideoDebanding.off);
+    expect(VideoDebanding.fromEngine('n/a'), isNull);
+    expect(VideoDebanding.fromEngine(null), isNull);
+  });
+
+  testWidgets('debanding panel returns only the requested choice',
+      (tester) async {
+    VideoDebanding? choice;
+    await _open<VideoDebanding>(
+        tester,
+        (ctx) => buildPlaybackDebandingPanel(ctx, current: VideoDebanding.off),
+        (value) => choice = value);
+    await tester.tap(find.text('开启去色带'));
+    await tester.pumpAndSettle();
+    expect(choice, VideoDebanding.on);
+  });
+
+  testWidgets('unsupported debanding path cannot change the filter',
+      (tester) async {
+    await _open<VideoDebanding>(tester,
+        (ctx) => buildPlaybackDebandingPanel(ctx, current: null), (_) {});
+    expect(find.text('当前渲染路径不支持手动切换去色带'), findsOneWidget);
+    expect(find.text('开启去色带'), findsNothing);
+  });
+
   test('upscaler restore retains the actual initial filter', () {
     expect(VideoUpscaling.original.resolve('mitchell'), 'mitchell');
     expect(VideoUpscaling.ewaLanczos.resolve('mitchell'), 'ewa_lanczos');

@@ -6,6 +6,7 @@ import 'cinema_palette.dart';
 import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
+import 'video_debanding.dart';
 import 'video_tone_mapping.dart';
 import 'video_upscaling.dart';
 
@@ -231,6 +232,12 @@ Widget buildPlaybackSettingsPanel(
             subtitle: const Text('放大算法对比'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.pop(ctx, 'upscaling')),
+      if (showPictureSettings)
+        ListTile(
+            title: const Text('去色带'),
+            subtitle: const Text('平滑渐变断层'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.pop(ctx, 'deband')),
       _trackSection('播放速度'),
       for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
         ListTile(
@@ -315,6 +322,23 @@ Widget buildPlaybackUpscalingPanel(
               selected: option == VideoUpscaling.selected(original, current),
               onTap: () async => Navigator.pop(ctx, option)),
       ],
+    ]);
+
+Widget buildPlaybackDebandingPanel(
+  BuildContext ctx, {
+  required VideoDebanding? current,
+}) =>
+    _trackSheet(ctx, title: '去色带', subtitle: '平滑渐变断层 · 本次播放', children: [
+      if (current == null)
+        const ListTile(title: Text('当前渲染路径不支持手动切换去色带'))
+      else
+        for (final option in VideoDebanding.values)
+          _trackOption(ctx,
+              title: option.label,
+              detail: option.description,
+              icon: Icons.gradient_rounded,
+              selected: option == current,
+              onTap: () async => Navigator.pop(ctx, option)),
     ]);
 
 Widget buildPlaybackSourcePanel(

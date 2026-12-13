@@ -17,6 +17,7 @@ import 'playback_preferences.dart';
 import 'playback_reporter.dart';
 import 'queue_controller.dart';
 import 'track_labels.dart';
+import 'video_debanding.dart';
 import 'video_decode_recovery.dart';
 import 'video_first_picture.dart';
 import 'video_playback_chrome.dart';
@@ -82,6 +83,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool textureSurface = false;
   bool nativeUnavailable = false;
   String? _originalUpscaling;
+  VideoDebanding? _originalDebanding;
   bool _entryPictureShown = false;
   bool _returning = false;
   bool _exitCover = false;
@@ -487,6 +489,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final baseline = _originalUpscaling;
     _originalUpscaling = null;
     if (baseline != null) await _setEngineProperty('scale', baseline);
+    final deband = _originalDebanding;
+    _originalDebanding = null;
+    if (deband != null) await _setEngineProperty('deband', deband.mpvValue);
     await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue);
     final controller = hdrController;
     if (controller != null) await _detachVideoHost(controller);
@@ -971,14 +976,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
-  Future<String?> _readGpuNextScale(NativePlayer engine) async {
+  Future<String?> _readGpuNextOption(NativePlayer engine, String property) async {
     if (!nativeSurface || activeItem.isAudio) return null;
     try {
       const timeout = Duration(milliseconds: 600);
       final renderer = await engine.getProperty('current-vo').timeout(timeout);
       if (renderer.trim() != 'gpu-next') return null;
-      final scale = (await engine.getProperty('scale').timeout(timeout)).trim();
-      return scale.isEmpty || scale.toLowerCase() == 'n/a' ? null : scale;
+      final value = (await engine.getProperty(property).timeout(timeout)).trim();
+      return value.isEmpty || value.toLowerCase() == 'n/a' ? null : value;
     } catch (_) {
       return null;
     }
@@ -987,7 +992,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _chooseUpscaling() async {
     final engine = player.platform;
     final attempt = _entryAttempt;
-    final current = engine is NativePlayer ? await _readGpuNextScale(engine) : null;
+    final current = engine is NativePlayer ? await _readGpuNextOption(engine, 'scale') : null;
     if (!mounted || !canControl || attempt != _entryAttempt) return;
     final baseline = _originalUpscaling ?? current;
     final choice = await _sidePanel<VideoUpscaling>(Builder(builder: (ctx) =>
@@ -1002,12 +1007,43 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     try {
       await engine.setProperty('scale', requested)
           .timeout(const Duration(seconds: 1));
-      if (await _readGpuNextScale(engine) != requested) {
+      if (await _readGpuNextOption(engine, 'scale') != requested) {
         throw StateError('scale not confirmed');
       }
       if (mounted && canControl) _showFeedback('放大算法：${choice.label}');
     } catch (_) {
       if (mounted && canControl) _showFeedback('未能确认放大算法切换');
+    }
+  }
+
+  Future<void> _chooseDebanding() async {
+    final engine = player.platform;
+    final attempt = _entryAttempt;
+    final current = engine is NativePlayer
+        ? VideoDebanding.fromEngine(await _readGpuNextOption(engine, 'deband'))
+        : null;
+    if (!mounted || !canControl || attempt != _entryAttempt) return;
+    final choice = await _sidePanel<VideoDebanding>(Builder(builder: (ctx) =>
+        buildPlaybackDebandingPanel(ctx, current: current)));
+    if (choice == null || current == null || choice == current ||
+        engine is! NativePlayer || !mounted || !canControl || !nativeSurface ||
+        attempt != _entryAttempt) {
+      return;
+    }
+    _originalDebanding ??= current;
+    try {
+      await engine.setProperty('deband', choice.mpvValue)
+          .timeout(const Duration(seconds: 1));
+      if (await _readGpuNextOption(engine, 'deband') != choice.mpvValue) {
+        throw StateError('deband not confirmed');
+      }
+      if (mounted && canControl && attempt == _entryAttempt) {
+        _showFeedback(choice.label);
+      }
+    } catch (_) {
+      if (mounted && canControl && attempt == _entryAttempt) {
+        _showFeedback('未能确认去色带切换');
+      }
     }
   }
 
@@ -1032,6 +1068,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       await _choosePictureSettings();
     } else if (choice == 'upscaling') {
       await _chooseUpscaling();
+    } else if (choice == 'deband') {
+      await _chooseDebanding();
     } else if (choice == 'source') {
       await _chooseSource();
     } else {

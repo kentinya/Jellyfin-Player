@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'jellyfin_api.dart';
+import 'video_delivery.dart';
 
 typedef OpenVideo = Future<void> Function({Duration? resumeOverride});
 typedef StopVideoReport = Future<void> Function(
@@ -28,6 +29,7 @@ class VideoPlaybackSession {
   JellyfinItem _item;
   PlaybackPlan? _plan;
   List<PlaybackPlan> _sources = const [];
+  String? _manualSourceId;
   bool _fresh = true;
   bool _restart = false;
   bool _usingTranscode = false;
@@ -54,12 +56,39 @@ class VideoPlaybackSession {
     return next;
   }
 
-  void _select(JellyfinItem item, List<PlaybackPlan> sources) {
-    if (sources.isEmpty) throw StateError('没有可播放的媒体源');
-    _item = item;
-    _sources = List.unmodifiable(sources);
-    _plan = _sources.first;
+  PlaybackPlan _chooseSource(JellyfinItem item, List<PlaybackPlan> sources) {
+    final manual = item.id == _item.id ? _manualSourceId : null;
+    if (manual != null) {
+      for (final source in sources) {
+        if (source.mediaSourceId == manual) return source;
+      }
+      throw StateError('手动选择的媒体版本已不可用。请退出播放后重新打开，由播放器重新选源。');
+    }
+    if (item.isAudio) return sources.first;
+
+    // Keep Jellyfin's order among equivalent paths. Do not assume that high
+    // bitrate, larger resolution or the presence of HDR means a better edition.
+    var best = sources.first;
+    var rank = _qualityRank(best);
+    for (final source in sources.skip(1)) {
+      if (rank == 0) break;
+      final candidateRank = _qualityRank(source);
+      if (candidateRank < rank) {
+        best = source;
+        rank = candidateRank;
+      }
+    }
+    return best;
   }
+
+  static int _qualityRank(PlaybackPlan plan) =>
+      switch (plan.videoDelivery(serverPath: plan.transcodeFirst)) {
+        VideoDelivery.directPlay => 0,
+        VideoDelivery.directStream || VideoDelivery.remux => 1,
+        VideoDelivery.audioTranscode => 2,
+        VideoDelivery.unknownTranscode => 3,
+        VideoDelivery.videoTranscode => 4,
+      };
 
   Future<void> start({
     required Future<void> Function() configure,
@@ -116,12 +145,16 @@ class VideoPlaybackSession {
         if (!_current(generation)) return;
         await beforeSelect();
         if (!_current(generation)) return;
+        final selected = _chooseSource(next, options);
         final old = _plan;
         if (old != null && stopPrevious != null) {
           await stopPrevious(old, position());
         }
         if (!_current(generation)) return;
-        _select(next, options);
+        if (next.id != _item.id) _manualSourceId = null;
+        _item = next;
+        _sources = List.unmodifiable(options);
+        _plan = selected;
         if (switching) {
           _fresh = true;
           _restart = restart;
@@ -159,6 +192,7 @@ class VideoPlaybackSession {
       await stopPrevious(old, resume);
       if (!_current(generation)) return;
       _plan = choice;
+      _manualSourceId = choice.mediaSourceId;
       didSelect();
       await open(resumeOverride: resume);
     });

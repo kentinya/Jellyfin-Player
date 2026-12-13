@@ -145,6 +145,97 @@ void main() {
     expect(opened, ['first', 'second']);
   });
 
+  test('auto picks direct play and keeps server order for equal paths',
+      () async {
+    final item = episode('one');
+    final transcode = source(item, 'server-first', transcode: true);
+    final mux = PlaybackPlan(
+      item: item,
+      mediaSourceId: 'remux',
+      transcodeUrl: Uri.parse(
+        'https://example.test/master.m3u8?VideoCodec=copy&AudioCodec=copy',
+      ),
+    );
+    final firstDirect = source(item, 'direct-first');
+    final lastDirect = source(item, 'direct-last');
+    final offered = [transcode, mux, firstDirect, lastDirect];
+    final session = VideoPlaybackSession(
+      initialItem: item,
+      refresh: (item) async => item,
+      negotiate: (_) async => offered,
+      readPosition: () => Duration.zero,
+    );
+    await session.start(
+        configure: nothing,
+        open: ({resumeOverride}) async {
+          expect(session.plan, same(firstDirect));
+          expect(session.sources, orderedEquals(offered));
+        });
+  });
+
+  test(
+      'without direct play, confirmed remux comes before audio or video encode',
+      () async {
+    final item = episode('one');
+    PlaybackPlan path(String id, String query) => PlaybackPlan(
+          item: item,
+          mediaSourceId: id,
+          transcodeUrl: Uri.parse('https://example.test/master.m3u8?$query'),
+        );
+    final video = path('video', 'AllowVideoStreamCopy=false');
+    final audio = path('audio', 'VideoCodec=copy&AllowAudioStreamCopy=false');
+    final mux = path('mux', 'VideoCodec=copy&AudioCodec=copy');
+    var offers = [video, audio, mux];
+    final session = VideoPlaybackSession(
+      initialItem: item,
+      refresh: (item) async => item,
+      negotiate: (_) async => offers,
+      readPosition: () => Duration.zero,
+    );
+    Future<void> open({Duration? resumeOverride}) async {}
+    await session.start(configure: nothing, open: open);
+    expect(session.plan, same(mux));
+    offers = [video, audio];
+    await session.start(configure: nothing, open: open);
+    expect(session.plan, same(audio));
+  });
+
+  test(
+      'manual source survives a same-item retry without affecting next episode',
+      () async {
+    final item = episode('one');
+    var allowManual = true;
+    Future<List<PlaybackPlan>> negotiate(JellyfinItem item) async => [
+          source(item, 'direct'),
+          if (allowManual) source(item, 'manual', transcode: true),
+        ];
+    final session = VideoPlaybackSession(
+      initialItem: item,
+      refresh: (item) async => item,
+      negotiate: negotiate,
+      readPosition: () => Duration.zero,
+    );
+    Future<void> open({Duration? resumeOverride}) async {}
+    await session.start(configure: nothing, open: open);
+    final manuallySelected = session.sources.last;
+    await session.switchSource(manuallySelected,
+        stopPrevious: ignoreStop, didSelect: () {}, open: open);
+    await session.start(configure: nothing, open: open);
+    expect(session.plan?.mediaSourceId, 'manual');
+    expect(session.plan, isNot(same(manuallySelected)));
+    allowManual = false;
+    await expectLater(
+        session.start(configure: nothing, open: open), throwsStateError);
+    expect(session.plan?.mediaSourceId, 'manual');
+    allowManual = true;
+    await session.switchItem(() async => episode('two'),
+        prepareEngine: nothing,
+        stopPrevious: ignoreStop,
+        didSelect: () {},
+        open: open);
+    expect(session.plan?.mediaSourceId, 'direct');
+  });
+
   test('changing sources carries absolute progress across transcode offsets',
       () async {
     final current = episode('one', resumeSeconds: 30);
@@ -166,15 +257,22 @@ void main() {
     await session.start(
         configure: nothing,
         open: ({resumeOverride}) async {
-          final attempt = session.beginOpen(
-              forceTranscode: false, resumeOverride: resumeOverride)!;
-          expect(attempt.engineStart, Duration.zero);
-          expect(attempt.target.queryParameters, {
-            'MediaSourceId': 'transcoded',
-            'StartTimeTicks': '300000000',
-          });
+          final attempt = session.beginOpen(forceTranscode: false)!;
+          expect(attempt.plan, same(b));
+          enginePosition = attempt.resume;
           session.markOpened();
         });
+    await session.switchSource(a, stopPrevious: ignoreStop, didSelect: () {},
+        open: ({resumeOverride}) async {
+      final attempt = session.beginOpen(
+          forceTranscode: false, resumeOverride: resumeOverride)!;
+      expect(attempt.engineStart, Duration.zero);
+      expect(attempt.target.queryParameters, {
+        'MediaSourceId': 'transcoded',
+        'StartTimeTicks': '300000000',
+      });
+      session.markOpened();
+    });
     enginePosition = const Duration(seconds: 12);
     await session.switchSource(
       b,

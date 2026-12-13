@@ -3,8 +3,62 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-/// A short wait gets no UI at all. This timer controls the notice only, never
-/// the actual start of playback. Removing the notice cancels the timer.
+/// Retain the artwork above the render surface until it can replace the
+/// placeholder. Never animate or move the underlying video/desktop window.
+class VideoPlaybackArtwork extends StatelessWidget {
+  const VideoPlaybackArtwork({
+    super.key,
+    required this.visible,
+    required this.image,
+    this.fading = true,
+  });
+
+  final bool visible;
+  final ImageProvider image;
+  final bool fading;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        child: AnimatedOpacity(
+          duration: fading && !MediaQuery.disableAnimationsOf(context)
+              ? const Duration(milliseconds: 150)
+              : Duration.zero,
+          opacity: visible ? 1 : 0,
+          child: Stack(fit: StackFit.expand, children: [
+            const DecoratedBox(
+                decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF23232B), Color(0xFF101116)],
+              ),
+            )),
+            Image(
+              image: image,
+              fit: BoxFit.cover,
+              excludeFromSemantics: true,
+              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+            ),
+            const DecoratedBox(
+                decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0xBF101115),
+                  Color(0x60101115),
+                  Color(0xDB101115)
+                ],
+                stops: [0, .5, 1],
+              ),
+            )),
+          ]),
+        ),
+      );
+}
+
+/// Mounted next to the title, not over the middle of the picture. No minimum
+/// duration: an opening that finishes quickly never shows a loader.
 class VideoPlaybackLoadingNotice extends StatefulWidget {
   const VideoPlaybackLoadingNotice({super.key});
 
@@ -21,7 +75,7 @@ class _VideoPlaybackLoadingNoticeState
   @override
   void initState() {
     super.initState();
-    _delay = Timer(const Duration(milliseconds: 250), () {
+    _delay = Timer(const Duration(milliseconds: 400), () {
       if (mounted) setState(() => _show = true);
     });
   }
@@ -33,32 +87,22 @@ class _VideoPlaybackLoadingNoticeState
   }
 
   @override
-  Widget build(BuildContext context) {
-    if (!_show) return const SizedBox.shrink();
-    return IgnorePointer(
-      child: Center(
-        child: DecoratedBox(
-          decoration: const BoxDecoration(
-            color: Color(0xD9101117),
-            border: Border.fromBorderSide(BorderSide(color: Color(0x33FFFFFF))),
-            borderRadius: BorderRadius.all(Radius.circular(12)),
-          ),
+  Widget build(BuildContext context) => !_show
+      ? const SizedBox.shrink()
+      : Semantics(
+          liveRegion: true,
+          label: '正在准备播放',
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            child: Semantics(
-              liveRegion: true,
-              child: const Text(
-                '正在准备播放',
-                style: TextStyle(
-                  fontSize: 14,
-                  color: Color(0xDFFFFFFF),
-                  letterSpacing: .4,
-                ),
+            padding: const EdgeInsets.only(left: 10),
+            child: ExcludeSemantics(
+              child: SizedBox.square(
+                dimension: 12,
+                child: MediaQuery.disableAnimationsOf(context)
+                    ? const Icon(Icons.hourglass_empty, size: 12)
+                    : const CircularProgressIndicator(
+                        strokeWidth: 1.6, color: Colors.white70),
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
+        );
 }

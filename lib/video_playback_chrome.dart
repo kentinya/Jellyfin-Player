@@ -15,12 +15,14 @@ class VideoPlaybackHeader extends StatelessWidget {
     required this.canControl,
     required this.onBack,
     required this.onInfo,
+    this.loadingNotice,
   });
 
   final String title, subtitle;
   final String? playMethod;
   final bool usingTranscode, canControl;
   final VoidCallback onBack, onInfo;
+  final Widget? loadingNotice;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -31,11 +33,15 @@ class VideoPlaybackHeader extends StatelessWidget {
         Expanded(
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style:
-                  const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Flexible(
+                child: Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 20, fontWeight: FontWeight.w700))),
+            if (loadingNotice != null) loadingNotice!,
+          ]),
           if (subtitle.isNotEmpty)
             Text(subtitle,
                 maxLines: 1,

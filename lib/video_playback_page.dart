@@ -17,6 +17,7 @@ import 'playback_preferences.dart';
 import 'playback_reporter.dart';
 import 'queue_controller.dart';
 import 'track_labels.dart';
+import 'video_first_picture.dart';
 import 'video_playback_chrome.dart';
 import 'video_playback_host.dart';
 import 'video_playback_loading.dart';
@@ -70,6 +71,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool nativeSurface = false;
   bool textureSurface = false;
   bool nativeUnavailable = false;
+  bool _entryPictureShown = false;
+  bool _returning = false;
+  bool _exitCover = false;
+  int _entryAttempt = 0;
+  late final _entryArtwork = NetworkImage(
+    widget.api.backdropUrl(widget.item.seriesId ?? widget.item.id).toString(),
+    headers: widget.api.mediaHeaders,
+  );
   bool rendererStarting = false;
   final subscriptions = <StreamSubscription<dynamic>>[];
   PlaybackReporter get _reporter => PlaybackReporter(widget.api);
@@ -274,10 +283,17 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _backFromPlayer() async {
+    if (_returning) return;
+    setState(() => _returning = true);
     await _stopAndSave();
-    // Detach while the Windows host still exists, before popping the route.
+    if (!mounted) return;
+    // Keep an opaque Flutter frame above the native window until the detail
+    // route takes over. _detachVideoHost preserves the desktop flash fix.
     final controller = hdrController;
     if (controller != null) {
+      if (Platform.isWindows && nativeSurface) {
+        setState(() => _exitCover = true);
+      }
       await _detachVideoHost(controller);
       hdrController = null;
       if (mounted) setState(() => nativeSurface = false);
@@ -535,11 +551,44 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _revealEntryPicture(int attempt, {required bool native}) async {
+    bool current() => mounted && !_returning && !disposed && !stopReported &&
+        !_host.isClosing && !_entryPictureShown && attempt == _entryAttempt;
+    if (!current()) return;
+
+    try {
+      if (native) {
+        final engine = player.platform;
+        if (engine is NativePlayer) {
+          final rendered = await waitForNativeVideoPicture(
+            readPasses: () => engine.getProperty('vo-passes'),
+            isCurrent: current,
+          );
+          // Not all native outputs expose pass timings. The native output
+          // startup check already succeeded; use it as a bounded fallback.
+          if (!rendered && !current()) return;
+        }
+      } else {
+        await video.waitUntilFirstFrameRendered
+            .timeout(const Duration(seconds: 3));
+      }
+    } catch (_) {
+      // Don't leave a permanent curtain if the renderer never publishes its
+      // notification. The existing playback error/retry remains available.
+    }
+    if (!current()) return;
+    // Keep the cover for the frame scheduling the texture/host update.
+    WidgetsBinding.instance.ensureVisualUpdate();
+    await WidgetsBinding.instance.endOfFrame;
+    if (current()) setState(() => _entryPictureShown = true);
+  }
+
   Future<void> _openPlan({bool forceTranscode = false, Duration? resumeOverride}) async {
     if (disposed || _host.isClosing) return;
     final attempt = _session.beginOpen(
       forceTranscode: forceTranscode, resumeOverride: resumeOverride);
     if (attempt == null) return;
+    final entryAttempt = ++_entryAttempt;
     final selection = attempt.plan;
     final target = attempt.target;
     final seekTo = attempt.resume;
@@ -588,6 +637,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (selection.isDolbyVisionProfile81 && !usingTranscode) {
         final decoded = await _waitForDecodedVideoParams();
         if (!decoded) throw StateError('Dolby Vision P8.1 未输出有效视频帧');
+      }
+      if (!activeItem.isAudio && !_entryPictureShown) {
+        unawaited(_revealEntryPicture(entryAttempt, native: nativeSurface));
       }
       if (!usingTranscode && seekTo > Duration.zero && player.state.position < seekTo - const Duration(seconds: 2)) {
         try {
@@ -877,7 +929,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     const SingleActivator(LogicalKeyboardKey.keyI): () => unawaited(_showPlaybackInfo()),
     const SingleActivator(LogicalKeyboardKey.keyE): () => unawaited(_chooseEpisode()),
     const SingleActivator(LogicalKeyboardKey.escape): () async {
-      if (cinemaFullscreen.value) {
+      if (!activeItem.isAudio && !_entryPictureShown) {
+        await _backFromPlayer();
+      } else if (cinemaFullscreen.value) {
         await _leaveFullscreen();
         _revealControls();
       } else {
@@ -920,12 +974,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           begin: Alignment.topCenter, end: Alignment.bottomCenter,
           colors: [Color(0xB8000000), Colors.transparent, Colors.transparent, Color(0xB8000000)],
           stops: [0, .19, .72, 1])))))),
-      if (!activeItem.isAudio && !ready && error == null)
-        Positioned.fill(child: StreamBuilder<bool>(
-          stream: player.stream.playing, initialData: player.state.playing,
-          builder: (context, playing) => playing.data == true
-            ? const SizedBox.shrink()
-            : VideoPlaybackLoadingNotice(key: ValueKey(activeItem.id)),
+      if (!widget.item.isAudio)
+        Positioned.fill(child: VideoPlaybackArtwork(
+          image: _entryArtwork,
+          visible: !_entryPictureShown || _exitCover,
+          fading: !_exitCover,
         )),
       if (controlFeedback != null) Positioned.fill(child: IgnorePointer(child: Center(
         child: Container(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
@@ -939,6 +992,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
               ? (usingTranscode ? '服务器转码' : plan!.playMethodLabel) : null,
           usingTranscode: usingTranscode,
           canControl: canControl,
+          loadingNotice: !activeItem.isAudio && !_entryPictureShown &&
+              !_returning && error == null
+              ? const VideoPlaybackLoadingNotice() : null,
           onBack: _backFromPlayer,
           onInfo: _showPlaybackInfo,
         ))),

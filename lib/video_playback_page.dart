@@ -44,12 +44,15 @@ class PlaybackPage extends StatefulWidget {
 class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver {
   late final VideoPlaybackHost _host = widget.host;
   late final Player player = Player(configuration: const PlayerConfiguration(libass: true));
-  late final bool _forceOriginal =
-      !widget.item.isAudio && PlaybackPreferences.forceOriginalVideo;
+  late final _videoMode = widget.item.isAudio
+      ? VideoPlaybackMode.originalPreferred : PlaybackPreferences.videoMode;
+  bool get _forceOriginal => _videoMode.directPlayOnly;
+
   late final _session = VideoPlaybackSession(
     initialItem: widget.item,
     refresh: (item) => widget.api.refreshPlaybackItem(item),
-    negotiate: (item) => widget.api.negotiateSources(item, directPlayOnly: _forceOriginal),
+    negotiate: (item) => widget.api.negotiateSources(item,
+      directPlayOnly: _forceOriginal, maxStreamingBitrate: _videoMode.maxStreamingBitrate),
     directPlayOnly: _forceOriginal,
     readPosition: () => player.state.position,
   );
@@ -520,7 +523,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _fallbackDolby(PlaybackPlan original, Duration position) async {
     if (_forceOriginal) throw StateError(_dolbyOriginalError);
     final choices = await widget.api.negotiateSources(activeItem,
-      forceVideoTranscode: true, startAt: position);
+      forceVideoTranscode: true, startAt: position, maxStreamingBitrate: _videoMode.maxStreamingBitrate);
     if (disposed || stopReported || _host.isClosing) return;
     final matching = choices.where((p) => p.mediaSourceId == original.mediaSourceId).toList();
     if (matching.isEmpty || matching.first.transcodeUrl == null) {

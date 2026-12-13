@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/playback_preferences.dart';
 import 'package:jellyfin_universal_player/video_playback_session.dart';
 
 const movie = JellyfinItem(id: 'movie', name: 'Movie', type: 'Movie');
@@ -70,6 +71,85 @@ void main() {
       throwsArgumentError,
     );
     expect(requests, 3);
+  });
+
+  test(
+      'smooth preference caps negotiation and cannot open a high bitrate static stream',
+      () async {
+    final mode = VideoPlaybackMode.smoothPreferred;
+    final cap = mode.maxStreamingBitrate!;
+    var forced = false;
+    var onlyUnknown = false;
+    final api = JellyfinApi(client: MockClient((request) async {
+      final payload = jsonDecode(request.body) as Map;
+      expect(request.url.queryParameters['MaxStreamingBitrate'], '$cap');
+      expect(payload['MaxStreamingBitrate'], cap);
+      expect(payload['DeviceProfile']['MaxStreamingBitrate'], cap);
+      expect(payload['DeviceProfile']['MaxStaticBitrate'], cap);
+      expect(payload['EnableTranscoding'], true);
+      expect(payload['EnableDirectPlay'], !forced);
+      expect(payload['AllowVideoStreamCopy'], !forced);
+      return http.Response(
+          jsonEncode({
+            'PlaySessionId': 'play',
+            'MediaSources': [
+              if (!onlyUnknown)
+                {
+                  'Id': 'high',
+                  'Bitrate': 50000000,
+                  'SupportsDirectPlay': true,
+                  'TranscodingUrl': '/Videos/movie/master.m3u8?VideoCodec=h264',
+                },
+              if (!onlyUnknown && !forced)
+                {
+                  'Id': 'low',
+                  'Bitrate': 8000000,
+                  'SupportsDirectPlay': true,
+                },
+              {'Id': 'unknown', 'SupportsDirectPlay': true},
+            ],
+          }),
+          200);
+    }))
+      ..restoreSession(
+        serverUrl: 'https://example.test/jf',
+        savedToken: 'token',
+        savedUserId: 'user',
+        savedUsername: 'User',
+      );
+    addTearDown(api.dispose);
+
+    final s = VideoPlaybackSession(
+      initialItem: movie,
+      refresh: (item) async => item,
+      negotiate: (item) => api.negotiateSources(item, maxStreamingBitrate: cap),
+      readPosition: () => Duration.zero,
+    );
+    await s.start(
+        configure: () async {},
+        open: ({resumeOverride}) async {
+          expect(s.sources.map((p) => p.mediaSourceId), ['high', 'low']);
+          expect(s.sources.first.directUrl, null);
+          expect(s.sources.first.transcodeUrl, isNotNull);
+          expect(s.beginOpen(forceTranscode: false)?.plan.mediaSourceId, 'low');
+          expect(s.usingTranscode, false);
+        });
+
+    forced = true;
+    final fallback = await api.negotiateSources(movie,
+        maxStreamingBitrate: cap,
+        forceVideoTranscode: true,
+        startAt: const Duration(seconds: 20));
+    expect(fallback.single.mediaSourceId, 'high');
+    expect(fallback.single.transcodeFirst, true);
+
+    forced = false;
+    onlyUnknown = true;
+    await expectLater(
+      api.negotiateSources(movie, maxStreamingBitrate: cap),
+      throwsA(isA<JellyfinApiException>()
+          .having((e) => e.toString(), 'reason', contains('流畅优先'))),
+    );
   });
 
   test('session enforces original-only even if negotiation offers a fallback',

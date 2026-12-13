@@ -335,7 +335,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _showPlaybackInfo() async {
     if (!ready || opening || advancing) return;
-    await _sidePanel<void>(PlaybackInfoPanel(player: player, plan: plan, transcoding: usingTranscode));
+    await _sidePanel<void>(PlaybackInfoPanel(player: player, api: widget.api, plan: plan, transcoding: usingTranscode));
     if (mounted) _revealControls();
   }
 
@@ -1002,7 +1002,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           title: activeItem.name,
           subtitle: activeItem.subtitle,
           playMethod: ready && plan != null
-              ? (usingTranscode ? '服务器转码' : plan!.playMethodLabel) : null,
+              ? plan!.videoDelivery(serverPath: usingTranscode).label : null,
           usingTranscode: usingTranscode,
           canControl: canControl,
           loadingNotice: !activeItem.isAudio && !_entryPictureShown &&

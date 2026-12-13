@@ -5,14 +5,16 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
+import 'video_delivery.dart';
 
 /// Runtime readings come from the active mpv instance, never inferred from
 /// configured preferences or original-file metadata.
 class PlaybackInfoPanel extends StatefulWidget {
   final Player player;
+  final JellyfinApi api;
   final PlaybackPlan? plan;
   final bool transcoding;
-  const PlaybackInfoPanel({super.key, required this.player, required this.plan,
+  const PlaybackInfoPanel({super.key, required this.player, required this.api, required this.plan,
     required this.transcoding});
 
   @override
@@ -31,6 +33,9 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
   ];
   Map<String, String> readings = {};
   Timer? timer;
+  Timer? serverTimer;
+  LiveVideoDelivery? liveDelivery;
+  bool readingDelivery = false;
   bool reading = false;
 
   @override
@@ -38,6 +43,11 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     super.initState();
     unawaited(_refresh());
     timer = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_refresh()));
+    if (widget.transcoding) {
+      unawaited(_refreshDelivery());
+      serverTimer = Timer.periodic(const Duration(seconds: 5),
+        (_) => unawaited(_refreshDelivery()));
+    }
   }
 
   Future<void> _refresh() async {
@@ -58,8 +68,26 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     }
   }
 
+  Future<void> _refreshDelivery() async {
+    final plan = widget.plan;
+    if (plan == null || readingDelivery) return;
+    readingDelivery = true;
+    try {
+      final result = await widget.api.activeVideoDelivery(plan);
+      if (mounted && identical(plan, widget.plan)) {
+        setState(() => liveDelivery = result);
+      }
+    } finally {
+      readingDelivery = false;
+    }
+  }
+
   @override
-  void dispose() { timer?.cancel(); super.dispose(); }
+  void dispose() {
+    serverTimer?.cancel();
+    timer?.cancel();
+    super.dispose();
+  }
 
   String? _read(String key) {
     final value = readings[key];
@@ -93,6 +121,9 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
   Widget build(BuildContext context) {
     final plan = widget.plan;
     final video = plan?.videoTrack;
+    final delivery = liveDelivery;
+    final reasons = delivery != null && delivery.reasons.isNotEmpty
+        ? delivery.reasons : plan?.serverDeliveryReasons ?? const <String>[];
     final audio = widget.player.state.track.audio;
     final subtitle = widget.player.state.track.subtitle;
     final hw = _read('hwdec-current');
@@ -110,7 +141,15 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
       const Divider(height: 1),
       Expanded(child: ListView(padding: const EdgeInsets.all(22), children: [
         _section('播放方式', [
-          _line('播放模式', widget.transcoding ? '服务器转码' : plan?.playMethodLabel),
+          _line('播放方式', delivery?.mode.label ??
+              plan?.videoDelivery(serverPath: widget.transcoding).label),
+          if (widget.transcoding) ...[
+            _line('判断依据', delivery == null ? '播放协商' : 'Jellyfin 实时会话'),
+            _line('Jellyfin 返回的原因', reasons.isEmpty
+                ? '服务器未返回' : reasons.join('、')),
+            if (plan?.videoTranscodeRequested == true)
+              _line('客户端请求', '杜比视界兼容回退：请求服务器重编码视频'),
+          ],
           _line('实际封装', _read('file-format')),
           _line('缓存时长', _number('demuxer-cache-duration', '秒')),
           _line('读取速率', _number('cache-speed', 'MB/s', scale: 1000000)),

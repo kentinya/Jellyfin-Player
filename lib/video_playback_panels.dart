@@ -271,7 +271,8 @@ Widget buildPlaybackSourcePanel(
         ListTile(
           selected: option.mediaSourceId == selectedSourceId,
           title: Text(option.displayName),
-          subtitle: Text(option.transcodeFirst ? '服务器转码' : '支持直接播放'),
+          subtitle: Text(
+              option.videoDelivery(serverPath: option.transcodeFirst).label),
           onTap: () => Navigator.pop(ctx, option),
         ),
     ]));

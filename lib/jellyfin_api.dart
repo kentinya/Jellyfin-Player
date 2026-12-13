@@ -4,6 +4,7 @@ import 'dart:async';
 import 'app_version.dart';
 import 'music_lyrics.dart';
 import 'track_labels.dart';
+import 'video_delivery.dart';
 import 'package:http/http.dart' as http;
 
 /// Typed models for Jellyfin's /Users/{id}/Items responses.
@@ -812,6 +813,7 @@ class JellyfinApi {
         directUrl: supportsDirect ? direct : null,
         transcodeUrl: transcodeUri,
         transcodeProtocol: source['TranscodingSubProtocol']?.toString(),
+        videoTranscodeRequested: forceVideoTranscode,
         externalSubtitles: subtitles, tracks: trackInfo));
     }
     if (results.isEmpty) {
@@ -848,6 +850,59 @@ class JellyfinApi {
       bytes.addAll(chunk);
     }
     return utf8.decode(bytes, allowMalformed: true);
+  }
+
+  /// Optional evidence for the playback details panel. Only inspect the
+  /// current account/device/item/source, not another person's session.
+  Future<LiveVideoDelivery?> activeVideoDelivery(PlaybackPlan plan) async {
+    final account = userId;
+    final currentToken = token;
+    final origin = _base;
+    if (account == null || currentToken == null || origin == null) return null;
+    try {
+      final request = http.Request('GET', endpoint('Sessions', {
+        'DeviceId': deviceId,
+        'ActiveWithinSeconds': '45',
+      }))..followRedirects = false;
+      request.headers.addAll(headers);
+      final data = await (() async {
+        final response = await _client.send(request);
+        if (response.statusCode != 200) {
+          await response.stream.drain<void>();
+          return null;
+        }
+        final body = await response.stream.bytesToString();
+        return jsonDecode(body);
+      })().timeout(const Duration(seconds: 3));
+      if (account != userId || currentToken != token || origin != _base ||
+          data is! List) {
+        return null;
+      }
+      LiveVideoDelivery? match;
+      for (final session in data.whereType<Map<String, dynamic>>()) {
+        if (session['DeviceId'] != deviceId || session['UserId'] != account) continue;
+        final nowPlaying = session['NowPlayingItem'];
+        final play = session['PlayState'];
+        final info = session['TranscodingInfo'];
+        if (nowPlaying is! Map || nowPlaying['Id'] != plan.item.id ||
+            play is! Map || play['MediaSourceId'] != plan.mediaSourceId ||
+            play['PlayMethod'] == 'DirectPlay' ||
+            info is! Map<String, dynamic>) {
+          continue;
+        }
+        final reportedSession = play['PlaySessionId'];
+        if (reportedSession != null && plan.playSessionId != null &&
+            reportedSession != plan.playSessionId) {
+          continue;
+        }
+        if (match != null) return null;
+        match = LiveVideoDelivery.fromTranscodingInfo(info);
+      }
+      return match;
+    } catch (_) {
+      // Servers can hide session details. Negotiated/unknown labels remain.
+      return null;
+    }
   }
 
   static int durationTicks(Duration duration) => duration.inMicroseconds * 10;
@@ -993,12 +1048,14 @@ class PlaybackPlan {
   final String? playSessionId;
   final Uri? directUrl, transcodeUrl;
   final String? transcodeProtocol;
+  final bool videoTranscodeRequested;
   final List<ExternalSubtitle> externalSubtitles;
   final List<MediaTrackInfo> tracks;
   final bool supportsDirectPlay, supportsDirectStream;
   const PlaybackPlan({required this.item, required this.mediaSourceId,
     this.name = '默认媒体源', this.container, this.bitrate,
     this.playSessionId, this.directUrl, this.transcodeUrl, this.transcodeProtocol,
+    this.videoTranscodeRequested = false,
     this.externalSubtitles = const [], this.tracks = const [],
     this.supportsDirectPlay = false, this.supportsDirectStream = false});
 
@@ -1022,11 +1079,23 @@ class PlaybackPlan {
   bool get canFallback => directUrl != null && transcodeUrl != null;
   String get playMethod => supportsDirectPlay || (directUrl != null && !supportsDirectStream)
       ? 'DirectPlay' : supportsDirectStream ? 'DirectStream' : 'Transcode';
-  String get playMethodLabel => switch (playMethod) {
-    'DirectPlay' => '原画直放',
-    'DirectStream' => '无损封装',
-    _ => '服务器转码',
-  };
+  VideoDelivery videoDelivery({required bool serverPath}) {
+    if (!serverPath && directUrl != null) {
+      return playMethod == 'DirectStream'
+          ? VideoDelivery.directStream : VideoDelivery.directPlay;
+    }
+    final url = transcodeUrl;
+    if (url == null) return VideoDelivery.unknownTranscode;
+    return ServerVideoDelivery(url).classify(
+      requestedVideoEncode: videoTranscodeRequested,
+    );
+  }
+
+  List<String> get serverDeliveryReasons {
+    final url = transcodeUrl;
+    return url == null ? const [] : ServerVideoDelivery(url).reasons;
+  }
+
   MediaTrackInfo? get videoTrack {
     for (final track in tracks) {
       if (track.type == 'Video') return track;

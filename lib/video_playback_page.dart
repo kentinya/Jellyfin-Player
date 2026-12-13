@@ -24,6 +24,7 @@ import 'video_dithering.dart';
 import 'video_decode_recovery.dart';
 import 'video_first_picture.dart';
 import 'video_picture_diagnostic.dart';
+import 'video_picture_geometry.dart';
 import 'video_picture_preset.dart';
 import 'video_picture_preset_store.dart';
 import 'video_playback_chrome.dart';
@@ -1291,6 +1292,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             'video-target-params/gamma',
             'frame-drop-count',
             'decoder-frame-drop-count',
+            ...VideoPictureGeometry.properties,
           ].map((key) async {
             try {
               final value = await engine.getProperty(key)
@@ -1304,6 +1306,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (!_currentEntry(attempt) || !canControl) return;
     final report = formatVideoPictureDiagnostic(
       probe: PlaybackProbe(Map.fromEntries(entries)),
+      nativeSurface: nativeSurface,
       tone: settings[VideoPictureControl.tone],
       scale: settings[VideoPictureControl.scale],
       chroma: settings[VideoPictureControl.chroma],

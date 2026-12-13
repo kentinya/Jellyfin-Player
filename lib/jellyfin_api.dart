@@ -137,12 +137,14 @@ class JellyfinApi {
   ///
   /// Keep the token in the same MediaBrowser header so authenticated requests
   /// also work when legacy X-Emby-Token support is disabled.
-  String get _authorizationHeader => 'MediaBrowser ${[
+  String get _authorizationHeader => _clientIdentity(includeToken: true);
+
+  String _clientIdentity({required bool includeToken}) => 'MediaBrowser ${[
     'Client="Jellyfin Cinema"',
     'Device="Windows Desktop"',
     'DeviceId="$deviceId"',
     'Version="$appVersion"',
-    if (token != null) 'Token="$token"',
+    if (includeToken && token != null) 'Token="$token"',
   ].join(', ')}';
 
   Map<String, String> get headers => {
@@ -236,6 +238,129 @@ class JellyfinApi {
     userId = id;
     username = user;
     serverName = (data['ServerName'] as String?) ?? Uri.parse(baseUrl).host;
+  }
+
+  Future<QuickConnectChallenge> beginQuickConnect() async {
+    final base = _base;
+    if (base == null) throw StateError('请先填写服务器地址');
+    Map<String, dynamic> data;
+    try {
+      data = await _quickConnectRequest(base, 'QuickConnect/Initiate',
+          payload: const {});
+    } on JellyfinApiException catch (e) {
+      if (e.statusCode == 405) {
+        // Older Jellyfin accepted only GET; never retry an ambiguous POST.
+        data = await _quickConnectRequest(base, 'QuickConnect/Initiate');
+      } else if (e.statusCode == 401 || e.statusCode == 403) {
+        throw const JellyfinApiException('服务器未启用快速连接，请使用账号密码登录');
+      } else if (e.statusCode == 404) {
+        throw const JellyfinApiException('此服务器不支持快速连接，请使用账号密码登录');
+      } else {
+        rethrow;
+      }
+    }
+    final code = data['Code'];
+    final secret = data['Secret'];
+    if (code is! String || !RegExp(r'^[A-Za-z0-9]{6}$').hasMatch(code) ||
+        secret is! String || secret.isEmpty) {
+      throw const JellyfinApiException('服务器未返回有效的快速连接码',
+          kind: JellyfinFailureKind.invalidResponse);
+    }
+    return QuickConnectChallenge._(base, code, secret);
+  }
+
+  Future<bool> isQuickConnectApproved(QuickConnectChallenge challenge) async {
+    try {
+      final data = await _quickConnectRequest(challenge._server,
+          'QuickConnect/Connect', query: {'secret': challenge._secret});
+      final approved = data['Authenticated'];
+      if (approved is bool) return approved;
+      throw const JellyfinApiException('服务器返回了无效的授权状态',
+          kind: JellyfinFailureKind.invalidResponse);
+    } on JellyfinApiException catch (e) {
+      if (e.statusCode == 404) {
+        throw const JellyfinApiException('连接码已失效，请重新生成');
+      }
+      if (e.statusCode == 401 || e.statusCode == 403) {
+        throw const JellyfinApiException('服务器不再允许快速连接，请改用账号密码');
+      }
+      rethrow;
+    }
+  }
+
+  /// Return the credentials to the caller without changing the current
+  /// session. The dialog can be cancelled while the request is outstanding.
+  Future<QuickConnectCredentials> redeemQuickConnect(QuickConnectChallenge challenge) async {
+    final data = await _quickConnectRequest(challenge._server,
+        'Users/AuthenticateWithQuickConnect', payload: {'Secret': challenge._secret});
+    final access = data['AccessToken'];
+    final user = data['User'];
+    final id = user is Map ? user['Id'] : null;
+    final name = user is Map ? user['Name'] : null;
+    if (access is! String || access.isEmpty || id is! String || id.isEmpty ||
+        name is! String || name.isEmpty) {
+      throw const JellyfinApiException('快速连接返回的账号信息不完整，请重新生成连接码',
+          kind: JellyfinFailureKind.invalidResponse);
+    }
+    return QuickConnectCredentials._(challenge._server, access, id, name);
+  }
+
+  void acceptQuickConnect(QuickConnectCredentials credentials) {
+    if (_base != credentials._server) {
+      throw const JellyfinApiException('服务器地址已更改，请重新发起快速连接');
+    }
+    restoreSession(serverUrl: credentials._server.toString(),
+        savedToken: credentials._token, savedUserId: credentials._id,
+        savedUsername: credentials._name);
+  }
+
+  Future<Map<String, dynamic>> _quickConnectRequest(Uri base, String path, {
+    Map<String, String>? query, Map<String, dynamic>? payload,
+  }) async {
+    if (_base != base) {
+      throw const JellyfinApiException('服务器地址已更改，请重新发起快速连接');
+    }
+    final request = http.Request(payload == null ? 'GET' : 'POST', endpoint(path, query))
+      ..followRedirects = false
+      ..headers.addAll({
+        'Authorization': _clientIdentity(includeToken: false),
+        'Accept': 'application/json',
+        'Cache-Control': 'no-store',
+      });
+    if (payload != null) {
+      request.headers['Content-Type'] = 'application/json';
+      request.body = jsonEncode(payload);
+    }
+    final http.Response response;
+    try {
+      response = await _client.send(request).then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 8));
+    } on TimeoutException {
+      throw const JellyfinApiException('连接超时，请检查服务器',
+          kind: JellyfinFailureKind.timeout);
+    } catch (_) {
+      // A transport error can contain the polling URL (and its secret).
+      throw const JellyfinApiException('无法连接服务器，请检查网络或证书',
+          kind: JellyfinFailureKind.network);
+    }
+    if (_base != base) {
+      throw const JellyfinApiException('服务器地址已更改，请重新发起快速连接');
+    }
+    final status = response.statusCode;
+    if (status >= 300 && status < 400) {
+      throw const JellyfinApiException('快速连接不跟随跳转，请填写服务器的最终地址');
+    }
+    if (status < 200 || status >= 300) {
+      throw JellyfinApiException('快速连接请求失败（HTTP $status）', statusCode: status);
+    }
+    try {
+      final value = jsonDecode(utf8.decode(response.bodyBytes));
+      if (value is Map<String, dynamic>) return value;
+    } on FormatException {
+      // Ignore the response body; it can include a temporary credential.
+    }
+    throw const JellyfinApiException('服务器返回了无法解析的快速连接数据',
+        kind: JellyfinFailureKind.invalidResponse);
   }
 
   /// Server-side search so results are not limited to the initial 500 items.
@@ -910,6 +1035,19 @@ class PlaybackPlan {
   bool get isDolbyVisionProfile81 => videoTrack?.isDolbyVisionProfile81 ?? false;
   String get displayName =>
       "$name${container == null ? '' : ' · $container'}${bitrate == null ? '' : ' · ${(bitrate! / 1000000).toStringAsFixed(1)} Mbps'}";
+}
+
+class QuickConnectChallenge {
+  const QuickConnectChallenge._(this._server, this.code, this._secret);
+  final Uri _server;
+  final String code;
+  final String _secret;
+}
+
+class QuickConnectCredentials {
+  const QuickConnectCredentials._(this._server, this._token, this._id, this._name);
+  final Uri _server;
+  final String _token, _id, _name;
 }
 
 enum VideoLibraryKind {

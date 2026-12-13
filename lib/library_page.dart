@@ -8,6 +8,7 @@ import 'cinema_palette.dart';
 import 'jellyfin_api.dart';
 import 'music_library_view.dart';
 import 'playback_preferences.dart';
+import 'quick_connect_dialog.dart';
 import 'session_store.dart';
 import 'screen_library_view.dart';
 import 'video_playback_route.dart';
@@ -143,21 +144,42 @@ class _LibraryPageState extends State<LibraryPage> {
     super.dispose();
   }
 
-  Future<void> connect() async {
+  Future<void> connect() => _signIn(() async {
+        await api.login(username.text.trim(), password.text);
+        return true;
+      });
+
+  Future<void> quickConnect() => _signIn(() async {
+        final credentials = await showDialog<QuickConnectCredentials>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => QuickConnectDialog(api: api),
+        );
+        if (!mounted || credentials == null) return false;
+        api.acceptQuickConnect(credentials);
+        return true;
+      });
+
+  Future<void> _signIn(Future<bool> Function() authenticate) async {
+    if (busy) return;
+    final shouldRemember = rememberLogin;
     setState(() {
       busy = true;
       error = null;
     });
     try {
       api.setServer(server.text);
-      await api.login(username.text.trim(), password.text);
+      if (!await authenticate() || !mounted) return;
       final items = await api.fetchItems(limit: 1);
+      if (!mounted) return;
+      username.text = api.username ?? '';
+      password.clear();
       try {
-        if (rememberLogin) {
+        if (shouldRemember) {
           await sessions.save(SavedSession(
               serverUrl: api.baseUrl,
               userId: api.userId!,
-              username: username.text.trim(),
+              username: api.username ?? '',
               token: api.token!));
         } else {
           await sessions.clear();
@@ -165,7 +187,8 @@ class _LibraryPageState extends State<LibraryPage> {
       } catch (storageError) {
         if (mounted) setState(() => error = '登录成功，但保存偏好失败：$storageError');
       }
-      if (mounted) setState(() => library = items);
+      if (!mounted) return;
+      setState(() => library = items);
       await _loadDashboard();
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
@@ -335,18 +358,21 @@ class _LibraryPageState extends State<LibraryPage> {
                   const SizedBox(height: 35),
                   TextField(
                       controller: server,
+                      enabled: !busy,
                       decoration: const InputDecoration(
                           prefixIcon: Icon(Icons.dns_outlined),
                           labelText: '服务器地址')),
                   const SizedBox(height: 13),
                   TextField(
                       controller: username,
+                      enabled: !busy,
                       decoration: const InputDecoration(
                           prefixIcon: Icon(Icons.person_outline),
                           labelText: '用户名')),
                   const SizedBox(height: 13),
                   TextField(
                       controller: password,
+                      enabled: !busy,
                       obscureText: true,
                       onSubmitted: (_) {
                         if (!busy) connect();
@@ -358,8 +384,10 @@ class _LibraryPageState extends State<LibraryPage> {
                     contentPadding: EdgeInsets.zero,
                     title: const Text('记住登录状态（Windows 安全存储）'),
                     value: rememberLogin,
-                    onChanged: (value) =>
-                        setState(() => rememberLogin = value ?? false),
+                    onChanged: busy
+                        ? null
+                        : (value) =>
+                            setState(() => rememberLogin = value ?? false),
                   ),
                   const SizedBox(height: 12),
                   FilledButton.icon(
@@ -368,6 +396,15 @@ class _LibraryPageState extends State<LibraryPage> {
                       label: Padding(
                           padding: const EdgeInsets.all(12),
                           child: Text(busy ? '正在连接…' : '连接 Jellyfin'))),
+                  const SizedBox(height: 9),
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : quickConnect,
+                    icon: const Icon(Icons.phonelink_lock_rounded),
+                    label: const Padding(
+                      padding: EdgeInsets.all(10),
+                      child: Text('快速连接'),
+                    ),
+                  ),
                   if (error != null)
                     Padding(
                         padding: const EdgeInsets.only(top: 16),

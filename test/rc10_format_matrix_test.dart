@@ -1,0 +1,103 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/playback_probe.dart';
+
+void main() {
+  final formats = <({
+    String name,
+    Map<String, dynamic> fields,
+    bool hdr,
+    bool dolby,
+    bool profile81,
+    String? label,
+  })>[
+    (
+      name: 'SDR',
+      fields: {
+        'VideoRangeType': 'SDR',
+        'ColorTransfer': 'bt709',
+        'BitDepth': 8
+      },
+      hdr: false,
+      dolby: false,
+      profile81: false,
+      label: null,
+    ),
+    (
+      name: 'HDR10',
+      fields: {
+        'VideoRangeType': 'HDR10',
+        'ColorTransfer': 'smpte2084',
+        'BitDepth': 10
+      },
+      hdr: true,
+      dolby: false,
+      profile81: false,
+      label: 'HDR10',
+    ),
+    (
+      name: 'Dolby Vision P5',
+      fields: {
+        'DvProfile': 5,
+        'DvBlSignalCompatibilityId': 0,
+        'VideoRangeType': 'DOVI'
+      },
+      hdr: true,
+      dolby: true,
+      profile81: false,
+      label: 'Dolby Vision P5',
+    ),
+    (
+      name: 'Dolby Vision P7 with HDR10-compatible base',
+      fields: {
+        'DvProfile': 7,
+        'DvBlSignalCompatibilityId': 6,
+        'ElPresentFlag': 1,
+        'VideoRangeType': 'DOVIWithHDR10'
+      },
+      hdr: true,
+      dolby: true,
+      profile81: false,
+      label: 'Dolby Vision P7',
+    ),
+    (
+      name: 'Dolby Vision P8.1',
+      fields: {
+        'DvProfile': 8,
+        'DvBlSignalCompatibilityId': 1,
+        'ElPresentFlag': 0,
+        'VideoRangeType': 'DOVIWithHDR10'
+      },
+      hdr: true,
+      dolby: true,
+      profile81: true,
+      label: 'Dolby Vision P8.1',
+    ),
+  ];
+
+  for (final f in formats) {
+    test('${f.name}: source identification cannot imply output format', () {
+      final track = MediaTrackInfo.fromJson({'Type': 'Video', ...f.fields});
+      expect(track.isHdr, f.hdr);
+      expect(track.isDolbyVision, f.dolby);
+      expect(track.isDolbyVisionProfile81, f.profile81);
+      if (f.label != null) expect(track.hdrLabel, f.label);
+      final inputTransfer = track.colorTransfer;
+      final probe = PlaybackProbe({
+        if (inputTransfer != null) 'video-params/gamma': inputTransfer,
+      });
+      expect(probe.renderTransfer, isNull);
+    });
+  }
+
+  test('explicit P8 HLG compatibility overrides a generic HDR10 range', () {
+    final track = MediaTrackInfo.fromJson({
+      'Type': 'Video',
+      'DvProfile': 8,
+      'DvBlSignalCompatibilityId': 4,
+      'VideoRangeType': 'DOVIWithHDR10',
+    });
+    expect(track.isDolbyVision, isTrue);
+    expect(track.isDolbyVisionProfile81, isFalse);
+  });
+}

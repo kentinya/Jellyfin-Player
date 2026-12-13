@@ -36,6 +36,10 @@ the `request.App` null failure seen with older clients).
 
 Secure token storage, Jellyfin server sign-in, films, TV seasons/episodes, music queue and mini-player, resume/next-up, external subtitles, playback media-source negotiation, Windows shortcuts, remote search/pagination and network error classification.
 
+## RC10 playback validation
+
+See the [Windows playback validation matrix](docs/rc10-playback-validation.md) for SDR, HDR10 and Dolby Vision P5/P7/P8.1. Automated metadata checks do not certify display output.
+
 ## Playback capability notes
 
 The client advertises common codecs and containers supported by its bundled libmpv/FFmpeg stack and requests DirectPlay / DirectStream before server transcoding. Actual eligibility remains determined by the Jellyfin server, source container, codec profile, subtitles, network bitrate and this Windows machine. Hardware decoding uses libmpv auto-safe; HDR signaling uses the renderer's target-colorspace hint and does not guarantee HDR output on every display. Multichannel output follows the active Windows audio device's capabilities; bitstream passthrough is not forced.

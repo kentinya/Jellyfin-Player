@@ -1045,8 +1045,14 @@ class MediaTrackInfo {
 
   bool get isDolbyVisionProfile81 {
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
-    return (dolbyVisionProfile == 8 && dvBlSignalCompatibilityId == 1) ||
-      range.contains('doviwithhdr10');
+    final profile = dolbyVisionProfile;
+    final compatibility = dvBlSignalCompatibilityId;
+    // A generic HDR10-compatible range can also describe a P7 base layer.
+    // Prefer the server's explicit Dolby Vision configuration over the label.
+    if (profile != null && profile > 0 && profile != 8) return false;
+    if (compatibility != null && compatibility != 1) return false;
+    if (profile == 8 && compatibility == 1) return true;
+    return range.contains('doviwithhdr10');
   }
 
   bool get isHdr {
@@ -1065,6 +1071,7 @@ class MediaTrackInfo {
     if (isDolbyVision) return dolbyVisionProfile == null ? 'Dolby Vision' : 'Dolby Vision P$dolbyVisionProfile';
     if (transfer.contains('arib') || transfer.contains('hlg') || range.contains('hlg')) return 'HLG';
     if ((profile ?? '').toLowerCase().contains('hdr10+') || range.contains('hdr10plus') || range.contains('hdr10+')) return 'HDR10+';
+    if (range.contains('hdr10')) return 'HDR10';
     return 'HDR';
   }
 }

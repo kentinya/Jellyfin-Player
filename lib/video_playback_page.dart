@@ -25,6 +25,7 @@ import 'video_dithering.dart';
 import 'video_downscaling.dart';
 import 'video_decode_recovery.dart';
 import 'video_first_picture.dart';
+import 'video_pcm_recovery.dart';
 import 'video_picture_diagnostic.dart';
 import 'video_picture_geometry.dart';
 import 'video_picture_preset.dart';
@@ -62,6 +63,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   late final _videoAudioAccess = PlaybackPreferences.videoAudioAccess;
   String? _windowsAudioRequest;
   String? _hdmiAudioRequest;
+  bool _recoveringPcm = false;
 
   late final _session = VideoPlaybackSession(
     initialItem: widget.item,
@@ -1025,6 +1027,59 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _recoverDefaultPcm() async {
+    if (_recoveringPcm || !Platform.isWindows || activeItem.isAudio || !canControl) return;
+    final engine = player.platform;
+    if (engine is! NativePlayer) return;
+    final entry = _entryAttempt;
+    bool current() => _currentEntry(entry) && canControl;
+    _recoveringPcm = true;
+    try {
+      const timeout = Duration(milliseconds: 600);
+      Future<String> read(String key) => engine.getProperty(key).timeout(timeout);
+      final previous = (await read('aid')).trim();
+      if (!current()) return;
+      if (!player.state.tracks.audio.any((track) => isRealTrack(track.id))) {
+        _showFeedback('当前视频没有可恢复的音轨');
+        return;
+      }
+      final selected = player.state.track.audio.id;
+      final trackId = int.tryParse(selected) != null ? selected
+          : int.tryParse(previous) != null ? previous : 'auto';
+      final requested = await requestDefaultVideoPcm(
+        trackId: trackId,
+        isCurrent: current,
+        write: (name, value) => engine.setProperty(name, value).timeout(timeout),
+      );
+      if (!requested) return;
+      _windowsAudioRequest = '已请求共享（当前播放）';
+      _hdmiAudioRequest = '已请求关闭（当前播放）';
+      for (var attempt = 0; attempt < 5; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        if (!current()) return;
+        final values = await Future.wait([
+          read('audio-out-params/format'), read('current-ao'),
+          read('audio-device'), read('audio-exclusive'), read('audio-spdif'),
+        ]);
+        if (!current()) return;
+        final probe = PlaybackProbe({
+          'audio-out-params/format': values[0], 'current-ao': values[1],
+        });
+        if (probe.audioOutputMode == 'PCM' && probe.read('current-ao') != null &&
+            values[2].trim() == 'auto' && values[3].trim() == 'no' &&
+            values[4].trim().isEmpty) {
+          _showFeedback('已恢复 PCM，使用系统默认设备');
+          return;
+        }
+      }
+      if (current()) _showFeedback('已请求默认 PCM，输出未确认');
+    } catch (_) {
+      if (current()) _showFeedback('未能确认 PCM 恢复，请退出视频后重试');
+    } finally {
+      _recoveringPcm = false;
+    }
+  }
+
   Future<void> _applyEngineSetting(String value) async {
     switch (value) {
       case 'hw:on':
@@ -1508,12 +1563,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         multichannelAudio: PlaybackPreferences.multichannelAudio,
         hasMultipleSources: sources.length > 1,
         showPictureSettings: !activeItem.isAudio,
+        showPcmRecovery: Platform.isWindows && !activeItem.isAudio && player.platform is NativePlayer,
       )));
     if (choice == null || !mounted || !canControl) return;
     if (choice.startsWith('rate:')) {
       final rate = double.parse(choice.substring(5));
       await player.setRate(rate);
       _showFeedback('播放速度 $rate×');
+    } else if (choice == 'pcm-recovery') {
+      await _recoverDefaultPcm();
     } else if (choice == 'output') {
       await _chooseAudioOutput();
     } else if (choice == 'picture-center') {

@@ -212,6 +212,7 @@ Widget buildPlaybackSettingsPanel(
   required bool multichannelAudio,
   required bool hasMultipleSources,
   bool showPictureSettings = false,
+  bool showPcmRecovery = false,
 }) =>
     _trackSheet(ctx, title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
       if (showPictureSettings)
@@ -221,6 +222,13 @@ Widget buildPlaybackSettingsPanel(
             subtitle: const Text('色调映射、放大与渐变'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.pop(ctx, 'picture-center')),
+      if (showPcmRecovery)
+        ListTile(
+          leading: const Icon(Icons.hearing_rounded),
+          title: const Text('恢复默认 PCM 输出'),
+          subtitle: const Text('仅当前视频 · 切回系统默认设备并关闭直通和独占'),
+          onTap: () => Navigator.pop(ctx, 'pcm-recovery'),
+        ),
       _trackSection('播放速度'),
       for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
         ListTile(

@@ -49,6 +49,34 @@ void main() {
     expect(chosen, VideoPicturePreset.detail);
   });
 
+  testWidgets('saved preset is a separate choice for next playback',
+      (tester) async {
+    VideoPictureControl? opened;
+    await _open<VideoPictureControl>(
+        tester,
+        (ctx) => buildPlaybackPictureCenter(ctx,
+            current: const {}, startup: VideoPicturePreset.detail),
+        (option) => opened = option);
+    // Keep the opt-out reachable even if the active renderer cannot apply it.
+    expect(find.text('已保存：细节'), findsOneWidget);
+    await tester.tap(find.text('下次播放预设'));
+    await tester.pumpAndSettle();
+    expect(opened, VideoPictureControl.startup);
+  });
+
+  testWidgets('startup preset picker can clear a saved choice', (tester) async {
+    VideoPicturePreset? chosen;
+    await _open<VideoPicturePreset>(
+        tester,
+        (ctx) => buildPlaybackStartupPicturePreset(ctx,
+            saved: VideoPicturePreset.detail),
+        (value) => chosen = value);
+    expect(find.text('选择后保存，不改变当前画面'), findsOneWidget);
+    await tester.tap(find.text('不自动应用'));
+    await tester.pumpAndSettle();
+    expect(chosen, VideoPicturePreset.original);
+  });
+
   testWidgets('picture center shows runtime summaries and opens a control',
       (tester) async {
     VideoPictureControl? opened;

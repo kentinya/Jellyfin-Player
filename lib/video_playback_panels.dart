@@ -275,6 +275,7 @@ Widget buildPlaybackSettingsPanel(
 
 enum VideoPictureControl {
   preset('画质预设', Icons.auto_awesome_outlined),
+  startup('下次播放预设', Icons.bookmark_border_rounded),
   tone('HDR 色调映射', Icons.tonality_rounded),
   scale('画面放大', Icons.zoom_in_rounded),
   chroma('色度重建', Icons.color_lens_outlined),
@@ -290,14 +291,20 @@ enum VideoPictureControl {
 Widget buildPlaybackPictureCenter(
   BuildContext ctx, {
   required Map<VideoPictureControl, String?> current,
+  VideoPicturePreset? startup,
 }) =>
-    _trackSheet(ctx, title: '画质中心', subtitle: '本地渲染 · 仅本次播放', children: [
+    _trackSheet(ctx, title: '画质中心', subtitle: '本地渲染', children: [
       if (current.values.every((value) => value == null))
         const ListTile(
             title: Text('当前渲染路径不可调'),
             subtitle: Text('画质对比需要 gpu-next 且能读取设置。')),
       _pictureControlTile(
           ctx, VideoPictureControl.preset, current[VideoPictureControl.preset]),
+      _pictureControlTile(ctx, VideoPictureControl.startup, switch (startup) {
+        null => null,
+        VideoPicturePreset.original => '不自动应用',
+        _ => '已保存：${startup.label}',
+      }),
       _trackSection('色彩与清晰度'),
       for (final option in [
         VideoPictureControl.tone,
@@ -339,6 +346,26 @@ Widget buildPlaybackPicturePresets(BuildContext ctx) =>
             detail: preset.description,
             icon: Icons.tune_rounded,
             selected: false,
+            onTap: () => Navigator.pop(ctx, preset)),
+    ]);
+
+Widget buildPlaybackStartupPicturePreset(
+  BuildContext ctx, {
+  required VideoPicturePreset saved,
+}) =>
+    _trackSheet(ctx, title: '下次播放预设', subtitle: '仅在本机保存', children: [
+      const ListTile(
+        title: Text('选择后保存，不改变当前画面'),
+        subtitle: Text('下次打开新的播放窗口时，仅在支持的 gpu-next 渲染路径应用。'),
+      ),
+      for (final preset in VideoPicturePreset.values)
+        _trackOption(ctx,
+            title: preset == VideoPicturePreset.original ? '不自动应用' : preset.label,
+            detail: preset == VideoPicturePreset.original
+                ? '清除已保存的预设，下次使用播放器原始设置'
+                : preset.description,
+            icon: Icons.bookmark_border_rounded,
+            selected: saved == preset,
             onTap: () => Navigator.pop(ctx, preset)),
     ]);
 

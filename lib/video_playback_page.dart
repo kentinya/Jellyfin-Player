@@ -23,6 +23,7 @@ import 'video_dithering.dart';
 import 'video_decode_recovery.dart';
 import 'video_first_picture.dart';
 import 'video_picture_preset.dart';
+import 'video_picture_preset_store.dart';
 import 'video_playback_chrome.dart';
 import 'video_playback_host.dart';
 import 'video_playback_loading.dart';
@@ -86,6 +87,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool textureSurface = false;
   bool nativeUnavailable = false;
   bool _applyingPicturePreset = false;
+  bool _savingStartupPicturePreset = false;
+  bool _loadedStartupPicturePreset = false;
+  static const _picturePresetStore = VideoPicturePresetStore();
   String? _originalUpscaling;
   String? _originalChroma;
   VideoChromaScaling _lastChromaChoice = VideoChromaScaling.original;
@@ -733,6 +737,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (disposed || stopReported || _host.isClosing) return;
       if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
       if (holdForEntry) {
+        await _applyStartupPicturePreset(entryAttempt);
+        if (!_currentEntry(entryAttempt)) return;
+        if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
         await _revealEntryPicture(entryAttempt, native: nativeSurface);
         if (!_currentEntry(entryAttempt)) return;
         if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
@@ -1162,6 +1169,58 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final selected = await _sidePanel<VideoPicturePreset>(Builder(
         builder: buildPlaybackPicturePresets));
     if (selected == null || !current() || _applyingPicturePreset) return;
+    await _applyPicturePresetToEngine(engine, selected, current);
+  }
+
+  Future<void> _applyStartupPicturePreset(int attempt) async {
+    final engine = player.platform;
+    if (_loadedStartupPicturePreset || !nativeSurface || engine is! NativePlayer) return;
+    _loadedStartupPicturePreset = true;
+    bool current() => _currentEntry(attempt) && nativeSurface;
+    final selected = await _readStartupPicturePreset();
+    if (selected == null || selected == VideoPicturePreset.original || !current()) return;
+    await _applyPicturePresetToEngine(engine, selected, current, announce: false);
+  }
+
+  Future<VideoPicturePreset?> _readStartupPicturePreset() async {
+    try {
+      return await _picturePresetStore.load()
+          .timeout(const Duration(milliseconds: 500));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _chooseStartupPicturePreset(VideoPicturePreset saved) async {
+    final attempt = _entryAttempt;
+    bool current() => mounted && canControl && attempt == _entryAttempt;
+    if (!current() || _savingStartupPicturePreset) return;
+    final selected = await _sidePanel<VideoPicturePreset>(Builder(builder: (ctx) =>
+        buildPlaybackStartupPicturePreset(ctx, saved: saved)));
+    if (selected == null || selected == saved || !current() ||
+        _savingStartupPicturePreset) {
+      return;
+    }
+    _savingStartupPicturePreset = true;
+    try {
+      await _picturePresetStore.save(selected);
+      if (!current()) return;
+      _showFeedback(selected == VideoPicturePreset.original
+          ? '下次播放不自动应用预设'
+          : '已保存「${selected.label}」，下次播放时应用');
+    } catch (_) {
+      if (current()) _showFeedback('保存画质预设失败');
+    } finally {
+      _savingStartupPicturePreset = false;
+    }
+  }
+
+  Future<void> _applyPicturePresetToEngine(
+    NativePlayer engine,
+    VideoPicturePreset selected,
+    bool Function() current, {
+    bool announce = true,
+  }) async {
     _applyingPicturePreset = true;
     try {
       final scaleRead = _readGpuNextOption(engine, 'scale');
@@ -1172,7 +1231,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       final deband = VideoDebanding.fromEngine(await debandRead);
       if (!current()) return;
       if (scale == null || chroma == null || deband == null) {
-        _showFeedback('当前渲染设置读取不完整，未应用预设');
+        if (announce) {
+          _showFeedback('当前渲染设置读取不完整，未应用预设');
+        }
         return;
       }
       final previous = (scale: scale, chroma: chroma, deband: deband.mpvValue);
@@ -1206,9 +1267,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             VideoPicturePreset.detail => VideoChromaScaling.ewaLanczos,
             _ => VideoChromaScaling.bilinear,
           };
-          _showFeedback('画质预设：${selected.label}');
+          if (announce) _showFeedback('画质预设：${selected.label}');
         case PicturePresetResult.restored:
-          _showFeedback('画质预设未应用，已恢复切换前的设置');
+          if (announce) _showFeedback('画质预设未应用，已恢复切换前的设置');
         case PicturePresetResult.recoveryUnconfirmed:
           _showFeedback('未能完整恢复，请在画质中心核对当前设置');
         case PicturePresetResult.interrupted:
@@ -1223,6 +1284,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (!canControl || activeItem.isAudio || _applyingPicturePreset) return;
     final attempt = _entryAttempt;
     final engine = player.platform;
+    final saved = _readStartupPicturePreset();
     final current = <VideoPictureControl, String?>{};
     if (engine is NativePlayer && nativeSurface) {
       final tone = _currentToneMapping(engine);
@@ -1250,13 +1312,17 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (presetInputs.every((key) => current[key] != null)) {
       current[VideoPictureControl.preset] = '默认、轻量、均衡、细节';
     }
+    final startupPreset = await saved;
     if (!mounted || !canControl || attempt != _entryAttempt) return;
     final option = await _sidePanel<VideoPictureControl>(Builder(builder: (ctx) =>
-        buildPlaybackPictureCenter(ctx, current: current)));
+        buildPlaybackPictureCenter(ctx, current: current,
+          startup: startupPreset)));
     if (option == null || !mounted || !canControl || attempt != _entryAttempt) return;
     switch (option) {
       case VideoPictureControl.preset:
         await _choosePicturePreset();
+      case VideoPictureControl.startup:
+        if (startupPreset != null) await _chooseStartupPicturePreset(startupPreset);
       case VideoPictureControl.tone:
         await _choosePictureSettings();
       case VideoPictureControl.scale:

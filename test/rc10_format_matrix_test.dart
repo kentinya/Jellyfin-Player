@@ -61,9 +61,37 @@ void main() {
       label: 'Dolby Vision P7',
     ),
     (
+      name: 'Dolby Vision P7 Level 6 (dvhe.07.06)',
+      fields: {
+        'DvProfile': 7,
+        'DvLevel': 6,
+        'DvBlSignalCompatibilityId': 6,
+        'ElPresentFlag': 1,
+        'VideoRangeType': 'DOVIWithHDR10'
+      },
+      hdr: true,
+      dolby: true,
+      profile81: false,
+      label: 'Dolby Vision P7 · Level 6',
+    ),
+    (
+      name: 'Dolby Vision P7 Level 7 is not inferred from the BL compatibility ID',
+      fields: {
+        'DvProfile': 7,
+        'DvLevel': 7,
+        'DvBlSignalCompatibilityId': 6,
+        'VideoRangeType': 'DOVIWithHDR10'
+      },
+      hdr: true,
+      dolby: true,
+      profile81: false,
+      label: 'Dolby Vision P7 · Level 7',
+    ),
+    (
       name: 'Dolby Vision P8.1',
       fields: {
         'DvProfile': 8,
+        'DvLevel': 6,
         'DvBlSignalCompatibilityId': 1,
         'ElPresentFlag': 0,
         'VideoRangeType': 'DOVIWithHDR10'

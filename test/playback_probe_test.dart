@@ -32,6 +32,9 @@ void main() {
           MediaTrackInfo(
               type: 'Video',
               codec: 'hevc',
+              dolbyVisionProfile: 7,
+              dvLevel: 6,
+              dvBlSignalCompatibilityId: 6,
               colorTransfer: 'smpte2084',
               width: 3840,
               height: 2160)
@@ -43,6 +46,7 @@ void main() {
     expect(find.text('实时播放诊断'), findsOneWidget);
     expect(find.text('原画优先'), findsOneWidget);
     expect(find.text('SOURCE · 原始媒体'), findsOneWidget);
+    expect(find.text('Dolby Vision P7 · Level 6'), findsOneWidget);
     final unverified = find.text('未验证（渲染目标不等于显示链路信号）');
     await tester.scrollUntilVisible(unverified, 210,
         scrollable: find

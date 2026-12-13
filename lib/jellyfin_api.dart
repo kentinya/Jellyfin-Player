@@ -1068,6 +1068,11 @@ class MediaTrackInfo {
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
     final transfer = (colorTransfer ?? '').toLowerCase();
     if (isDolbyVisionProfile81) return 'Dolby Vision P8.1';
+    // For P7, show the codec level separately from the profile and BL ID.
+    final level = dvLevel;
+    if (dolbyVisionProfile == 7 && level != null && level > 0) {
+      return 'Dolby Vision P7 · Level $level';
+    }
     if (isDolbyVision) return dolbyVisionProfile == null ? 'Dolby Vision' : 'Dolby Vision P$dolbyVisionProfile';
     if (transfer.contains('arib') || transfer.contains('hlg') || range.contains('hlg')) return 'HLG';
     if ((profile ?? '').toLowerCase().contains('hdr10+') || range.contains('hdr10plus') || range.contains('hdr10+')) return 'HDR10+';

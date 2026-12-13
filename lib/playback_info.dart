@@ -295,6 +295,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
                         ? null
                         : '${video.dvVersionMajor}.${video.dvVersionMinor ?? 0}'),
                 _line('DV Profile', video.dolbyVisionProfile),
+                _line('DV Level', (video.dvLevel ?? 0) > 0 ? video.dvLevel : null),
                 _line('DV BL 兼容 ID', video.dvBlSignalCompatibilityId),
                 _line(
                     'DV 基础层',

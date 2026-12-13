@@ -7,6 +7,7 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_chroma_scaling.dart';
 import 'package:jellyfin_universal_player/video_debanding.dart';
 import 'package:jellyfin_universal_player/video_dithering.dart';
+import 'package:jellyfin_universal_player/video_downscaling.dart';
 import 'package:jellyfin_universal_player/video_picture_preset.dart';
 import 'package:jellyfin_universal_player/video_playback_panels.dart';
 import 'package:jellyfin_universal_player/video_tone_mapping.dart';
@@ -118,6 +119,27 @@ void main() {
     final row = find.ancestor(
         of: find.text('HDR 色调映射'), matching: find.byType(ListTile));
     expect(tester.widget<ListTile>(row).enabled, isFalse);
+  });
+
+  test('downscaling restore preserves the baseline and explicit selection', () {
+    expect(VideoDownscaling.original.resolve('custom'), 'custom');
+    expect(VideoDownscaling.selected('hermite', 'hermite', VideoDownscaling.hermite),
+        VideoDownscaling.hermite);
+    expect(VideoDownscaling.selected('hermite', 'mitchell', VideoDownscaling.original),
+        VideoDownscaling.mitchell);
+  });
+
+  testWidgets('downscaling opens an independent, typed choice', (tester) async {
+    VideoDownscaling? chosen;
+    await _open<VideoDownscaling>(
+        tester,
+        (ctx) => buildPlaybackDownscalingPanel(ctx,
+            original: 'hermite', current: 'hermite',
+            lastChoice: VideoDownscaling.original),
+        (value) => chosen = value);
+    await tester.tap(find.text('Mitchell'));
+    await tester.pumpAndSettle();
+    expect(chosen, VideoDownscaling.mitchell);
   });
 
   test('chroma restore retains inheritance and distinguishes unavailable', () {

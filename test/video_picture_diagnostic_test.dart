@@ -14,6 +14,7 @@ void main() {
       }),
       tone: '自动（默认）',
       scale: 'ewa_lanczos',
+      downscale: 'Mitchell',
       chroma: '跟随画面放大',
       deband: '开启',
       dither: '自动',
@@ -21,6 +22,7 @@ void main() {
     expect(text, contains('渲染器：gpu-next'));
     expect(text, contains('HDR 色调映射：自动（默认）'));
     expect(text, contains('画面放大：ewa_lanczos'));
+    expect(text, contains('画面缩小：Mitchell'));
     expect(text, contains('色度重建：跟随画面放大'));
     expect(text, contains('渲染目标传递函数：PQ (ST 2084)'));
     expect(text, contains('渲染丢帧（累计）：0'));

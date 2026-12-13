@@ -9,6 +9,7 @@ import 'playback_preferences.dart';
 import 'playback_probe.dart';
 import 'video_chroma_scaling.dart';
 import 'video_dithering.dart';
+import 'video_downscaling.dart';
 import 'track_labels.dart';
 import 'video_delivery.dart';
 import 'video_picture_geometry.dart';
@@ -64,6 +65,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'decoder-frame-drop-count',
     'tone-mapping',
     'scale',
+    'dscale',
     'options/cscale',
     'deband',
     'dither-depth',
@@ -368,6 +370,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('渲染器', _read('current-vo')),
           _line('色调映射设置', _read('tone-mapping')),
           _line('放大算法设置', _read('scale')),
+          _line('缩小算法设置', VideoDownscaling.settingLabel(_read('dscale'))),
           _line('色度重建设置',
               VideoChromaScaling.settingLabel(_read('options/cscale'))),
           _line('输出抖动设置', VideoDithering.settingLabel(_read('dither-depth'))),

@@ -21,6 +21,7 @@ import 'track_labels.dart';
 import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
+import 'video_downscaling.dart';
 import 'video_decode_recovery.dart';
 import 'video_first_picture.dart';
 import 'video_picture_diagnostic.dart';
@@ -94,6 +95,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _loadedStartupPicturePreset = false;
   static const _picturePresetStore = VideoPicturePresetStore();
   String? _originalUpscaling;
+  String? _originalDownscaling;
+  VideoDownscaling _lastDownscalingChoice = VideoDownscaling.original;
   String? _originalChroma;
   VideoChromaScaling _lastChromaChoice = VideoChromaScaling.original;
   VideoDebanding? _originalDebanding;
@@ -505,6 +508,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final baseline = _originalUpscaling;
     _originalUpscaling = null;
     if (baseline != null) await _setEngineProperty('scale', baseline);
+    final downscaling = _originalDownscaling;
+    _originalDownscaling = null;
+    _lastDownscalingChoice = VideoDownscaling.original;
+    if (downscaling != null) await _setEngineProperty('dscale', downscaling);
     final chroma = _originalChroma;
     _originalChroma = null;
     _lastChromaChoice = VideoChromaScaling.original;
@@ -1016,6 +1023,38 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _chooseDownscaling() async {
+    final engine = player.platform;
+    if (engine is! NativePlayer) return;
+    final attempt = _entryAttempt;
+    bool current() => mounted && canControl && nativeSurface &&
+        attempt == _entryAttempt;
+    final actual = await _readGpuNextOption(engine, 'dscale');
+    if (actual == null || !current()) return;
+    final baseline = _originalDownscaling ?? actual;
+    final choice = await _sidePanel<VideoDownscaling>(Builder(builder: (ctx) =>
+        buildPlaybackDownscalingPanel(ctx,
+          original: baseline, current: actual, lastChoice: _lastDownscalingChoice)));
+    if (choice == null || !current()) return;
+    final requested = choice.resolve(baseline);
+    _originalDownscaling ??= baseline;
+    try {
+      if (requested != actual) {
+        await engine.setProperty('dscale', requested)
+            .timeout(const Duration(seconds: 1));
+        if (await _readGpuNextOption(engine, 'dscale') != requested) {
+          throw StateError('dscale not confirmed');
+        }
+      }
+      if (current()) {
+        _lastDownscalingChoice = choice;
+        _showFeedback('画面缩小：${choice.label}');
+      }
+    } catch (_) {
+      if (current()) _showFeedback('未能确认缩小算法切换');
+    }
+  }
+
   Future<void> _chooseUpscaling() async {
     final engine = player.platform;
     final attempt = _entryAttempt;
@@ -1310,6 +1349,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       nativeSurface: nativeSurface,
       tone: settings[VideoPictureControl.tone],
       scale: settings[VideoPictureControl.scale],
+      downscale: settings[VideoPictureControl.downscale],
       chroma: settings[VideoPictureControl.chroma],
       deband: settings[VideoPictureControl.deband],
       dither: settings[VideoPictureControl.dither],
@@ -1331,12 +1371,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (engine is NativePlayer && nativeSurface) {
       final tone = _currentToneMapping(engine);
       final scale = _readGpuNextOption(engine, 'scale');
+      final downscale = _readGpuNextOption(engine, 'dscale');
       final chroma = _readGpuNextChroma(engine);
       final deband = _readGpuNextOption(engine, 'deband');
       final dither = _readGpuNextOption(engine, 'dither-depth');
       current.addAll({
         VideoPictureControl.tone: (await tone)?.label,
         VideoPictureControl.scale: await scale,
+        VideoPictureControl.downscale: VideoDownscaling.settingLabel(await downscale),
         VideoPictureControl.chroma: VideoChromaScaling.settingLabel(await chroma),
         VideoPictureControl.deband: switch (VideoDebanding.fromEngine(await deband)) {
           VideoDebanding.on => '开启',
@@ -1371,6 +1413,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         await _choosePictureSettings();
       case VideoPictureControl.scale:
         await _chooseUpscaling();
+      case VideoPictureControl.downscale:
+        await _chooseDownscaling();
       case VideoPictureControl.chroma:
         await _chooseChromaScaling();
       case VideoPictureControl.deband:

@@ -9,6 +9,7 @@ import 'track_labels.dart';
 import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
+import 'video_downscaling.dart';
 import 'video_picture_preset.dart';
 import 'video_tone_mapping.dart';
 import 'video_upscaling.dart';
@@ -279,6 +280,7 @@ enum VideoPictureControl {
   startup('下次播放预设', Icons.bookmark_border_rounded),
   tone('HDR 色调映射', Icons.tonality_rounded),
   scale('画面放大', Icons.zoom_in_rounded),
+  downscale('画面缩小', Icons.zoom_out_rounded),
   chroma('色度重建', Icons.color_lens_outlined),
   deband('去色带', Icons.gradient_rounded),
   dither('输出抖动', Icons.grain_rounded);
@@ -312,6 +314,7 @@ Widget buildPlaybackPictureCenter(
         VideoPictureControl.tone,
         VideoPictureControl.scale,
         VideoPictureControl.chroma,
+        VideoPictureControl.downscale,
       ])
         _pictureControlTile(ctx, option, current[option]),
       _trackSection('渐变处理'),
@@ -390,6 +393,26 @@ Widget buildPlaybackPicturePanel(
               selected: option == current,
               onTap: () async => Navigator.pop(ctx, option)),
       ],
+    ]);
+
+Widget buildPlaybackDownscalingPanel(
+  BuildContext ctx, {
+  required String original,
+  required String current,
+  required VideoDownscaling lastChoice,
+}) =>
+    _trackSheet(ctx, title: '画面缩小', subtitle: '仅本次播放', children: [
+      const ListTile(
+        title: Text('只调整缩小算法'),
+        subtitle: Text('当视频画面区域小于送入渲染器的画面时对比。不会更改屏幕分辨率。'),
+      ),
+      for (final choice in VideoDownscaling.values)
+        _trackOption(ctx,
+            title: choice.label,
+            detail: choice.description,
+            icon: Icons.zoom_out_rounded,
+            selected: choice == VideoDownscaling.selected(original, current, lastChoice),
+            onTap: () => Navigator.pop(ctx, choice)),
     ]);
 
 Widget buildPlaybackUpscalingPanel(

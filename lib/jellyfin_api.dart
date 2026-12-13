@@ -285,6 +285,64 @@ class JellyfinApi {
         .toList();
   }
 
+  /// Scoped, server-sorted pages rather than filtering the first mixed 500 items.
+  Future<SearchPage> fetchVideoLibraryPage({
+    required VideoLibraryKind kind,
+    VideoLibraryOrder order = VideoLibraryOrder.title,
+    int startIndex = 0,
+    int limit = 48,
+    bool? played,
+    String? genreId,
+    bool count = true,
+  }) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    if (startIndex < 0 || limit < 1 || limit > 100) {
+      throw ArgumentError('无效的影视分页参数');
+    }
+    final result = await _request('Users/$id/Items', query: {
+      'Recursive': 'true',
+      'IncludeItemTypes': kind.apiName,
+      'SortBy': order.sortBy,
+      'SortOrder': order.sortOrder,
+      'StartIndex': '$startIndex',
+      'Limit': '$limit',
+      'EnableUserData': 'true',
+      'EnableTotalRecordCount': '$count',
+      'Fields': 'Overview,ProductionYear,RunTimeTicks,Genres',
+      if (kind == VideoLibraryKind.movie && played != null)
+        'IsPlayed': '$played',
+      if (kind == VideoLibraryKind.movie && genreId != null)
+        'GenreIds': genreId,
+      if (kind == VideoLibraryKind.episode)
+        'IsMissing': 'false',
+    });
+    final raw = result['Items'];
+    if (raw is! List) {
+      throw const JellyfinApiException('服务器未返回影视列表',
+        kind: JellyfinFailureKind.invalidResponse);
+    }
+    return SearchPage(
+      items: _itemsFromResponse(result)
+          .where((item) => item.type == kind.apiName).toList(),
+      total: count ? (result['TotalRecordCount'] as num?)?.toInt() : null,
+      receivedCount: raw.length,
+    );
+  }
+
+  Future<List<JellyfinItem>> fetchMovieGenres() async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final result = await _request('Genres', query: {
+      'UserId': id,
+      'IncludeItemTypes': 'Movie',
+      'SortBy': 'SortName',
+      'SortOrder': 'Ascending',
+      'EnableImages': 'false',
+    });
+    return _itemsFromResponse(result);
+  }
+
   /// Browse music independently of the mixed, capped home listing.
   Future<SearchPage> fetchMusicPage({required String type,
       int startIndex = 0, int limit = 60}) async {
@@ -852,6 +910,20 @@ class PlaybackPlan {
   bool get isDolbyVisionProfile81 => videoTrack?.isDolbyVisionProfile81 ?? false;
   String get displayName =>
       "$name${container == null ? '' : ' · $container'}${bitrate == null ? '' : ' · ${(bitrate! / 1000000).toStringAsFixed(1)} Mbps'}";
+}
+
+enum VideoLibraryKind {
+  movie('Movie'), series('Series'), episode('Episode');
+  const VideoLibraryKind(this.apiName);
+  final String apiName;
+}
+
+enum VideoLibraryOrder {
+  title('SortName', 'Ascending'),
+  added('DateCreated,SortName', 'Descending,Ascending'),
+  year('ProductionYear,SortName', 'Descending,Ascending');
+  const VideoLibraryOrder(this.sortBy, this.sortOrder);
+  final String sortBy, sortOrder;
 }
 
 /// A page of search results; total can be unknown on older server versions.

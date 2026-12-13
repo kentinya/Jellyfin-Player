@@ -1,34 +1,35 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import 'cinema_palette.dart';
 import 'jellyfin_api.dart';
+import 'screen_library_data.dart';
 
 enum MovieShelfFilter {
-  all('全部'),
-  unwatched('未看'),
-  watched('已看');
+  all('全部', null),
+  unwatched('未看', false),
+  watched('已看', true);
 
-  const MovieShelfFilter(this.label);
+  const MovieShelfFilter(this.label, this.played);
   final String label;
+  final bool? played;
 }
 
-enum MovieShelfOrder {
-  library('媒体库顺序'),
-  year('发行年份');
+const _movieOrders = {
+  VideoLibraryOrder.added: '最近入库',
+  VideoLibraryOrder.year: '发行年份',
+  VideoLibraryOrder.title: '片名',
+};
 
-  const MovieShelfOrder(this.label);
-  final String label;
-}
-
-/// No changes to fetching, navigation, or player ownership. The same items
-/// are presented as a watch hub, movie shelf, or series shelf.
+/// Shared studio styling, with different tasks for home, films, and series.
 class ScreenLibraryView extends StatefulWidget {
   const ScreenLibraryView({
     super.key,
     required this.tab,
     required this.api,
-    required this.items,
+    required this.refreshRevision,
     required this.resume,
     required this.upNext,
     required this.onOpen,
@@ -39,7 +40,8 @@ class ScreenLibraryView extends StatefulWidget {
 
   final int tab;
   final JellyfinApi api;
-  final List<JellyfinItem> items, resume, upNext;
+  final int refreshRevision;
+  final List<JellyfinItem> resume, upNext;
   final ValueChanged<JellyfinItem> onOpen, onPlay;
   final ValueChanged<int> onNavigate;
   final String? warning;
@@ -50,8 +52,126 @@ class ScreenLibraryView extends StatefulWidget {
 
 class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   MovieShelfFilter filter = MovieShelfFilter.all;
-  MovieShelfOrder order = MovieShelfOrder.library;
+  VideoLibraryOrder order = VideoLibraryOrder.added;
   static const _left = 28.0;
+  static const _pageSize = 48;
+  String? genre;
+  List<JellyfinItem> genres = [];
+  bool genreFailed = false;
+
+  Future<List<JellyfinItem>>? recentMovies;
+  Future<List<JellyfinItem>>? recentEpisodes;
+  List<JellyfinItem> catalog = [];
+  int offset = 0;
+  int? total;
+  bool more = false;
+  bool loading = false;
+  String? catalogError;
+  int _generation = 0;
+  int _genreGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTab();
+  }
+
+  @override
+  void didUpdateWidget(ScreenLibraryView old) {
+    super.didUpdateWidget(old);
+    if (old.tab != widget.tab ||
+        old.refreshRevision != widget.refreshRevision ||
+        !identical(old.api, widget.api)) {
+      ++_generation;
+      ++_genreGeneration;
+      _loadTab();
+    }
+  }
+
+  void _loadTab() {
+    if (widget.tab == 0) {
+      recentMovies = _recent(VideoLibraryKind.movie);
+      recentEpisodes = _recent(VideoLibraryKind.episode);
+    } else {
+      unawaited(_loadCatalog(reset: true));
+      if (widget.tab == 1) unawaited(_loadGenres());
+    }
+  }
+
+  Future<List<JellyfinItem>> _recent(VideoLibraryKind kind) async {
+    final page = await widget.api.fetchVideoLibraryPage(
+      kind: kind,
+      order: VideoLibraryOrder.added,
+      limit: kind == VideoLibraryKind.movie ? 12 : 60,
+      count: false,
+    );
+    return kind == VideoLibraryKind.episode
+        ? groupRecentEpisodes(page.items).take(12).toList()
+        : page.items;
+  }
+
+  Future<void> _loadGenres() async {
+    final version = ++_genreGeneration;
+    try {
+      final result = await widget.api.fetchMovieGenres();
+      if (mounted && version == _genreGeneration && widget.tab == 1) {
+        setState(() {
+          genres = result;
+          genreFailed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted && version == _genreGeneration && widget.tab == 1) {
+        setState(() => genreFailed = true);
+      }
+    }
+  }
+
+  Future<void> _loadCatalog({required bool reset}) async {
+    if (widget.tab == 0 || (!reset && (loading || !more))) return;
+    final version = ++_generation;
+    final isMovie = widget.tab == 1;
+    final start = reset ? 0 : offset;
+    setState(() {
+      if (reset) {
+        offset = 0;
+        total = null;
+        catalog = [];
+        more = false;
+      }
+      loading = true;
+      catalogError = null;
+    });
+    try {
+      final page = await widget.api.fetchVideoLibraryPage(
+        kind: isMovie ? VideoLibraryKind.movie : VideoLibraryKind.series,
+        order: isMovie ? order : VideoLibraryOrder.title,
+        startIndex: start,
+        limit: _pageSize,
+        genreId: isMovie ? genre : null,
+        played: isMovie ? filter.played : null,
+      );
+      if (!mounted || version != _generation) return;
+      setState(() {
+        final seen = catalog.map((item) => item.id).toSet();
+        final fresh = page.items.where((item) => seen.add(item.id)).toList();
+        catalog = [...catalog, ...fresh];
+        final received = page.receivedCount ?? page.items.length;
+        offset = start + received;
+        total = page.total ?? total;
+        more = received > 0 &&
+            (fresh.isNotEmpty || start == 0) &&
+            (total != null ? offset < total! : received >= _pageSize);
+        loading = false;
+      });
+    } catch (_) {
+      if (!mounted || version != _generation) return;
+      setState(() {
+        loading = false;
+        catalogError = '片库加载失败';
+      });
+    }
+  }
 
   Widget _block(Widget child) => SliverPadding(
         padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
@@ -60,34 +180,11 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
 
   @override
   Widget build(BuildContext context) {
-    final movies = widget.items.where((item) => item.type == 'Movie').toList();
-    final series = widget.items.where((item) => item.type == 'Series').toList();
-    final resume = widget.resume
-        .where((i) => i.type == 'Movie' || i.type == 'Episode')
+    final watching = buildSeriesWatchShelf(widget.resume, widget.upNext);
+    final resumedMovies = widget.resume
+        .where((item) => item.type == 'Movie' && !item.played)
         .toList();
-    final next = widget.upNext
-        .where((i) =>
-            i.type == 'Episode' &&
-            !resume.any((r) =>
-                r.id == i.id ||
-                (r.seriesId != null && r.seriesId == i.seriesId)))
-        .toList();
-    final seriesWatch = [...resume.where((i) => i.type == 'Episode'), ...next];
-    final filtered = movies
-        .where((item) => switch (filter) {
-              MovieShelfFilter.all => true,
-              MovieShelfFilter.unwatched => !item.played,
-              MovieShelfFilter.watched => item.played,
-            })
-        .toList();
-    if (order == MovieShelfOrder.year) {
-      filtered.sort((a, b) {
-        final year = (b.year ?? -1).compareTo(a.year ?? -1);
-        if (year != 0) return year;
-        final name = a.name.compareTo(b.name);
-        return name != 0 ? name : a.id.compareTo(b.id);
-      });
-    }
+    final continueWatching = [...resumedMovies, ...watching].take(12).toList();
 
     return CustomScrollView(
       key: PageStorageKey('screen-library-${widget.tab}'),
@@ -96,101 +193,216 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
           if (widget.warning != null)
             _block(Text(widget.warning!,
                 style: const TextStyle(color: Colors.amber))),
-          if (resume.isNotEmpty)
-            _row('继续观看', resume.take(12).toList(), wide: true, canPlay: true),
-          if (next.isNotEmpty)
-            _row('接下来追', next.take(12).toList(), wide: true, canPlay: true),
-          if (movies.isNotEmpty)
-            _row('逛电影库', movies.take(12).toList(),
-                onAll: () => widget.onNavigate(1)),
-          if (series.isNotEmpty)
-            _row('逛剧集库', series.take(12).toList(),
-                wide: true, onAll: () => widget.onNavigate(2)),
-          if (movies.isEmpty &&
-              series.isEmpty &&
-              resume.isEmpty &&
-              next.isEmpty)
-            _block(const _Empty('还没有可浏览的影视内容')),
+          if (continueWatching.isNotEmpty)
+            _row('继续观看', continueWatching, wide: true, canPlay: true),
+          _recentShelf('最近入库 · 电影', recentMovies,
+              onAll: () => widget.onNavigate(1)),
+          _recentShelf('最近入库 · 剧集', recentEpisodes,
+              wide: true, onAll: () => widget.onNavigate(2), newEpisodes: true),
         ] else if (widget.tab == 1) ...[
-          _block(Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              for (final option in MovieShelfFilter.values)
-                ChoiceChip(
-                    label: Text(option.label),
-                    selected: filter == option,
-                    onSelected: (_) => setState(() => filter = option)),
-              const SizedBox(width: 4),
-              PopupMenuButton<MovieShelfOrder>(
-                tooltip: '电影排序',
-                initialValue: order,
-                onSelected: (value) => setState(() => order = value),
-                itemBuilder: (_) => [
-                  for (final value in MovieShelfOrder.values)
-                    PopupMenuItem(value: value, child: Text(value.label)),
-                ],
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    const Icon(Icons.sort_rounded, size: 16),
-                    const SizedBox(width: 6),
-                    Text(order.label),
-                  ]),
-                ),
-              ),
-            ],
-          )),
-          _block(_ShelfTitle('电影海报墙', detail: '${filtered.length} 部')),
-          if (filtered.isNotEmpty)
-            _grid(filtered, wide: false)
-          else
-            _block(_Empty(movies.isEmpty ? '电影库暂无内容' : '没有符合筛选条件的电影')),
+          _block(_movieOptions()),
+          _block(_ShelfTitle('电影海报墙', detail: _catalogCount)),
+          ..._catalogSlivers(wide: false),
         ] else ...[
-          if (seriesWatch.isNotEmpty)
-            _row('接下来追', seriesWatch.take(12).toList(),
-                wide: true, canPlay: true),
-          _block(_ShelfTitle('剧集目录', detail: '${series.length} 部')),
-          if (series.isNotEmpty)
-            _grid(series, wide: true)
-          else
-            _block(const _Empty('剧集库暂无内容')),
+          if (watching.isNotEmpty)
+            _row('接下来追', watching.take(12).toList(), wide: true, canPlay: true),
+          _block(_ShelfTitle('剧集目录', detail: _catalogCount)),
+          ..._catalogSlivers(wide: true),
         ],
       ],
     );
   }
+
+  String? get _catalogCount => total == null ? null : '$total 部';
+
+  Widget _movieOptions() => Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          for (final option in MovieShelfFilter.values)
+            ChoiceChip(
+              label: Text(option.label),
+              selected: filter == option,
+              onSelected: (_) {
+                if (filter == option) return;
+                filter = option;
+                unawaited(_loadCatalog(reset: true));
+              },
+            ),
+          const SizedBox(width: 4),
+          PopupMenuButton<VideoLibraryOrder>(
+            tooltip: '电影排序',
+            initialValue: order,
+            onSelected: (value) {
+              if (order == value) return;
+              order = value;
+              unawaited(_loadCatalog(reset: true));
+            },
+            itemBuilder: (_) => [
+              for (final option in _movieOrders.entries)
+                PopupMenuItem(value: option.key, child: Text(option.value)),
+            ],
+            child: _menuLabel(Icons.sort_rounded, _movieOrders[order]!),
+          ),
+          if (genres.isNotEmpty)
+            PopupMenuButton<String>(
+              tooltip: '电影类型',
+              initialValue: genre ?? '',
+              onSelected: (value) {
+                final next = value.isEmpty ? null : value;
+                if (genre == next) return;
+                genre = next;
+                unawaited(_loadCatalog(reset: true));
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: '', child: Text('所有类型')),
+                for (final item in genres)
+                  PopupMenuItem(value: item.id, child: Text(item.name)),
+              ],
+              child: _menuLabel(
+                  Icons.tune_rounded,
+                  genres.where((item) => item.id == genre).firstOrNull?.name ??
+                      '所有类型'),
+            )
+          else if (genreFailed)
+            TextButton(onPressed: _loadGenres, child: const Text('重试加载类型')),
+        ],
+      );
+
+  Widget _menuLabel(IconData icon, String name) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 16),
+          const SizedBox(width: 6),
+          ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 150),
+              child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+        ]),
+      );
+
+  List<Widget> _catalogSlivers({required bool wide}) => [
+        if (catalog.isNotEmpty) _grid(catalog, wide: wide),
+        if (loading)
+          _block(const Center(
+              child: Padding(
+                  padding: EdgeInsets.all(14),
+                  child: CircularProgressIndicator())))
+        else if (catalogError != null)
+          _block(Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                  onPressed: () => _loadCatalog(reset: catalog.isEmpty),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('片库加载失败，重试'))))
+        else if (catalog.isEmpty)
+          _block(_Empty(wide ? '剧集库暂无内容' : '没有符合条件的电影'))
+        else if (more)
+          _block(Center(
+              child: TextButton.icon(
+                  onPressed: () => _loadCatalog(reset: false),
+                  icon: const Icon(Icons.expand_more),
+                  label: const Text('加载更多')))),
+      ];
+
+  Widget _recentShelf(
+    String title,
+    Future<List<JellyfinItem>>? future, {
+    required VoidCallback onAll,
+    bool wide = false,
+    bool newEpisodes = false,
+  }) =>
+      SliverToBoxAdapter(
+        child: FutureBuilder<List<JellyfinItem>>(
+          future: future,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.done &&
+                !snapshot.hasError) {
+              final items = snapshot.data ?? const [];
+              if (items.isEmpty) {
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _ShelfTitle(title, onAll: onAll),
+                        const SizedBox(height: 8),
+                        const _Empty('暂无最近入库内容'),
+                      ]),
+                );
+              }
+              return _shelf(title, items,
+                  onAll: onAll, wide: wide, newEpisodes: newEpisodes);
+            }
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _ShelfTitle(title, onAll: onAll),
+                    if (snapshot.hasError)
+                      TextButton.icon(
+                        onPressed: () => setState(() {
+                          if (newEpisodes) {
+                            recentEpisodes = _recent(VideoLibraryKind.episode);
+                          } else {
+                            recentMovies = _recent(VideoLibraryKind.movie);
+                          }
+                        }),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('加载失败，重试'),
+                      )
+                    else
+                      const LinearProgressIndicator(minHeight: 2),
+                  ]),
+            );
+          },
+        ),
+      );
 
   Widget _row(
     String title,
     List<JellyfinItem> items, {
     bool wide = false,
     bool canPlay = false,
-    VoidCallback? onAll,
   }) =>
-      _block(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _ShelfTitle(title, onAll: onAll),
-        const SizedBox(height: 12),
-        LayoutBuilder(builder: (context, size) {
-          final width = wide
-              ? (size.maxWidth * .45).clamp(148.0, 288.0).toDouble()
-              : 122.0;
-          return SizedBox(
-            height: width / (wide ? 16 / 9 : 2 / 3) + 50,
-            child: ListView.separated(
-              key: PageStorageKey('shelf-${widget.tab}-$title'),
-              scrollDirection: Axis.horizontal,
-              itemCount: items.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 14),
-              itemBuilder: (_, index) => SizedBox(
-                width: width,
-                child: _tile(items[index], wide: wide, canPlay: canPlay),
-              ),
-            ),
-          );
-        }),
-      ]));
+      SliverToBoxAdapter(
+          child: _shelf(title, items, wide: wide, canPlay: canPlay));
+
+  Widget _shelf(
+    String title,
+    List<JellyfinItem> items, {
+    bool wide = false,
+    bool canPlay = false,
+    VoidCallback? onAll,
+    bool newEpisodes = false,
+  }) =>
+      Padding(
+          padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            _ShelfTitle(title, onAll: onAll),
+            const SizedBox(height: 12),
+            LayoutBuilder(builder: (context, size) {
+              final width = wide
+                  ? (size.maxWidth * .45).clamp(148.0, 288.0).toDouble()
+                  : 122.0;
+              return SizedBox(
+                height: width / (wide ? 16 / 9 : 2 / 3) + 50,
+                child: ListView.separated(
+                  key: PageStorageKey('shelf-${widget.tab}-$title'),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: items.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 14),
+                  itemBuilder: (_, index) => SizedBox(
+                    width: width,
+                    child: _tile(items[index],
+                        wide: wide, canPlay: canPlay, newEpisode: newEpisodes),
+                  ),
+                ),
+              );
+            }),
+          ]));
 
   Widget _grid(List<JellyfinItem> items, {required bool wide}) => SliverPadding(
         padding: const EdgeInsets.fromLTRB(_left, 0, _left, 28),
@@ -212,12 +424,16 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
         }),
       );
 
-  Widget _tile(JellyfinItem item, {required bool wide, bool canPlay = false}) =>
+  Widget _tile(JellyfinItem item,
+          {required bool wide,
+          bool canPlay = false,
+          bool newEpisode = false}) =>
       _ShelfTile(
           key: ValueKey(item.id),
           item: item,
           api: widget.api,
           wide: wide,
+          newEpisode: newEpisode,
           onOpen: () => widget.onOpen(item),
           onPlay: canPlay ? () => widget.onPlay(item) : null);
 }
@@ -260,10 +476,12 @@ class _ShelfTile extends StatelessWidget {
       required this.api,
       required this.wide,
       required this.onOpen,
+      this.newEpisode = false,
       this.onPlay});
   final JellyfinItem item;
   final JellyfinApi api;
   final bool wide;
+  final bool newEpisode;
   final VoidCallback onOpen;
   final VoidCallback? onPlay;
 
@@ -273,7 +491,8 @@ class _ShelfTile extends StatelessWidget {
         item.type == 'Episode' && item.seriesName?.isNotEmpty == true;
     final title = showEpisode ? item.seriesName! : item.name;
     final details = <String>[
-      if (item.type == 'Episode') item.subtitle,
+      if (item.type == 'Episode')
+        episodeShelfDetail(item, prefix: newEpisode ? '新入库' : null),
       if (item.year != null && item.type != 'Episode') '${item.year}',
       if (!wide && item.communityRating != null)
         '★ ${item.communityRating!.toStringAsFixed(1)}',

@@ -1,14 +1,29 @@
+import 'dart:async';
+import 'dart:convert';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/screen_library_data.dart';
 import 'package:jellyfin_universal_player/screen_library_view.dart';
 
-const first = JellyfinItem(
-    id: 'first', name: 'Title older', type: 'Movie', year: 2002, played: true);
-const second =
-    JellyfinItem(id: 'second', name: 'Title newer', type: 'Movie', year: 2024);
-const series = JellyfinItem(id: 'series', name: 'Show title', type: 'Series');
+const older = {
+  'Id': 'older',
+  'Name': 'Older entry',
+  'Type': 'Movie',
+  'ProductionYear': 2002,
+  'UserData': {'Played': true}
+};
+const newer = {
+  'Id': 'newer',
+  'Name': 'Newer entry',
+  'Type': 'Movie',
+  'ProductionYear': 2024
+};
+const show = {'Id': 'series', 'Name': 'Show title', 'Type': 'Series'};
 const resume = JellyfinItem(
     id: 'e1',
     name: 'First episode',
@@ -17,17 +32,17 @@ const resume = JellyfinItem(
     seriesName: 'Show title',
     parentIndexNumber: 1,
     indexNumber: 1,
-    playbackPositionTicks: 200,
-    runTimeTicks: 500);
-const sameShow = JellyfinItem(
+    playbackPositionTicks: 4200000000,
+    runTimeTicks: 15000000000);
+const duplicate = JellyfinItem(
     id: 'e2',
-    name: 'Other episode',
+    name: 'Later episode',
     type: 'Episode',
     seriesId: 'series',
     seriesName: 'Show title',
     parentIndexNumber: 1,
     indexNumber: 2);
-const upNext = JellyfinItem(
+const next = JellyfinItem(
     id: 'e3',
     name: 'Next episode',
     type: 'Episode',
@@ -36,17 +51,66 @@ const upNext = JellyfinItem(
     parentIndexNumber: 2,
     indexNumber: 3);
 
+http.Response page(List<Map<String, Object?>> data, [int? total]) =>
+    http.Response(
+        jsonEncode({'Items': data, 'TotalRecordCount': total ?? data.length}),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'});
+
 void main() {
   late JellyfinApi api;
-  setUp(() =>
-      api = JellyfinApi(deviceId: 'test')..setServer('https://example.test'));
+  late List<http.Request> requests;
+  late Future<http.Response> Function(http.Request) respond;
+  setUp(() {
+    requests = [];
+    respond = (r) async {
+      final q = r.url.queryParameters;
+      if (r.url.path.endsWith('/Genres')) {
+        return page([
+          {'Id': 'sci-fi', 'Name': '科幻', 'Type': 'Genre'},
+        ]);
+      }
+      if (q['IncludeItemTypes'] == 'Episode') {
+        Map<String, Object?> episode(String id, String seriesId, int number) =>
+            {
+              'Id': id,
+              'SeriesId': seriesId,
+              'SeriesName': 'Series $seriesId',
+              'Type': 'Episode',
+              'IndexNumber': number,
+              'ParentIndexNumber': 1,
+            };
+        return page([
+          episode('recent', 'A', 8),
+          episode('repeated', 'A', 7),
+          episode('different', 'B', 2)
+        ]);
+      }
+      if (q['IncludeItemTypes'] == 'Series') return page([show]);
+      if (q['IsPlayed'] == 'false' || q['GenreIds'] == 'sci-fi') {
+        return page([newer]);
+      }
+      if (q['SortBy'] == 'ProductionYear,SortName') return page([newer, older]);
+      return page([older, newer]);
+    };
+    api = JellyfinApi(
+        deviceId: 'test',
+        client: MockClient((r) {
+          requests.add(r);
+          return respond(r);
+        }))
+      ..restoreSession(
+          serverUrl: 'https://example.test/jellyfin',
+          savedToken: 'test-token',
+          savedUserId: 'user',
+          savedUsername: 'test');
+  });
   tearDown(() => api.dispose());
 
   Widget screen(
     int tab, {
-    List<JellyfinItem> items = const [first, second, series],
-    List<JellyfinItem> watch = const [resume],
-    List<JellyfinItem> next = const [sameShow, upNext],
+    List<JellyfinItem> resumed = const [resume],
+    List<JellyfinItem> upNext = const [duplicate, next],
     ValueChanged<JellyfinItem>? onOpen,
     ValueChanged<JellyfinItem>? onPlay,
     ValueChanged<int>? onNavigate,
@@ -56,66 +120,133 @@ void main() {
               body: ScreenLibraryView(
         tab: tab,
         api: api,
-        items: items,
-        resume: watch,
-        upNext: next,
+        refreshRevision: 0,
+        resume: resumed,
+        upNext: upNext,
         onOpen: onOpen ?? (_) {},
         onPlay: onPlay ?? (_) {},
         onNavigate: onNavigate ?? (_) {},
       )));
 
-  testWidgets('home resumes the episode and links to the separate movie shelf',
+  test('series watch prioritizes a resume and displays real remaining time',
+      () {
+    expect(buildSeriesWatchShelf([resume, duplicate], [duplicate, next]),
+        [resume, next]);
+    expect(episodeShelfDetail(resume), '第 1 季 · 第 1 集 · 剩 18 分钟');
+    expect(episodeShelfDetail(next), '第 2 季 · 第 3 集');
+    expect(groupRecentEpisodes([duplicate, resume, next]), [duplicate, next]);
+  });
+
+  testWidgets(
+      'home uses server DateCreated and groups recent episodes separately',
       (tester) async {
     JellyfinItem? played;
     int? tab;
     await tester.pumpWidget(
         screen(0, onPlay: (item) => played = item, onNavigate: (i) => tab = i));
+    await tester.pumpAndSettle();
     expect(find.text('继续观看'), findsOneWidget);
-    expect(find.text('接下来追'), findsOneWidget);
-    expect(find.text(sameShow.subtitle), findsNothing);
+    expect(find.byTooltip('继续播放 Show title'), findsOneWidget);
     await tester.tap(find.byTooltip('继续播放 Show title'));
     expect(played, resume);
-    await tester.scrollUntilVisible(find.text('逛电影库'), 220,
+    expect(requests.map((r) => r.url.queryParameters['IncludeItemTypes']),
+        unorderedEquals(['Movie', 'Episode']));
+    expect(
+        requests.every((r) =>
+            r.url.queryParameters['SortBy'] == 'DateCreated,SortName' &&
+            r.url.queryParameters['SortOrder'] == 'Descending,Ascending' &&
+            r.url.path == '/jellyfin/Users/user/Items'),
+        isTrue);
+    await tester.scrollUntilVisible(find.text('最近入库 · 电影'), 200,
         scrollable: find.byType(Scrollable).first);
-    final link = find.text('查看全部').first;
-    await tester.ensureVisible(link);
-    await tester.tap(link);
+    final movies = find.text('查看全部').first;
+    await tester.ensureVisible(movies);
+    await tester.tap(movies);
     expect(tab, 1);
+    await tester.scrollUntilVisible(find.text('Series A'), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Series A'), findsOneWidget);
+    expect(find.text('新入库 · 第 1 季 · 第 8 集'), findsOneWidget);
+    expect(find.text('新入库 · 第 1 季 · 第 7 集'), findsNothing);
   });
 
-  testWidgets('movies filter watched status and sort by release year',
+  testWidgets('movie filters and sorting reach the server together',
       (tester) async {
     await tester.pumpWidget(screen(1));
+    await tester.pumpAndSettle();
     expect(find.text('Show title'), findsNothing);
     await tester.tap(find.widgetWithText(ChoiceChip, '未看'));
-    await tester.pump();
-    expect(find.text('Title older'), findsNothing);
-    expect(find.text('Title newer'), findsOneWidget);
-    await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
-    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('Older entry'), findsNothing);
+    await tester.tap(find.byTooltip('电影类型'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('科幻'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('电影排序'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('发行年份'));
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(find.text('Title newer')).dx,
-        lessThan(tester.getTopLeft(find.text('Title older')).dx));
+    final q = requests.last.url.queryParameters;
+    expect(q['IsPlayed'], 'false');
+    expect(q['GenreIds'], 'sci-fi');
+    expect(q['SortBy'], 'ProductionYear,SortName');
+    expect(q['StartIndex'], '0');
+    expect(find.text('Newer entry'), findsOneWidget);
   });
 
-  testWidgets('series resumes the current episode and opens series cards',
+  testWidgets('catalog pages use the server offset without repeating cards',
       (tester) async {
+    respond = (r) async {
+      if (r.url.path.endsWith('/Genres')) return page([]);
+      return r.url.queryParameters['StartIndex'] == '0'
+          ? page([older], 2)
+          : page([newer], 2);
+    };
+    await tester.pumpWidget(screen(1));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('加载更多'));
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(requests.last.url.queryParameters['StartIndex'], '1');
+    expect(find.text('Older entry'), findsOneWidget);
+    expect(find.text('Newer entry'), findsOneWidget);
+    expect(find.text('加载更多'), findsNothing);
+  });
+
+  testWidgets('switching tabs ignores older in-flight catalog responses',
+      (tester) async {
+    final movies = Completer<http.Response>();
+    respond = (r) async {
+      if (r.url.path.endsWith('/Genres')) return page([]);
+      if (r.url.queryParameters['IncludeItemTypes'] == 'Movie') {
+        return movies.future;
+      }
+      return page([show]);
+    };
     JellyfinItem? opened;
+    await tester.pumpWidget(screen(1));
+    await tester.pump();
     await tester.pumpWidget(screen(2, onOpen: (i) => opened = i));
-    expect(find.text('Title older'), findsNothing);
-    expect(find.byTooltip('继续播放 Show title'), findsOneWidget);
+    await tester.pumpAndSettle();
+    movies.complete(page([older]));
+    await tester.pumpAndSettle();
+    expect(find.text('Older entry'), findsNothing);
+    expect(find.text('第 1 季 · 第 1 集 · 剩 18 分钟'), findsOneWidget);
     final card = find.byKey(const ValueKey('series'));
     await tester.ensureVisible(card);
     await tester.tap(card);
-    expect(opened, series);
+    expect(opened?.id, 'series');
   });
 
-  testWidgets('empty home has an explicit empty state', (tester) async {
-    await tester.pumpWidget(screen(0, items: [], watch: [], next: []));
-    expect(find.text('还没有可浏览的影视内容'), findsOneWidget);
-    expect(tester.takeException(), isNull);
+  testWidgets('recent shelf failure does not block the other shelf',
+      (tester) async {
+    final original = respond;
+    respond = (r) => r.url.queryParameters['IncludeItemTypes'] == 'Movie'
+        ? Future.value(http.Response('', 400))
+        : original(r);
+    await tester.pumpWidget(screen(0, resumed: [], upNext: []));
+    await tester.pumpAndSettle();
+    expect(find.text('加载失败，重试'), findsOneWidget);
+    expect(find.text('最近入库 · 剧集'), findsOneWidget);
   });
 }

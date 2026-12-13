@@ -93,7 +93,10 @@ void main() {
       if (request.url.path.endsWith('/Resume')) {
         return _page([_item('movie-1', 'Resume Movie', 'Movie')], 1);
       }
-      if (request.url.path.endsWith('/Items')) catalogRequests++;
+      if (request.url.path.endsWith('/Items') &&
+          !request.url.queryParameters.containsKey('StartIndex')) {
+        catalogRequests++;
+      }
       return _page([], 0);
     }));
     JellyfinItem? opened;
@@ -111,10 +114,7 @@ void main() {
       stopMusic: () async {},
     )));
     await tester.pumpAndSettle();
-    final resume = find.descendant(
-      of: find.byWidgetPredicate((w) => w is FilledButton),
-      matching: find.text('继续观看'),
-    );
+    final resume = find.byTooltip('播放 Resume Movie');
     await tester.tap(resume);
     await tester.pumpAndSettle();
     expect(opened?.id, 'movie-1');

@@ -47,6 +47,7 @@ class _LibraryPageState extends State<LibraryPage> {
   late final api = widget.api ?? JellyfinApi();
   SessionStore get sessions => widget.sessionStore;
   int _musicRevision = 0;
+  int _videoLibraryRevision = 0;
   bool rememberLogin = true;
   bool restoring = true;
   final server = TextEditingController(text: 'http://localhost:8096');
@@ -86,8 +87,8 @@ class _LibraryPageState extends State<LibraryPage> {
           savedUsername: saved.username);
       server.text = saved.serverUrl;
       username.text = saved.username;
-      final items =
-          await api.fetchItems(); // Reject stale tokens before opening UI.
+      final items = await api.fetchItems(
+          limit: 1); // Reject stale tokens before opening UI.
       if (mounted) setState(() => library = items);
       await _loadDashboard();
     } on JellyfinApiException catch (e) {
@@ -150,7 +151,7 @@ class _LibraryPageState extends State<LibraryPage> {
     try {
       api.setServer(server.text);
       await api.login(username.text.trim(), password.text);
-      final items = await api.fetchItems();
+      final items = await api.fetchItems(limit: 1);
       try {
         if (rememberLogin) {
           await sessions.save(SavedSession(
@@ -183,13 +184,18 @@ class _LibraryPageState extends State<LibraryPage> {
       error = null;
     });
     try {
-      final items = await api.fetchItems();
+      final items = await api.fetchItems(limit: 1);
       if (mounted) setState(() => library = items);
       await _loadDashboard();
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          _videoLibraryRevision++;
+        });
+      }
     }
   }
 
@@ -377,7 +383,6 @@ class _LibraryPageState extends State<LibraryPage> {
       );
 
   Widget _libraryPage() {
-    final all = library!;
     final term = search.text.trim().toLowerCase();
     final filtered = searchResults;
     return CallbackShortcuts(
@@ -549,7 +554,7 @@ class _LibraryPageState extends State<LibraryPage> {
                               child: ScreenLibraryView(
                             tab: tab,
                             api: api,
-                            items: all,
+                            refreshRevision: _videoLibraryRevision,
                             resume: resumeItems,
                             upNext: nextUpItems,
                             warning: dashboardWarning,

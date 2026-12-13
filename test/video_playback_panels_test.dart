@@ -77,6 +77,18 @@ void main() {
     expect(chosen, VideoPicturePreset.original);
   });
 
+  testWidgets('picture diagnostics can be requested without renderer readback',
+      (tester) async {
+    VideoPictureControl? opened;
+    await _open<VideoPictureControl>(
+        tester,
+        (ctx) => buildPlaybackPictureCenter(ctx, current: const {}),
+        (option) => opened = option);
+    await tester.tap(find.text('复制画质诊断'));
+    await tester.pumpAndSettle();
+    expect(opened, VideoPictureControl.diagnostic);
+  });
+
   testWidgets('picture center shows runtime summaries and opens a control',
       (tester) async {
     VideoPictureControl? opened;
@@ -90,8 +102,9 @@ void main() {
               VideoPictureControl.dither: '自动',
             }),
         (option) => opened = option);
-    expect(find.text('跟随画面放大'), findsOneWidget);
     expect(find.text('lanczos'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('跟随画面放大'), 120);
+    expect(find.text('跟随画面放大'), findsOneWidget);
     await tester.tap(find.text('色度重建'));
     await tester.pumpAndSettle();
     expect(opened, VideoPictureControl.chroma);

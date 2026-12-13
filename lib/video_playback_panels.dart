@@ -274,6 +274,7 @@ Widget buildPlaybackSettingsPanel(
     ]);
 
 enum VideoPictureControl {
+  diagnostic('复制画质诊断', Icons.copy_rounded),
   preset('画质预设', Icons.auto_awesome_outlined),
   startup('下次播放预设', Icons.bookmark_border_rounded),
   tone('HDR 色调映射', Icons.tonality_rounded),
@@ -305,6 +306,7 @@ Widget buildPlaybackPictureCenter(
         VideoPicturePreset.original => '不自动应用',
         _ => '已保存：${startup.label}',
       }),
+      _pictureControlTile(ctx, VideoPictureControl.diagnostic, '复制到剪贴板，不含账号或媒体地址'),
       _trackSection('色彩与清晰度'),
       for (final option in [
         VideoPictureControl.tone,

@@ -14,6 +14,7 @@ import 'jellyfin_api.dart';
 import 'playback_controls.dart';
 import 'playback_info.dart';
 import 'playback_preferences.dart';
+import 'playback_probe.dart';
 import 'playback_reporter.dart';
 import 'queue_controller.dart';
 import 'track_labels.dart';
@@ -22,6 +23,7 @@ import 'video_debanding.dart';
 import 'video_dithering.dart';
 import 'video_decode_recovery.dart';
 import 'video_first_picture.dart';
+import 'video_picture_diagnostic.dart';
 import 'video_picture_preset.dart';
 import 'video_picture_preset_store.dart';
 import 'video_playback_chrome.dart';
@@ -1280,6 +1282,42 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _copyPictureDiagnostic(
+      int attempt, Map<VideoPictureControl, String?> settings) async {
+    final engine = player.platform;
+    final entries = engine is NativePlayer
+        ? await Future.wait([
+            'current-vo',
+            'video-target-params/gamma',
+            'frame-drop-count',
+            'decoder-frame-drop-count',
+          ].map((key) async {
+            try {
+              final value = await engine.getProperty(key)
+                  .timeout(const Duration(milliseconds: 600));
+              return MapEntry(key, value);
+            } catch (_) {
+              return MapEntry(key, '');
+            }
+          }))
+        : const <MapEntry<String, String>>[];
+    if (!_currentEntry(attempt) || !canControl) return;
+    final report = formatVideoPictureDiagnostic(
+      probe: PlaybackProbe(Map.fromEntries(entries)),
+      tone: settings[VideoPictureControl.tone],
+      scale: settings[VideoPictureControl.scale],
+      chroma: settings[VideoPictureControl.chroma],
+      deband: settings[VideoPictureControl.deband],
+      dither: settings[VideoPictureControl.dither],
+    );
+    try {
+      await Clipboard.setData(ClipboardData(text: report));
+      if (_currentEntry(attempt)) _showFeedback('已复制画质诊断');
+    } catch (_) {
+      if (_currentEntry(attempt)) _showFeedback('无法复制画质诊断');
+    }
+  }
+
   Future<void> _showPictureCenter() async {
     if (!canControl || activeItem.isAudio || _applyingPicturePreset) return;
     final attempt = _entryAttempt;
@@ -1319,6 +1357,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           startup: startupPreset)));
     if (option == null || !mounted || !canControl || attempt != _entryAttempt) return;
     switch (option) {
+      case VideoPictureControl.diagnostic:
+        await _copyPictureDiagnostic(attempt, current);
       case VideoPictureControl.preset:
         await _choosePicturePreset();
       case VideoPictureControl.startup:

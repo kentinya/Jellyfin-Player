@@ -37,6 +37,36 @@ Future<void> _open<T>(
 }
 
 void main() {
+  testWidgets('picture center shows runtime summaries and opens a control',
+      (tester) async {
+    VideoPictureControl? opened;
+    await _open<VideoPictureControl>(
+        tester,
+        (ctx) => buildPlaybackPictureCenter(ctx, current: const {
+              VideoPictureControl.tone: '自动（默认）',
+              VideoPictureControl.scale: 'lanczos',
+              VideoPictureControl.chroma: '跟随画面放大',
+              VideoPictureControl.deband: '关闭',
+              VideoPictureControl.dither: '自动',
+            }),
+        (option) => opened = option);
+    expect(find.text('跟随画面放大'), findsOneWidget);
+    expect(find.text('lanczos'), findsOneWidget);
+    await tester.tap(find.text('色度重建'));
+    await tester.pumpAndSettle();
+    expect(opened, VideoPictureControl.chroma);
+  });
+
+  testWidgets('picture center exposes no selectable options without readback',
+      (tester) async {
+    await _open<VideoPictureControl>(tester,
+        (ctx) => buildPlaybackPictureCenter(ctx, current: const {}), (_) {});
+    expect(find.text('当前渲染路径不可调'), findsOneWidget);
+    final row = find.ancestor(
+        of: find.text('HDR 色调映射'), matching: find.byType(ListTile));
+    expect(tester.widget<ListTile>(row).enabled, isFalse);
+  });
+
   test('chroma restore retains inheritance and distinguishes unavailable', () {
     expect(VideoChromaScaling.original.resolve(''), '');
     expect(VideoChromaScaling.settingLabel(''), '跟随画面放大');
@@ -324,9 +354,10 @@ void main() {
               showPictureSettings: true,
             ),
         (value) => choice = value);
-    await tester.tap(find.text('HDR 画质'));
+    expect(find.text('画面放大'), findsNothing);
+    await tester.tap(find.text('画质中心'));
     await tester.pumpAndSettle();
-    expect(choice, 'picture');
+    expect(choice, 'picture-center');
   });
 
   testWidgets('settings return the requested value, not a player side effect',

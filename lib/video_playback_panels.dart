@@ -224,34 +224,11 @@ Widget buildPlaybackSettingsPanel(
     _trackSheet(ctx, title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
       if (showPictureSettings)
         ListTile(
-            title: const Text('HDR 画质'),
-            subtitle: const Text('色调映射'),
+            leading: const Icon(Icons.tune_rounded),
+            title: const Text('画质中心'),
+            subtitle: const Text('色调映射、放大与渐变'),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.pop(ctx, 'picture')),
-      if (showPictureSettings)
-        ListTile(
-            title: const Text('画面放大'),
-            subtitle: const Text('放大算法对比'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.pop(ctx, 'upscaling')),
-      if (showPictureSettings)
-        ListTile(
-            title: const Text('色度重建'),
-            subtitle: const Text('独立调整彩色边缘'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.pop(ctx, 'chroma')),
-      if (showPictureSettings)
-        ListTile(
-            title: const Text('去色带'),
-            subtitle: const Text('平滑渐变断层'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.pop(ctx, 'deband')),
-      if (showPictureSettings)
-        ListTile(
-            title: const Text('输出抖动'),
-            subtitle: const Text('对比颜色量化断层'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.pop(ctx, 'dithering')),
+            onTap: () => Navigator.pop(ctx, 'picture-center')),
       _trackSection('播放速度'),
       for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
         ListTile(
@@ -294,6 +271,57 @@ Widget buildPlaybackSettingsPanel(
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.pop(ctx, 'source')),
     ]);
+
+enum VideoPictureControl {
+  tone('HDR 色调映射', Icons.tonality_rounded),
+  scale('画面放大', Icons.zoom_in_rounded),
+  chroma('色度重建', Icons.color_lens_outlined),
+  deband('去色带', Icons.gradient_rounded),
+  dither('输出抖动', Icons.grain_rounded);
+
+  const VideoPictureControl(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
+}
+
+Widget buildPlaybackPictureCenter(
+  BuildContext ctx, {
+  required Map<VideoPictureControl, String?> current,
+}) =>
+    _trackSheet(ctx, title: '画质中心', subtitle: '本地渲染 · 仅本次播放', children: [
+      if (current.values.every((value) => value == null))
+        const ListTile(
+            title: Text('当前渲染路径不可调'),
+            subtitle: Text('画质对比需要 gpu-next 且能读取设置。')),
+      _trackSection('色彩与清晰度'),
+      for (final option in [
+        VideoPictureControl.tone,
+        VideoPictureControl.scale,
+        VideoPictureControl.chroma,
+      ])
+        _pictureControlTile(ctx, option, current[option]),
+      _trackSection('渐变处理'),
+      for (final option in [
+        VideoPictureControl.deband,
+        VideoPictureControl.dither,
+      ])
+        _pictureControlTile(ctx, option, current[option]),
+    ]);
+
+Widget _pictureControlTile(
+  BuildContext ctx,
+  VideoPictureControl option,
+  String? current,
+) =>
+    ListTile(
+      leading: Icon(option.icon),
+      title: Text(option.label),
+      subtitle: Text(current ?? '当前不可调'),
+      enabled: current != null,
+      trailing: current == null ? null : const Icon(Icons.chevron_right),
+      onTap: current == null ? null : () => Navigator.pop(ctx, option),
+    );
 
 Widget buildPlaybackPicturePanel(
   BuildContext ctx, {

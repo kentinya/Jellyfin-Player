@@ -1150,6 +1150,47 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _showPictureCenter() async {
+    if (!canControl || activeItem.isAudio) return;
+    final attempt = _entryAttempt;
+    final engine = player.platform;
+    final current = <VideoPictureControl, String?>{};
+    if (engine is NativePlayer && nativeSurface) {
+      final tone = _currentToneMapping(engine);
+      final scale = _readGpuNextOption(engine, 'scale');
+      final chroma = _readGpuNextChroma(engine);
+      final deband = _readGpuNextOption(engine, 'deband');
+      final dither = _readGpuNextOption(engine, 'dither-depth');
+      current.addAll({
+        VideoPictureControl.tone: (await tone)?.label,
+        VideoPictureControl.scale: await scale,
+        VideoPictureControl.chroma: VideoChromaScaling.settingLabel(await chroma),
+        VideoPictureControl.deband: switch (VideoDebanding.fromEngine(await deband)) {
+          VideoDebanding.on => '开启',
+          VideoDebanding.off => '关闭',
+          null => null,
+        },
+        VideoPictureControl.dither: VideoDithering.settingLabel(await dither),
+      });
+    }
+    if (!mounted || !canControl || attempt != _entryAttempt) return;
+    final option = await _sidePanel<VideoPictureControl>(Builder(builder: (ctx) =>
+        buildPlaybackPictureCenter(ctx, current: current)));
+    if (option == null || !mounted || !canControl || attempt != _entryAttempt) return;
+    switch (option) {
+      case VideoPictureControl.tone:
+        await _choosePictureSettings();
+      case VideoPictureControl.scale:
+        await _chooseUpscaling();
+      case VideoPictureControl.chroma:
+        await _chooseChromaScaling();
+      case VideoPictureControl.deband:
+        await _chooseDebanding();
+      case VideoPictureControl.dither:
+        await _chooseDithering();
+    }
+  }
+
   Future<void> _showSettings() async {
     if (!canControl) return;
     final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
@@ -1167,16 +1208,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       _showFeedback('播放速度 $rate×');
     } else if (choice == 'output') {
       await _chooseAudioOutput();
-    } else if (choice == 'picture') {
-      await _choosePictureSettings();
-    } else if (choice == 'upscaling') {
-      await _chooseUpscaling();
-    } else if (choice == 'chroma') {
-      await _chooseChromaScaling();
-    } else if (choice == 'deband') {
-      await _chooseDebanding();
-    } else if (choice == 'dithering') {
-      await _chooseDithering();
+    } else if (choice == 'picture-center') {
+      await _showPictureCenter();
     } else if (choice == 'source') {
       await _chooseSource();
     } else {

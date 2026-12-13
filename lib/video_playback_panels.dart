@@ -6,6 +6,7 @@ import 'cinema_palette.dart';
 import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
+import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
 import 'video_tone_mapping.dart';
@@ -235,6 +236,12 @@ Widget buildPlaybackSettingsPanel(
             onTap: () => Navigator.pop(ctx, 'upscaling')),
       if (showPictureSettings)
         ListTile(
+            title: const Text('色度重建'),
+            subtitle: const Text('独立调整彩色边缘'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.pop(ctx, 'chroma')),
+      if (showPictureSettings)
+        ListTile(
             title: const Text('去色带'),
             subtitle: const Text('平滑渐变断层'),
             trailing: const Icon(Icons.chevron_right),
@@ -368,6 +375,30 @@ Widget buildPlaybackDitheringPanel(
               icon: Icons.grain_rounded,
               selected: option ==
                   VideoDithering.selected(original, current, lastChoice),
+              onTap: () async => Navigator.pop(ctx, option)),
+      ],
+    ]);
+
+Widget buildPlaybackChromaPanel(
+  BuildContext ctx, {
+  required String? original,
+  required String? current,
+  VideoChromaScaling lastChoice = VideoChromaScaling.original,
+}) =>
+    _trackSheet(ctx, title: '色度重建', subtitle: '彩色边缘 · 本次播放', children: [
+      if (original == null || current == null)
+        const ListTile(title: Text('当前渲染路径不支持手动切换色度重建'))
+      else ...[
+        ListTile(
+            title: Text('当前设置：${VideoChromaScaling.settingLabel(current)}'),
+            subtitle: const Text('对 4:2:0 等色度子采样源生效，不改变画面放大设置。')),
+        for (final option in VideoChromaScaling.values)
+          _trackOption(ctx,
+              title: option.label,
+              detail: option.description,
+              icon: Icons.color_lens_outlined,
+              selected: option ==
+                  VideoChromaScaling.selected(original, current, lastChoice),
               onTap: () async => Navigator.pop(ctx, option)),
       ],
     ]);

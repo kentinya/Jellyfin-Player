@@ -17,6 +17,7 @@ import 'playback_preferences.dart';
 import 'playback_reporter.dart';
 import 'queue_controller.dart';
 import 'track_labels.dart';
+import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
 import 'video_decode_recovery.dart';
@@ -84,6 +85,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool textureSurface = false;
   bool nativeUnavailable = false;
   String? _originalUpscaling;
+  String? _originalChroma;
+  VideoChromaScaling _lastChromaChoice = VideoChromaScaling.original;
   VideoDebanding? _originalDebanding;
   String? _originalDitherDepth;
   VideoDithering _lastDitheringChoice = VideoDithering.original;
@@ -492,6 +495,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final baseline = _originalUpscaling;
     _originalUpscaling = null;
     if (baseline != null) await _setEngineProperty('scale', baseline);
+    final chroma = _originalChroma;
+    _originalChroma = null;
+    _lastChromaChoice = VideoChromaScaling.original;
+    if (chroma != null) await _setEngineProperty('cscale', chroma);
     final deband = _originalDebanding;
     _originalDebanding = null;
     if (deband != null) await _setEngineProperty('deband', deband.mpvValue);
@@ -1091,6 +1098,58 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<String?> _readGpuNextChroma(NativePlayer engine) async {
+    if (!nativeSurface || activeItem.isAudio) return null;
+    try {
+      const timeout = Duration(milliseconds: 600);
+      final renderer = await engine.getProperty('current-vo').timeout(timeout);
+      if (renderer.trim() != 'gpu-next') return null;
+      // An empty cscale is a real setting (inherit scale). Check that the
+      // option exists first, as media_kit also returns empty for a missing key.
+      final kind = await engine.getProperty('option-info/cscale/type').timeout(timeout);
+      if (kind.trim().toLowerCase() != 'choice') return null;
+      final value = await engine.getProperty('options/cscale').timeout(timeout);
+      return value.trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _chooseChromaScaling() async {
+    final engine = player.platform;
+    final attempt = _entryAttempt;
+    final current = engine is NativePlayer ? await _readGpuNextChroma(engine) : null;
+    if (!mounted || !canControl || attempt != _entryAttempt) return;
+    final baseline = _originalChroma ?? current;
+    final choice = await _sidePanel<VideoChromaScaling>(Builder(builder: (ctx) =>
+        buildPlaybackChromaPanel(ctx, original: baseline, current: current,
+          lastChoice: _lastChromaChoice)));
+    if (choice == null || current == null || baseline == null ||
+        engine is! NativePlayer || !mounted || !canControl || !nativeSurface ||
+        attempt != _entryAttempt) {
+      return;
+    }
+    final requested = choice.resolve(baseline);
+    _originalChroma ??= baseline;
+    try {
+      if (requested != current) {
+        await engine.setProperty('cscale', requested)
+            .timeout(const Duration(seconds: 1));
+        if (await _readGpuNextChroma(engine) != requested) {
+          throw StateError('cscale not confirmed');
+        }
+      }
+      if (mounted && canControl && attempt == _entryAttempt) {
+        _lastChromaChoice = choice;
+        _showFeedback('色度重建：${choice.label}');
+      }
+    } catch (_) {
+      if (mounted && canControl && attempt == _entryAttempt) {
+        _showFeedback('未能确认色度重建切换');
+      }
+    }
+  }
+
   Future<void> _showSettings() async {
     if (!canControl) return;
     final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
@@ -1112,6 +1171,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       await _choosePictureSettings();
     } else if (choice == 'upscaling') {
       await _chooseUpscaling();
+    } else if (choice == 'chroma') {
+      await _chooseChromaScaling();
     } else if (choice == 'deband') {
       await _chooseDebanding();
     } else if (choice == 'dithering') {

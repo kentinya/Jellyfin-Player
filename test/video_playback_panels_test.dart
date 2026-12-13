@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/video_chroma_scaling.dart';
 import 'package:jellyfin_universal_player/video_debanding.dart';
 import 'package:jellyfin_universal_player/video_dithering.dart';
 import 'package:jellyfin_universal_player/video_playback_panels.dart';
@@ -36,6 +37,40 @@ Future<void> _open<T>(
 }
 
 void main() {
+  test('chroma restore retains inheritance and distinguishes unavailable', () {
+    expect(VideoChromaScaling.original.resolve(''), '');
+    expect(VideoChromaScaling.settingLabel(''), '跟随画面放大');
+    expect(VideoChromaScaling.settingLabel(null), isNull);
+    expect(
+      VideoChromaScaling.selected(
+          'bilinear', 'bilinear', VideoChromaScaling.bilinear),
+      VideoChromaScaling.bilinear,
+    );
+  });
+
+  testWidgets('chroma inherits the luma filter until explicitly selected',
+      (tester) async {
+    VideoChromaScaling? choice;
+    await _open<VideoChromaScaling>(
+        tester,
+        (ctx) => buildPlaybackChromaPanel(ctx, original: '', current: ''),
+        (value) => choice = value);
+    expect(find.text('当前设置：跟随画面放大'), findsOneWidget);
+    await tester.tap(find.text('EWA Lanczos'));
+    await tester.pumpAndSettle();
+    expect(choice, VideoChromaScaling.ewaLanczos);
+  });
+
+  testWidgets('missing chroma support does not offer filter settings',
+      (tester) async {
+    await _open<VideoChromaScaling>(
+        tester,
+        (ctx) => buildPlaybackChromaPanel(ctx, original: null, current: null),
+        (_) {});
+    expect(find.text('当前渲染路径不支持手动切换色度重建'), findsOneWidget);
+    expect(find.text('EWA Lanczos'), findsNothing);
+  });
+
   test('explicit automatic and restore can share an engine value', () {
     expect(VideoDithering.selected('auto', 'auto', VideoDithering.automatic),
         VideoDithering.automatic);

@@ -25,6 +25,7 @@ import 'video_playback_loading.dart';
 import 'video_playback_panels.dart';
 import 'video_playback_reporting.dart';
 import 'video_playback_session.dart';
+import 'video_tone_mapping.dart';
 import 'windows_video_handoff.dart';
 
 const _accent = CinemaPalette.accent;
@@ -159,7 +160,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await _applyDecoderChoice();
     // The native surface controller sets the hint per actual video transfer function.
     if (!nativeSurface) await _setEngineProperty('target-colorspace-hint', 'no');
-    await _setEngineProperty('tone-mapping', 'auto');
+    await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue);
     await _setEngineProperty('audio-channels',
       PlaybackPreferences.multichannelAudio ? 'auto' : 'stereo');
     await _setEngineProperty('sub-font-provider', 'auto');
@@ -481,6 +482,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _useTexture() async {
     nativeUnavailable = true;
+    await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue);
     final controller = hdrController;
     if (controller != null) await _detachVideoHost(controller);
     hdrController = null;
@@ -928,6 +930,42 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (mounted) setState(() {});
   }
 
+  Future<VideoToneMapping?> _currentToneMapping(NativePlayer engine) async {
+    if (!nativeSurface || activeItem.isAudio) return null;
+    try {
+      final renderer = await engine.getProperty('current-vo')
+          .timeout(const Duration(milliseconds: 600));
+      final option = await engine.getProperty('tone-mapping')
+          .timeout(const Duration(milliseconds: 600));
+      return VideoToneMapping.fromEngine(renderer, option);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _choosePictureSettings() async {
+    final engine = player.platform;
+    final previous =
+        engine is NativePlayer ? await _currentToneMapping(engine) : null;
+    if (!mounted || !canControl) return;
+    final choice = await _sidePanel<VideoToneMapping>(Builder(builder: (ctx) =>
+        buildPlaybackPicturePanel(ctx, current: previous)));
+    if (choice == null || choice == previous || engine is! NativePlayer ||
+        !mounted || !canControl || !nativeSurface) {
+      return;
+    }
+    try {
+      await engine.setProperty('tone-mapping', choice.mpvValue)
+          .timeout(const Duration(seconds: 1));
+      if (await _currentToneMapping(engine) != choice) {
+        throw StateError('tone-mapping not confirmed');
+      }
+      if (mounted && canControl) _showFeedback('色调映射：${choice.label}');
+    } catch (_) {
+      if (mounted && canControl) _showFeedback('未能确认色调映射切换');
+    }
+  }
+
   Future<void> _showSettings() async {
     if (!canControl) return;
     final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
@@ -936,6 +974,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         hardwareAcceleration: PlaybackPreferences.hardwareAcceleration,
         multichannelAudio: PlaybackPreferences.multichannelAudio,
         hasMultipleSources: sources.length > 1,
+        showPictureSettings: !activeItem.isAudio,
       )));
     if (choice == null || !mounted || !canControl) return;
     if (choice.startsWith('rate:')) {
@@ -944,6 +983,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       _showFeedback('播放速度 $rate×');
     } else if (choice == 'output') {
       await _chooseAudioOutput();
+    } else if (choice == 'picture') {
+      await _choosePictureSettings();
     } else if (choice == 'source') {
       await _chooseSource();
     } else {

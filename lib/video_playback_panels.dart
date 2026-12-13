@@ -6,6 +6,7 @@ import 'cinema_palette.dart';
 import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
+import 'video_tone_mapping.dart';
 
 const _accent = CinemaPalette.accent;
 const _muted = CinemaPalette.muted;
@@ -214,8 +215,15 @@ Widget buildPlaybackSettingsPanel(
   required bool hardwareAcceleration,
   required bool multichannelAudio,
   required bool hasMultipleSources,
+  bool showPictureSettings = false,
 }) =>
     _trackSheet(ctx, title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
+      if (showPictureSettings)
+        ListTile(
+            title: const Text('HDR 画质'),
+            subtitle: const Text('色调映射'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.pop(ctx, 'picture')),
       _trackSection('播放速度'),
       for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
         ListTile(
@@ -257,6 +265,27 @@ Widget buildPlaybackSettingsPanel(
             title: const Text('媒体源'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.pop(ctx, 'source')),
+    ]);
+
+Widget buildPlaybackPicturePanel(
+  BuildContext ctx, {
+  required VideoToneMapping? current,
+}) =>
+    _trackSheet(ctx, title: 'HDR 画质', subtitle: '色调映射 · 本次播放', children: [
+      if (current == null)
+        const ListTile(title: Text('当前渲染路径不支持手动切换色调映射'))
+      else ...[
+        const ListTile(
+            title: Text('仅影响播放器本地映射'),
+            subtitle: Text('不改变直放、服务器转码或系统 HDR 开关。画面无需映射时，切换算法可能没有可见差异。')),
+        for (final option in VideoToneMapping.values)
+          _trackOption(ctx,
+              title: option.label,
+              detail: option.description,
+              icon: Icons.tonality_rounded,
+              selected: option == current,
+              onTap: () async => Navigator.pop(ctx, option)),
+      ],
     ]);
 
 Widget buildPlaybackSourcePanel(

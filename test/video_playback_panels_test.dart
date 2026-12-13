@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_playback_panels.dart';
+import 'package:jellyfin_universal_player/video_tone_mapping.dart';
 import 'package:media_kit/media_kit.dart';
 
 Future<void> _open<T>(
@@ -32,6 +33,38 @@ Future<void> _open<T>(
 }
 
 void main() {
+  test('tone mapping options require a reported gpu-next renderer', () {
+    expect(VideoToneMapping.fromEngine('gpu-next', 'auto'),
+        VideoToneMapping.automatic);
+    expect(VideoToneMapping.fromEngine('gpu-next', 'bt.2390'),
+        VideoToneMapping.bt2390);
+    expect(VideoToneMapping.fromEngine('gpu-next', 'spline'),
+        VideoToneMapping.spline);
+    expect(VideoToneMapping.fromEngine('libmpv', 'auto'), isNull);
+    expect(VideoToneMapping.fromEngine('gpu-next', 'unexpected'), isNull);
+  });
+
+  testWidgets('picture panel returns a typed tone mapping option',
+      (tester) async {
+    VideoToneMapping? choice;
+    await _open<VideoToneMapping>(
+        tester,
+        (ctx) =>
+            buildPlaybackPicturePanel(ctx, current: VideoToneMapping.automatic),
+        (value) => choice = value);
+    await tester.tap(find.text('BT.2390'));
+    await tester.pumpAndSettle();
+    expect(choice, VideoToneMapping.bt2390);
+  });
+
+  testWidgets('unsupported picture path does not offer switches',
+      (tester) async {
+    await _open<VideoToneMapping>(
+        tester, (ctx) => buildPlaybackPicturePanel(ctx, current: null), (_) {});
+    expect(find.text('当前渲染路径不支持手动切换色调映射'), findsOneWidget);
+    expect(find.text('BT.2390'), findsNothing);
+  });
+
   testWidgets('choosing an episode returns that item and its resume position',
       (tester) async {
     final api = JellyfinApi()..setServer('https://example.test');
@@ -116,6 +149,24 @@ void main() {
     expect(find.byType(Dialog), findsNothing);
     transfer.complete();
     await tester.pump();
+  });
+
+  testWidgets('video settings expose the picture panel entry', (tester) async {
+    String? choice;
+    await _open<String>(
+        tester,
+        (ctx) => buildPlaybackSettingsPanel(
+              ctx,
+              currentRate: 1,
+              hardwareAcceleration: true,
+              multichannelAudio: true,
+              hasMultipleSources: false,
+              showPictureSettings: true,
+            ),
+        (value) => choice = value);
+    await tester.tap(find.text('HDR 画质'));
+    await tester.pumpAndSettle();
+    expect(choice, 'picture');
   });
 
   testWidgets('settings return the requested value, not a player side effect',

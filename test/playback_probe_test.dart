@@ -13,6 +13,17 @@ class _OfflinePlayer extends PlatformPlayer {
 }
 
 void main() {
+  test('exclusive access is opt-in and limited to Windows video', () {
+    expect(VideoAudioAccess.shared.shouldRequest(windows: true, isAudio: false),
+        isFalse);
+    expect(VideoAudioAccess.exclusive.shouldRequest(windows: true, isAudio: false),
+        isTrue);
+    expect(VideoAudioAccess.exclusive.shouldRequest(windows: false, isAudio: false),
+        isFalse);
+    expect(VideoAudioAccess.exclusive.shouldRequest(windows: true, isAudio: true),
+        isFalse);
+  });
+
   testWidgets('diagnostic sections render and distinguish an unverified signal',
       (tester) async {
     final api = JellyfinApi(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -503,6 +504,36 @@ class _LibraryPageState extends State<LibraryPage> {
                                         ),
                                     ],
                                   ),
+                                  if (Platform.isWindows)
+                                    PopupMenuButton<VideoAudioAccess>(
+                                      tooltip: '视频音频输出模式',
+                                      initialValue: PlaybackPreferences.videoAudioAccess,
+                                      icon: compact ? const Icon(Icons.speaker_outlined) : null,
+                                      child: compact ? null : ListTile(
+                                        dense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                                        title: const Text('视频音频输出', style: TextStyle(fontSize: 13)),
+                                        subtitle: Text(PlaybackPreferences.videoAudioAccess.label,
+                                            style: const TextStyle(fontSize: 10)),
+                                        trailing: const Icon(Icons.expand_more_rounded),
+                                      ),
+                                      onSelected: (mode) => setState(() =>
+                                          PlaybackPreferences.videoAudioAccess = mode),
+                                      itemBuilder: (_) => [
+                                        for (final mode in VideoAudioAccess.values)
+                                          PopupMenuItem(
+                                            value: mode,
+                                            child: ListTile(
+                                              dense: true,
+                                              contentPadding: EdgeInsets.zero,
+                                              title: Text(mode.label),
+                                              subtitle: Text(mode == VideoAudioAccess.exclusive
+                                                  ? '下一次打开视频生效；可能暂时占用音频设备'
+                                                  : '下一次打开视频走普通输出'),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
                                   if (!compact)
                                     SwitchListTile(
                                       dense: true,

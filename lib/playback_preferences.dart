@@ -17,4 +17,18 @@ abstract final class PlaybackPreferences {
   static VideoPlaybackMode videoMode = VideoPlaybackMode.originalPreferred;
   static bool hardwareAcceleration = true;
   static bool multichannelAudio = true;
+  static VideoAudioAccess videoAudioAccess = VideoAudioAccess.shared;
+}
+
+
+// A requested mode is not proof of the operating system's active share mode.
+enum VideoAudioAccess {
+  shared('共享（默认）'),
+  exclusive('优先请求 WASAPI 独占');
+
+  const VideoAudioAccess(this.label);
+  final String label;
+
+  bool shouldRequest({required bool windows, required bool isAudio}) =>
+      this == exclusive && windows && !isAudio;
 }

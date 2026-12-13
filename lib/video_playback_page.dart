@@ -60,6 +60,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool get _forceOriginal => _videoMode.directPlayOnly;
   late final _videoAudioAccess = PlaybackPreferences.videoAudioAccess;
   String? _windowsAudioRequest;
+  String? _hdmiAudioRequest;
 
   late final _session = VideoPlaybackSession(
     initialItem: widget.item,
@@ -198,9 +199,33 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _configureHdmiPassthrough() async {
+    if (!Platform.isWindows || widget.item.isAudio) return;
+    _hdmiAudioRequest = '关闭';
+    final requested = VideoHdmiPassthrough.request(
+      enabled: PlaybackPreferences.videoHdmiPassthrough,
+      windows: true,
+      isAudio: false,
+    );
+    if (requested == null) return;
+    const timeout = Duration(milliseconds: 750);
+    final engine = player.platform;
+    try {
+      if (engine is! NativePlayer) throw StateError('No native audio backend');
+      await engine.setProperty('audio-spdif', requested).timeout(timeout);
+      final value = await engine.getProperty('audio-spdif').timeout(timeout);
+      _hdmiAudioRequest = VideoHdmiPassthrough.confirmed(value)
+          ? '已启用（实际格式见播放器音频输出）'
+          : '直通设置未确认';
+    } catch (_) {
+      _hdmiAudioRequest = '直通设置未确认';
+    }
+  }
+
   Future<void> _configurePlaybackEngine() async {
     await _applyDecoderChoice();
     await _configureVideoAudioAccess();
+    await _configureHdmiPassthrough();
     // The native surface controller sets the hint per actual video transfer function.
     if (!nativeSurface) await _setEngineProperty('target-colorspace-hint', 'no');
     await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue);
@@ -387,7 +412,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (!ready || opening || advancing) return;
     await _sidePanel<void>(PlaybackInfoPanel(player: player, api: widget.api, plan: plan,
       transcoding: usingTranscode, mode: _videoMode, hdrController: hdrController,
-      nativeSurface: nativeSurface, windowsAudioRequest: _windowsAudioRequest));
+      nativeSurface: nativeSurface, windowsAudioRequest: _windowsAudioRequest,
+      hdmiAudioRequest: _hdmiAudioRequest));
     if (mounted) _revealControls();
   }
 

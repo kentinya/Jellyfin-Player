@@ -18,8 +18,8 @@ abstract final class PlaybackPreferences {
   static bool hardwareAcceleration = true;
   static bool multichannelAudio = true;
   static VideoAudioAccess videoAudioAccess = VideoAudioAccess.shared;
+  static bool videoHdmiPassthrough = false;
 }
-
 
 // A requested mode is not proof of the operating system's active share mode.
 enum VideoAudioAccess {
@@ -31,4 +31,22 @@ enum VideoAudioAccess {
 
   bool shouldRequest({required bool windows, required bool isAudio}) =>
       this == exclusive && windows && !isAudio;
+}
+
+enum VideoAudioMenuAction { shared, exclusive, toggleHdmiPassthrough }
+
+abstract final class VideoHdmiPassthrough {
+  static const codecs = ['ac3', 'eac3', 'truehd', 'dts-hd'];
+
+  static String? request({
+    required bool enabled,
+    required bool windows,
+    required bool isAudio,
+  }) =>
+      enabled && windows && !isAudio ? codecs.join(',') : null;
+
+  static bool confirmed(String value) {
+    final reported = value.split(',').map((value) => value.trim()).toSet();
+    return reported.length == codecs.length && reported.containsAll(codecs);
+  }
 }

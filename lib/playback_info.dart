@@ -25,6 +25,7 @@ class PlaybackInfoPanel extends StatefulWidget {
   final HdrVideoController? hdrController;
   final bool nativeSurface;
   final String? windowsAudioRequest;
+  final String? hdmiAudioRequest;
   final Future<String> Function(String)? readProperty;
   const PlaybackInfoPanel(
       {super.key,
@@ -36,6 +37,7 @@ class PlaybackInfoPanel extends StatefulWidget {
       this.hdrController,
       this.nativeSurface = false,
       this.windowsAudioRequest,
+      this.hdmiAudioRequest,
       this.readProperty});
 
   @override
@@ -418,6 +420,8 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('音频输出后端', _read('current-ao')),
           if (widget.windowsAudioRequest != null)
             _line('Windows 输出请求', widget.windowsAudioRequest),
+          if (widget.hdmiAudioRequest != null)
+            _line('HDMI 直通设置', widget.hdmiAudioRequest),
           _line('播放器音频输出', probe.audioOutputMode ?? '未确认'),
           _line('内核音频输出格式', probe.audioOutputFormat),
           _line(probe.audioPassthroughCodec == null ? '输出采样率' : '直通载波采样率',

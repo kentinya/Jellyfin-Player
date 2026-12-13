@@ -16,12 +16,38 @@ void main() {
   test('exclusive access is opt-in and limited to Windows video', () {
     expect(VideoAudioAccess.shared.shouldRequest(windows: true, isAudio: false),
         isFalse);
-    expect(VideoAudioAccess.exclusive.shouldRequest(windows: true, isAudio: false),
+    expect(
+        VideoAudioAccess.exclusive.shouldRequest(windows: true, isAudio: false),
         isTrue);
-    expect(VideoAudioAccess.exclusive.shouldRequest(windows: false, isAudio: false),
+    expect(
+        VideoAudioAccess.exclusive
+            .shouldRequest(windows: false, isAudio: false),
         isFalse);
-    expect(VideoAudioAccess.exclusive.shouldRequest(windows: true, isAudio: true),
+    expect(
+        VideoAudioAccess.exclusive.shouldRequest(windows: true, isAudio: true),
         isFalse);
+  });
+
+  test('HDMI passthrough only opts Windows video into known codecs', () {
+    expect(
+        VideoHdmiPassthrough.request(
+            enabled: false, windows: true, isAudio: false),
+        isNull);
+    expect(
+        VideoHdmiPassthrough.request(
+            enabled: true, windows: false, isAudio: false),
+        isNull);
+    expect(
+        VideoHdmiPassthrough.request(
+            enabled: true, windows: true, isAudio: true),
+        isNull);
+    expect(
+        VideoHdmiPassthrough.request(
+            enabled: true, windows: true, isAudio: false),
+        'ac3,eac3,truehd,dts-hd');
+    expect(VideoHdmiPassthrough.confirmed('truehd, ac3, dts-hd, eac3'), isTrue);
+    expect(VideoHdmiPassthrough.confirmed('truehd,ac3'), isFalse);
+    expect(VideoHdmiPassthrough.confirmed('ac3,eac3,truehd,dsd'), isFalse);
   });
 
   testWidgets('diagnostic sections render and distinguish an unverified signal',

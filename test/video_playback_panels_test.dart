@@ -453,6 +453,25 @@ void main() {
     expect(choice, 'picture-center');
   });
 
+  testWidgets('copies audio diagnostics only from the advertised menu action',
+      (tester) async {
+    String? choice;
+    await _open<String>(
+        tester,
+        (ctx) => buildPlaybackSettingsPanel(
+              ctx,
+              currentRate: 1,
+              hardwareAcceleration: true,
+              multichannelAudio: true,
+              hasMultipleSources: false,
+              showAudioDiagnostic: true,
+            ),
+        (value) => choice = value);
+    await tester.tap(find.text('复制音频诊断'));
+    await tester.pumpAndSettle();
+    expect(choice, 'audio-diagnostic');
+  });
+
   testWidgets('settings return the requested value, not a player side effect',
       (tester) async {
     String? choice;
@@ -467,6 +486,7 @@ void main() {
             ),
         (value) => choice = value);
     expect(find.text('媒体源'), findsNothing);
+    expect(find.text('复制音频诊断'), findsNothing);
     await tester.tap(find.text('1.25×'));
     await tester.pumpAndSettle();
     expect(choice, 'rate:1.25');

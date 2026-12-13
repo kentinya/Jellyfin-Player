@@ -213,6 +213,7 @@ Widget buildPlaybackSettingsPanel(
   required bool hasMultipleSources,
   bool showPictureSettings = false,
   bool showPcmRecovery = false,
+  bool showAudioDiagnostic = false,
 }) =>
     _trackSheet(ctx, title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
       if (showPictureSettings)
@@ -228,6 +229,13 @@ Widget buildPlaybackSettingsPanel(
           title: const Text('恢复默认 PCM 输出'),
           subtitle: const Text('仅当前视频 · 切回系统默认设备并关闭直通和独占'),
           onTap: () => Navigator.pop(ctx, 'pcm-recovery'),
+        ),
+      if (showAudioDiagnostic)
+        ListTile(
+          leading: const Icon(Icons.copy_rounded),
+          title: const Text('复制音频诊断'),
+          subtitle: const Text('仅复制到剪贴板 · 不含片名、服务器或设备标识'),
+          onTap: () => Navigator.pop(ctx, 'audio-diagnostic'),
         ),
       _trackSection('播放速度'),
       for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])

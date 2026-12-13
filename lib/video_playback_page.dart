@@ -19,6 +19,7 @@ import 'playback_reporter.dart';
 import 'queue_controller.dart';
 import 'track_labels.dart';
 import 'video_audio_device.dart';
+import 'video_audio_diagnostic.dart';
 import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
@@ -1554,8 +1555,38 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _copyAudioDiagnostic(int attempt) async {
+    final engine = player.platform;
+    if (engine is! NativePlayer || !_currentEntry(attempt) || !canControl) {
+      return;
+    }
+    final negotiated = plan?.videoDelivery(serverPath: usingTranscode);
+    final readings = await Future.wait(
+        VideoAudioDiagnostic.properties.map((key) async {
+      try {
+        return MapEntry(key, await engine.getProperty(key)
+            .timeout(const Duration(milliseconds: 600)));
+      } catch (_) {
+        return null;
+      }
+    }));
+    if (!_currentEntry(attempt) || !canControl) return;
+    final probe = PlaybackProbe(
+        Map.fromEntries(readings.whereType<MapEntry<String, String>>()));
+    try {
+      await Clipboard.setData(ClipboardData(
+          text: VideoAudioDiagnostic.format(probe, negotiated: negotiated)));
+      if (_currentEntry(attempt)) _showFeedback('已复制音频诊断');
+    } catch (_) {
+      if (_currentEntry(attempt)) _showFeedback('无法复制音频诊断');
+    }
+  }
+
   Future<void> _showSettings() async {
     if (!canControl) return;
+    final settingsAttempt = _entryAttempt;
+    final windowsVideoAudio = Platform.isWindows &&
+        !activeItem.isAudio && player.platform is NativePlayer;
     final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
       buildPlaybackSettingsPanel(ctx,
         currentRate: player.state.rate,
@@ -1563,7 +1594,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         multichannelAudio: PlaybackPreferences.multichannelAudio,
         hasMultipleSources: sources.length > 1,
         showPictureSettings: !activeItem.isAudio,
-        showPcmRecovery: Platform.isWindows && !activeItem.isAudio && player.platform is NativePlayer,
+        showPcmRecovery: windowsVideoAudio,
+        showAudioDiagnostic: windowsVideoAudio,
       )));
     if (choice == null || !mounted || !canControl) return;
     if (choice.startsWith('rate:')) {
@@ -1572,6 +1604,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       _showFeedback('播放速度 $rate×');
     } else if (choice == 'pcm-recovery') {
       await _recoverDefaultPcm();
+    } else if (choice == 'audio-diagnostic') {
+      await _copyAudioDiagnostic(settingsAttempt);
     } else if (choice == 'output') {
       await _chooseAudioOutput();
     } else if (choice == 'picture-center') {

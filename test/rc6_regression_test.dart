@@ -20,7 +20,9 @@ void main() {
       expect(supported, contains('DOVIWithHDR10'));
       expect(supported, contains('DOVIWithHDR10Plus'));
       expect(supported, contains('HDR10'));
-      expect(supported, isNot(contains('DOVIWithEL')));
+      // P7 enhancement-layer ranges are now covered separately. Keep
+      // rejecting malformed Dolby Vision ranges in the advertised profile.
+      expect(supported, isNot(contains('DOVIInvalid')));
       final profiles = (profile['CodecProfiles'] as List<dynamic>).cast<Map<String, dynamic>>();
       final hevcConditions = (hevc['Conditions'] as List<dynamic>).cast<Map<String, dynamic>>();
       final videoProfiles = hevcConditions.singleWhere((c) => c['Property'] == 'VideoProfile');

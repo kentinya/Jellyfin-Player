@@ -414,9 +414,12 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('显示器刷新率', _number('display-fps', 'Hz', decimals: 2)),
           _line('屏幕实际信号', '未验证（渲染目标不等于显示链路信号）'),
           _line('音频输出后端', _read('current-ao')),
+          _line('播放器音频输出', probe.audioOutputMode ?? '未确认'),
           _line('内核音频输出格式', probe.audioOutputFormat),
-          _line('输出采样率',
+          _line(probe.audioPassthroughCodec == null ? '输出采样率' : '直通载波采样率',
               _number('audio-out-params/samplerate', 'kHz', scale: 1000)),
+          if (probe.audioPassthroughCodec != null)
+            _line('接收端解码', '未验证；以功放或回音壁显示为准'),
         ]),
         _section('PERFORMANCE · 播放性能', [
           Wrap(spacing: 8, runSpacing: 8, children: [

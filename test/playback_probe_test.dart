@@ -92,7 +92,8 @@ void main() {
     ))));
     await tester.pump();
     final scrollable = find
-        .descendant(of: find.byType(ListView), matching: find.byType(Scrollable))
+        .descendant(
+            of: find.byType(ListView), matching: find.byType(Scrollable))
         .first;
     await tester.scrollUntilVisible(find.text('播放器缩放'), 180,
         scrollable: scrollable);
@@ -143,6 +144,52 @@ void main() {
       'audio-out-params/hr-channels': 'stereo',
     });
     expect(output.audioOutputFormat, 'float · stereo');
+  });
+
+  test('reports PCM even with a TrueHD source and passthrough preference', () {
+    const probe = PlaybackProbe({
+      'current-ao': 'wasapi',
+      'audio-codec': 'truehd',
+      'audio-spdif': 'truehd',
+      'audio-out-params/format': ' FLOATP ',
+      'audio-out-params/hr-channels': 'stereo',
+    });
+    expect(probe.audioOutputMode, 'PCM');
+    expect(probe.audioPassthroughCodec, isNull);
+  });
+
+  test('reports bitstream codec without guessing objects or speaker layout',
+      () {
+    for (final entry in {
+      'spdif-truehd': 'Dolby TrueHD',
+      'spdif-eac3': 'Dolby Digital Plus',
+      'spdif-dtshd': 'DTS-HD',
+    }.entries) {
+      final probe = PlaybackProbe({
+        'current-ao': 'wasapi',
+        'audio-out-params/format': entry.key,
+        'audio-out-params/hr-channels': '7.1',
+      });
+      expect(probe.audioOutputMode, '码流直通 · ${entry.value}');
+      expect(probe.audioOutputFormat, entry.key);
+    }
+  });
+
+  test('unknown or null audio output never stands in for PCM', () {
+    for (final format in ['', 'n/a', 'spdif-future', 'dsd']) {
+      expect(
+          PlaybackProbe({
+            'audio-codec': 'truehd',
+            'audio-out-params/format': format,
+          }).audioOutputMode,
+          isNull);
+    }
+    expect(
+        const PlaybackProbe({
+          'current-ao': 'null',
+          'audio-out-params/format': 'float',
+        }).audioOutputMode,
+        '空输出（无设备）');
   });
 
   test('rates use bits per second; zero remains a valid performance sample',

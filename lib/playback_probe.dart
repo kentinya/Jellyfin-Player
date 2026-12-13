@@ -34,9 +34,50 @@ class PlaybackProbe {
 
   String? get cacheThroughput => number('cache-speed', 'Mbps', scale: 125000);
 
+  // mpv audio/format.c names the formats written to the audio API.
+  // Neither a source codec nor the configured passthrough options prove output.
+  static const _pcmFormats = {
+    'u8',
+    's16',
+    's32',
+    's64',
+    'float',
+    'double',
+    'u8p',
+    's16p',
+    's32p',
+    's64p',
+    'floatp',
+    'doublep',
+  };
+
+  static const _bitstreamFormats = {
+    'spdif-aac': 'AAC',
+    'spdif-ac3': 'Dolby Digital',
+    'spdif-eac3': 'Dolby Digital Plus',
+    'spdif-dts': 'DTS',
+    'spdif-dtshd': 'DTS-HD',
+    'spdif-mp3': 'MP3',
+    'spdif-truehd': 'Dolby TrueHD',
+  };
+
+  String? get _audioFormat => read('audio-out-params/format')?.toLowerCase();
+
+  String? get audioPassthroughCodec => _bitstreamFormats[_audioFormat];
+
+  String? get audioOutputMode {
+    if (read('current-ao')?.toLowerCase() == 'null') return '空输出（无设备）';
+    final bitstream = audioPassthroughCodec;
+    if (bitstream != null) return '码流直通 · $bitstream';
+    if (_pcmFormats.contains(_audioFormat)) return 'PCM';
+    return null;
+  }
+
   String? get audioOutputFormat {
     final format = read('audio-out-params/format');
     final channels = read('audio-out-params/hr-channels');
+    // IEC 61937 carrier channels are not the movie's speaker layout.
+    if (audioPassthroughCodec != null) return format;
     if (format == null && channels == null) return null;
     return [if (format != null) format, if (channels != null) channels]
         .join(' · ');

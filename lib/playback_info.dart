@@ -3,7 +3,10 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_hdr/media_kit_hdr.dart';
 import 'jellyfin_api.dart';
+import 'playback_preferences.dart';
+import 'playback_probe.dart';
 import 'track_labels.dart';
 import 'video_delivery.dart';
 
@@ -14,8 +17,16 @@ class PlaybackInfoPanel extends StatefulWidget {
   final JellyfinApi api;
   final PlaybackPlan? plan;
   final bool transcoding;
-  const PlaybackInfoPanel({super.key, required this.player, required this.api, required this.plan,
-    required this.transcoding});
+  final VideoPlaybackMode mode;
+  final HdrVideoController? hdrController;
+  const PlaybackInfoPanel(
+      {super.key,
+      required this.player,
+      required this.api,
+      required this.plan,
+      required this.transcoding,
+      required this.mode,
+      this.hdrController});
 
   @override
   State<PlaybackInfoPanel> createState() => _PlaybackInfoPanelState();
@@ -23,15 +34,41 @@ class PlaybackInfoPanel extends StatefulWidget {
 
 class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
   static const properties = [
-    'video-codec', 'video-format', 'hwdec-current', 'video-params/w',
-    'video-params/h', 'video-params/pixelformat', 'video-params/primaries',
-    'video-params/gamma', 'container-fps', 'estimated-vf-fps', 'video-bitrate',
-    'audio-codec', 'audio-params/channel-count', 'audio-params/hr-channels',
-    'audio-params/samplerate', 'audio-out-params/hr-channels', 'audio-bitrate',
-    'current-vo', 'current-ao', 'frame-drop-count', 'decoder-frame-drop-count',
-    'demuxer-cache-duration', 'cache-speed', 'file-format', 'mpv-version',
+    'video-codec',
+    'video-format',
+    'hwdec-current',
+    'video-params/w',
+    'video-params/h',
+    'video-params/pixelformat',
+    'video-params/primaries',
+    'video-params/gamma',
+    'container-fps',
+    'estimated-vf-fps',
+    'video-bitrate',
+    'audio-codec',
+    'audio-params/channel-count',
+    'audio-params/hr-channels',
+    'audio-params/samplerate',
+    'audio-out-params/hr-channels',
+    'audio-bitrate',
+    'current-vo',
+    'current-ao',
+    'frame-drop-count',
+    'decoder-frame-drop-count',
+    'tone-mapping',
+    'video-target-params/primaries',
+    'video-target-params/gamma',
+    'audio-out-params/format',
+    'audio-out-params/samplerate',
+    'display-fps',
+    'demuxer-cache-duration',
+    'cache-speed',
+    'file-format',
+    'mpv-version',
   ];
-  Map<String, String> readings = {};
+  PlaybackProbe probe = const PlaybackProbe({});
+  HdrDisplayInfo? display;
+  StreamSubscription<HdrDisplayInfo>? displaySubscription;
   Timer? timer;
   Timer? serverTimer;
   LiveVideoDelivery? liveDelivery;
@@ -41,12 +78,16 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
   @override
   void initState() {
     super.initState();
+    displaySubscription = widget.hdrController?.display.listen((value) {
+      if (mounted) setState(() => display = value);
+    }, onError: (Object _) {});
     unawaited(_refresh());
-    timer = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_refresh()));
+    timer = Timer.periodic(
+        const Duration(seconds: 1), (_) => unawaited(_refresh()));
     if (widget.transcoding) {
       unawaited(_refreshDelivery());
-      serverTimer = Timer.periodic(const Duration(seconds: 5),
-        (_) => unawaited(_refreshDelivery()));
+      serverTimer = Timer.periodic(
+          const Duration(seconds: 5), (_) => unawaited(_refreshDelivery()));
     }
   }
 
@@ -58,11 +99,19 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
       if (native is! NativePlayer) return;
       final entries = await Future.wait(properties.map((key) async {
         String value;
-        try { value = (await native.getProperty(key).timeout(const Duration(seconds: 1))).trim(); }
-        catch (_) { value = ''; }
+        try {
+          value = (await native
+                  .getProperty(key)
+                  .timeout(const Duration(seconds: 1)))
+              .trim();
+        } catch (_) {
+          value = '';
+        }
         return MapEntry(key, value);
       }));
-      if (mounted) setState(() => readings = Map.fromEntries(entries));
+      if (mounted) {
+        setState(() => probe = PlaybackProbe(Map.fromEntries(entries)));
+      }
     } finally {
       reading = false;
     }
@@ -84,38 +133,67 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
 
   @override
   void dispose() {
+    unawaited(displaySubscription?.cancel());
     serverTimer?.cancel();
     timer?.cancel();
     super.dispose();
   }
 
-  String? _read(String key) {
-    final value = readings[key];
-    return value == null || value.isEmpty || ['unknown','unavailable','(null)','N/A'].contains(value)
-      ? null : value;
-  }
+  String? _read(String key) => probe.read(key);
 
-  String? _number(String key, String unit, {double scale = 1, int decimals = 1}) {
-    final value = double.tryParse(_read(key) ?? '');
-    if (value == null || !value.isFinite || value < 0) return null;
-    return '${(value / scale).toStringAsFixed(decimals)} $unit';
-  }
+  String? _number(String key, String unit,
+          {double scale = 1, int decimals = 1}) =>
+      probe.number(key, unit, scale: scale, decimals: decimals);
 
   Widget _line(String label, Object? value) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 6),
-    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      SizedBox(width: 116, child: Text(label, style: const TextStyle(color: Color(0xFFA0A3AD), fontSize: 12))),
-      Expanded(child: SelectableText(value?.toString() ?? '未获取', style: const TextStyle(fontSize: 13))),
-    ]),
-  );
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          SizedBox(
+              width: 116,
+              child: Text(label,
+                  style:
+                      const TextStyle(color: Color(0xFFA0A3AD), fontSize: 12))),
+          Expanded(
+              child: SelectableText(
+                  value == null || value.toString().trim().isEmpty
+                      ? '未获取'
+                      : value.toString(),
+                  style: const TextStyle(fontSize: 13))),
+        ]),
+      );
 
   Widget _section(String title, List<Widget> rows) => Padding(
-    padding: const EdgeInsets.only(bottom: 18),
-    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFFA9A0FF))),
-      const SizedBox(height: 7), ...rows,
-    ]),
-  );
+        padding: const EdgeInsets.only(bottom: 18),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFFA9A0FF))),
+          const SizedBox(height: 7),
+          ...rows,
+        ]),
+      );
+
+  Widget _metric(String label, String? value) => Container(
+        constraints: const BoxConstraints(minWidth: 108),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF242630),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(value ?? '未获取',
+                style:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 2),
+            Text(label,
+                style: const TextStyle(fontSize: 11, color: Color(0xFFA0A3AD))),
+          ],
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -123,84 +201,196 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     final video = plan?.videoTrack;
     final delivery = liveDelivery;
     final reasons = delivery != null && delivery.reasons.isNotEmpty
-        ? delivery.reasons : plan?.serverDeliveryReasons ?? const <String>[];
+        ? delivery.reasons
+        : plan?.serverDeliveryReasons ?? const <String>[];
     final audio = widget.player.state.track.audio;
     final subtitle = widget.player.state.track.subtitle;
     final hw = _read('hwdec-current');
     final width = _read('video-params/w');
     final height = _read('video-params/h');
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Padding(padding: const EdgeInsets.fromLTRB(22, 18, 10, 14), child: Row(children: [
-        const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('播放信息', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
-          SizedBox(height: 4),
-          Text('实时数据 · 每秒刷新', style: TextStyle(fontSize: 12, color: Color(0xFFA0A3AD))),
-        ])),
-        IconButton(tooltip: '关闭', onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
-      ])),
+      Padding(
+          padding: const EdgeInsets.fromLTRB(22, 18, 10, 14),
+          child: Row(children: [
+            const Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                  Text('实时播放诊断',
+                      style:
+                          TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                  SizedBox(height: 4),
+                  Text('片源、解码、输出与性能',
+                      style: TextStyle(fontSize: 12, color: Color(0xFFA0A3AD))),
+                ])),
+            IconButton(
+                tooltip: '关闭',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close)),
+          ])),
       const Divider(height: 1),
-      Expanded(child: ListView(padding: const EdgeInsets.all(22), children: [
+      Expanded(
+          child: ListView(padding: const EdgeInsets.all(22), children: [
         _section('播放方式', [
-          _line('播放方式', delivery?.mode.label ??
-              plan?.videoDelivery(serverPath: widget.transcoding).label),
+          _line('播放策略', widget.mode.label),
+          _line(
+              '播放方式',
+              delivery?.mode.label ??
+                  plan?.videoDelivery(serverPath: widget.transcoding).label),
           if (widget.transcoding) ...[
             _line('判断依据', delivery == null ? '播放协商' : 'Jellyfin 实时会话'),
-            _line('Jellyfin 返回的原因', reasons.isEmpty
-                ? '服务器未返回' : reasons.join('、')),
+            _line('Jellyfin 返回的原因',
+                reasons.isEmpty ? '服务器未返回' : reasons.join('、')),
             if (plan?.videoTranscodeRequested == true)
               _line('客户端请求', '杜比视界兼容回退：请求服务器重编码视频'),
           ],
           _line('实际封装', _read('file-format')),
-          _line('缓存时长', _number('demuxer-cache-duration', '秒')),
-          _line('读取速率', _number('cache-speed', 'MB/s', scale: 1000000)),
         ]),
-        _section('视频解码 · 实时', [
+        _section('SOURCE · 原始媒体', [
+          _line('媒体源', plan?.displayName),
+          _line('视频编码', video?.codec),
+          _line('编码配置', video?.profile),
+          _line(
+              '动态范围',
+              video == null
+                  ? null
+                  : video.isHdr
+                      ? video.hdrLabel
+                      : video.videoRange),
+          _line(
+              '位深', video?.bitDepth == null ? null : '${video!.bitDepth} bit'),
+          _line(
+              '原始分辨率',
+              video?.width != null && video?.height != null
+                  ? '${video!.width} × ${video.height}'
+                  : null),
+          _line('原始帧率', video?.frameRate),
+          _line(
+              '片源码率',
+              plan?.bitrate == null
+                  ? null
+                  : '${(plan!.bitrate! / 1000000).toStringAsFixed(1)} Mbps'),
+          _line(
+              '原始音轨',
+              plan?.tracks
+                  .where((t) => t.type == 'Audio')
+                  .map((t) => [
+                        t.codec,
+                        if (t.channels != null) '${t.channels} 声道'
+                      ].whereType<String>().join(' · '))
+                  .where((label) => label.isNotEmpty)
+                  .toSet()
+                  .join('、')),
+          if (video != null &&
+              (video.isDolbyVision || video.hdr10PlusPresentFlag == true))
+            ExpansionTile(
+              title:
+                  const Text('杜比视界／HDR10+ 详情', style: TextStyle(fontSize: 13)),
+              tilePadding: EdgeInsets.zero,
+              children: [
+                _line('Jellyfin 动态范围类型', video.videoRangeType),
+                _line(
+                    'DV 版本',
+                    video.dvVersionMajor == null
+                        ? null
+                        : '${video.dvVersionMajor}.${video.dvVersionMinor ?? 0}'),
+                _line('DV Profile', video.dolbyVisionProfile),
+                _line('DV BL 兼容 ID', video.dvBlSignalCompatibilityId),
+                _line(
+                    'DV 基础层',
+                    video.blPresentFlag == null
+                        ? null
+                        : video.blPresentFlag == 1
+                            ? '存在'
+                            : '无'),
+                _line(
+                    'DV RPU',
+                    video.rpuPresentFlag == null
+                        ? null
+                        : video.rpuPresentFlag == 1
+                            ? '存在'
+                            : '无'),
+                _line(
+                    'DV 增强层',
+                    video.elPresentFlag == null
+                        ? null
+                        : video.elPresentFlag == 1
+                            ? '存在'
+                            : '无'),
+                _line(
+                    'HDR10+ SEI',
+                    video.hdr10PlusPresentFlag == null
+                        ? null
+                        : video.hdr10PlusPresentFlag!
+                            ? '存在'
+                            : '无'),
+              ],
+            ),
+        ]),
+        _section('ENGINE · 播放内核', [
+          _line('内核版本', _read('mpv-version')),
           _line('解码器', _read('video-codec')),
           _line('编码格式', _read('video-format')),
           _line('硬件解码', hw == 'no' || hw == 'none' ? '软件解码' : hw),
-          _line('分辨率', width != null && height != null ? '$width × $height' : null),
+          _line('分辨率',
+              width != null && height != null ? '$width × $height' : null),
           _line('像素格式', _read('video-params/pixelformat')),
           _line('色域', _read('video-params/primaries')),
           _line('传递函数', _read('video-params/gamma')),
           _line('源帧率', _number('container-fps', 'fps', decimals: 3)),
           _line('估算输出帧率', _number('estimated-vf-fps', 'fps')),
           _line('视频码率', _number('video-bitrate', 'Mbps', scale: 1000000)),
-          _line('渲染丢帧', _read('frame-drop-count')),
-          _line('解码丢帧', _read('decoder-frame-drop-count')),
-          _line('视频输出', _read('current-vo')),
+          _line('渲染器', _read('current-vo')),
+          _line('色调映射设置', _read('tone-mapping')),
         ]),
         _section('音频与字幕 · 实时', [
           _line('音频解码器', _read('audio-codec')),
-          _line('音轨', trackName(title: audio.title, language: audio.language, fallback: '未标注')),
-          _line('输入声道', _read('audio-params/hr-channels') ?? _read('audio-params/channel-count')),
-          _line('输出声道', _read('audio-out-params/hr-channels')),
+          _line(
+              '音轨',
+              trackName(
+                  title: audio.title,
+                  language: audio.language,
+                  fallback: '未标注')),
+          _line(
+              '输入声道',
+              _read('audio-params/hr-channels') ??
+                  _read('audio-params/channel-count')),
           _line('采样率', _number('audio-params/samplerate', 'kHz', scale: 1000)),
-          _line('音频码率', _number('audio-bitrate', 'kbps', scale: 1000, decimals: 0)),
-          _line('音频输出', _read('current-ao')),
-          _line('字幕', subtitle.id == 'no' ? '关闭' :
-            trackName(title: subtitle.title, language: subtitle.language, fallback: '自动 / 未标注')),
+          _line('音频码率',
+              _number('audio-bitrate', 'kbps', scale: 1000, decimals: 0)),
+          _line(
+              '字幕',
+              subtitle.id == 'no'
+                  ? '关闭'
+                  : trackName(
+                      title: subtitle.title,
+                      language: subtitle.language,
+                      fallback: '自动 / 未标注')),
           _line('字幕格式', subtitle.codec),
         ]),
-        _section('原始媒体 · Jellyfin', [
-          _line('媒体源', plan?.displayName),
-          _line('视频编码', video?.codec),
-          _line('编码配置', video?.profile),
-          _line('动态范围', video == null ? null : video.isHdr ? video.hdrLabel : video.videoRange),
-          _line('Jellyfin 动态范围类型', video?.videoRangeType),
-          _line('DV 版本', video?.dvVersionMajor == null ? null : '${video!.dvVersionMajor}.${video.dvVersionMinor ?? 0}'),
-          _line('DV Profile', video?.dolbyVisionProfile),
-          _line('DV BL 兼容 ID', video?.dvBlSignalCompatibilityId),
-          _line('DV 基础层', video?.blPresentFlag == null ? null : video!.blPresentFlag == 1 ? '存在' : '无'),
-          _line('DV RPU', video?.rpuPresentFlag == null ? null : video!.rpuPresentFlag == 1 ? '存在' : '无'),
-          _line('DV 增强层', video?.elPresentFlag == null ? null : video!.elPresentFlag == 1 ? '存在' : '无'),
-          _line('HDR10+ SEI', video?.hdr10PlusPresentFlag == null ? null : video!.hdr10PlusPresentFlag! ? '存在' : '无'),
-          _line('位深', video?.bitDepth == null ? null : '${video!.bitDepth} bit'),
-          _line('原始分辨率', video?.width != null && video?.height != null ? '${video!.width} × ${video.height}' : null),
-          _line('原始帧率', video?.frameRate),
-          _line('播放内核', _read('mpv-version')),
+        _section('OUTPUT · 渲染与显示', [
+          _line('渲染目标色域', _read('video-target-params/primaries')),
+          _line('渲染目标传递函数', probe.renderTransfer),
+          _line('系统报告的显示器', display?.screenName),
+          _line(
+              '系统当前亮度余量', PlaybackProbe.displayHeadroom(display?.edrHeadroom)),
+          _line('显示器刷新率', _number('display-fps', 'Hz', decimals: 2)),
+          _line('屏幕实际信号', '未验证（渲染目标不等于显示链路信号）'),
+          _line('音频输出后端', _read('current-ao')),
+          _line('内核音频输出格式', probe.audioOutputFormat),
+          _line('输出采样率',
+              _number('audio-out-params/samplerate', 'kHz', scale: 1000)),
+        ]),
+        _section('PERFORMANCE · 播放性能', [
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            _metric('渲染丢帧', _read('frame-drop-count')),
+            _metric('缓存时长', _number('demuxer-cache-duration', '秒')),
+            _metric('缓存读取速率', probe.cacheThroughput),
+          ]),
+          _line('解码丢帧', _read('decoder-frame-drop-count')),
         ]),
         const Text('原始媒体格式不代表实际输出格式。未获取的属性不会用设置值冒充实时数据。',
-          style: TextStyle(color: Color(0xFFA0A3AD), fontSize: 12)),
+            style: TextStyle(color: Color(0xFFA0A3AD), fontSize: 12)),
       ])),
     ]);
   }

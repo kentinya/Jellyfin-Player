@@ -39,6 +39,24 @@ Future<void> _open<T>(
 }
 
 void main() {
+  testWidgets('audio picker keeps auto available and hides raw endpoint IDs',
+      (tester) async {
+    AudioDevice? choice;
+    const headphones = AudioDevice('wasapi/headset-id', '耳机');
+    await _open<AudioDevice>(
+        tester,
+        (ctx) => buildPlaybackOutputPanel(ctx,
+            devices: [AudioDevice.auto(), headphones, headphones],
+            selected: 'auto'),
+        (result) => choice = result);
+    expect(find.text('系统默认设备'), findsOneWidget);
+    expect(find.text('耳机'), findsOneWidget);
+    expect(find.textContaining('headset-id'), findsNothing);
+    await tester.tap(find.text('耳机'));
+    await tester.pumpAndSettle();
+    expect(choice, headphones);
+  });
+
   testWidgets('picture presets expose four named choices', (tester) async {
     VideoPicturePreset? chosen;
     await _open<VideoPicturePreset>(

@@ -7,6 +7,7 @@ import 'package:media_kit_hdr/media_kit_hdr.dart';
 import 'jellyfin_api.dart';
 import 'playback_preferences.dart';
 import 'playback_probe.dart';
+import 'video_audio_device.dart';
 import 'video_chroma_scaling.dart';
 import 'video_dithering.dart';
 import 'video_downscaling.dart';
@@ -65,6 +66,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'audio-bitrate',
     'current-vo',
     'current-ao',
+    'audio-device',
     'frame-drop-count',
     'decoder-frame-drop-count',
     'tone-mapping',
@@ -166,6 +168,15 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
   String? _number(String key, String unit,
           {double scale = 1, int decimals = 1}) =>
       probe.number(key, unit, scale: scale, decimals: decimals);
+
+  String? get _requestedAudioDevice {
+    final id = _read('audio-device');
+    if (id == null) return null;
+    for (final device in videoAudioDeviceOptions(widget.player.state.audioDevices)) {
+      if (device.name == id) return videoAudioDeviceLabel(device);
+    }
+    return '已指定设备（不在当前列表）';
+  }
 
   Widget _line(String label, Object? value) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -418,6 +429,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('显示器刷新率', _number('display-fps', 'Hz', decimals: 2)),
           _line('屏幕实际信号', '未验证（渲染目标不等于显示链路信号）'),
           _line('音频输出后端', _read('current-ao')),
+          _line('指定音频设备', _requestedAudioDevice),
           if (widget.windowsAudioRequest != null)
             _line('Windows 输出请求', widget.windowsAudioRequest),
           if (widget.hdmiAudioRequest != null)

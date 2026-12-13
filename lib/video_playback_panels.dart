@@ -6,6 +6,7 @@ import 'cinema_palette.dart';
 import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
+import 'video_audio_device.dart';
 import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
@@ -188,31 +189,20 @@ Widget buildPlaybackOutputPanel(
   BuildContext ctx, {
   required List<AudioDevice> devices,
   required String selected,
-  required Future<void> Function(AudioDevice) onSelect,
 }) =>
     _trackSheet(ctx,
-        title: '音频输出',
-        subtitle: '选择扬声器、耳机或 HDMI / AVR 设备',
+        title: '音频输出设备',
+        subtitle: '仅当前播放窗口 · 切换时声音可能短暂停顿',
         children: [
-          _trackOption(ctx,
-              title: '系统默认设备',
-              detail: '跟随 Windows 当前默认输出',
-              icon: Icons.speaker_rounded,
-              selected: selected == 'auto', onTap: () async {
-            await onSelect(AudioDevice.auto());
-            if (ctx.mounted) Navigator.pop(ctx);
-          }),
-          for (final device in devices.where((device) => device.name != 'auto'))
+          for (final device in videoAudioDeviceOptions(devices))
             _trackOption(ctx,
-                title: device.description.isEmpty
-                    ? device.name
-                    : device.description,
-                detail: device.name,
-                icon: Icons.surround_sound_rounded,
-                selected: selected == device.name, onTap: () async {
-              await onSelect(device);
-              if (ctx.mounted) Navigator.pop(ctx);
-            }),
+                title: videoAudioDeviceLabel(device),
+                detail: device.name == 'auto' ? '跟随系统的默认输出' : '',
+                icon: device.name == 'auto'
+                    ? Icons.speaker_rounded
+                    : Icons.surround_sound_rounded,
+                selected: selected == device.name,
+                onTap: () => Navigator.pop(ctx, device)),
         ]);
 
 Widget buildPlaybackSettingsPanel(

@@ -18,6 +18,7 @@ import 'playback_probe.dart';
 import 'playback_reporter.dart';
 import 'queue_controller.dart';
 import 'track_labels.dart';
+import 'video_audio_device.dart';
 import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
@@ -990,11 +991,38 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _chooseAudioOutput() async {
-    final devices = player.state.audioDevices;
+    final engine = player.platform;
+    if (engine is! NativePlayer || !canControl) return;
+    final attempt = _entryAttempt;
+    bool current() => _currentEntry(attempt) && canControl;
     final selected = player.state.audioDevice.name;
-    await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackOutputPanel(ctx,
-      devices: devices, selected: selected, onSelect: player.setAudioDevice,
-    )));
+    final device = await _sidePanel<AudioDevice>(Builder(builder: (ctx) =>
+        StreamBuilder<List<AudioDevice>>(
+          initialData: player.state.audioDevices,
+          stream: player.stream.audioDevices,
+          builder: (ctx, snapshot) => buildPlaybackOutputPanel(
+            ctx, devices: snapshot.data ?? const [], selected: selected,
+          ),
+        )));
+    if (device == null || !current() || device.name == selected) return;
+    if (device.name != 'auto' &&
+        !player.state.audioDevices.any((candidate) => candidate.name == device.name)) {
+      _showFeedback('这个设备已断开，未切换输出');
+      return;
+    }
+    try {
+      const timeout = Duration(milliseconds: 900);
+      await player.setAudioDevice(device).timeout(timeout);
+      final requested = await engine.getProperty('audio-device').timeout(timeout);
+      if (!current()) return;
+      if (requested.trim() == device.name) {
+        _showFeedback('已指定：${videoAudioDeviceLabel(device)}');
+      } else {
+        _showFeedback('未能确认设备设置，请试试系统默认设备');
+      }
+    } catch (_) {
+      if (current()) _showFeedback('未能确认设备设置，请试试系统默认设备');
+    }
   }
 
   Future<void> _applyEngineSetting(String value) async {

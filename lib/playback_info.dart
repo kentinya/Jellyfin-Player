@@ -15,6 +15,7 @@ import 'track_labels.dart';
 import 'video_delivery.dart';
 import 'video_picture_geometry.dart';
 import 'video_refresh_match.dart';
+import 'video_stutter_sample.dart';
 
 /// Runtime readings come from the active mpv instance, never inferred from
 /// configured preferences or original-file metadata.
@@ -29,6 +30,7 @@ class PlaybackInfoPanel extends StatefulWidget {
   final String? windowsAudioRequest;
   final String? hdmiAudioRequest;
   final Future<String> Function(String)? readProperty;
+  final int Function()? playbackGeneration;
   const PlaybackInfoPanel(
       {super.key,
       required this.player,
@@ -40,7 +42,8 @@ class PlaybackInfoPanel extends StatefulWidget {
       this.nativeSurface = false,
       this.windowsAudioRequest,
       this.hdmiAudioRequest,
-      this.readProperty});
+      this.readProperty,
+      this.playbackGeneration});
 
   @override
   State<PlaybackInfoPanel> createState() => _PlaybackInfoPanelState();
@@ -70,6 +73,9 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'audio-device',
     'frame-drop-count',
     'decoder-frame-drop-count',
+    'seeking',
+    'paused-for-cache',
+    'cache-buffering-state',
     'tone-mapping',
     'scale',
     'dscale',
@@ -88,6 +94,8 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'mpv-version',
   ];
   PlaybackProbe probe = const PlaybackProbe({});
+  PlaybackProbe? previousProbe;
+  int? lastGeneration;
   HdrDisplayInfo? display;
   StreamSubscription<HdrDisplayInfo>? displaySubscription;
   Timer? timer;
@@ -116,6 +124,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     if (reading) return;
     reading = true;
     try {
+      final generation = widget.playbackGeneration?.call();
       final native = widget.player.platform;
       final read = widget.readProperty ??
           (native is NativePlayer ? native.getProperty : null);
@@ -135,8 +144,12 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
         }
         return MapEntry(key, value);
       }));
-      if (mounted) {
-        setState(() => probe = PlaybackProbe(Map.fromEntries(entries)));
+      if (mounted && generation == widget.playbackGeneration?.call()) {
+        setState(() {
+          previousProbe = lastGeneration == generation ? probe : null;
+          lastGeneration = generation;
+          probe = PlaybackProbe(Map.fromEntries(entries));
+        });
       }
     } finally {
       reading = false;
@@ -164,6 +177,8 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     timer?.cancel();
     super.dispose();
   }
+
+  String _frames(int? count) => count == null ? '未确认' : '$count 帧';
 
   String? _read(String key) => probe.read(key);
 
@@ -232,6 +247,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final stutter = VideoStutterSample(probe, previous: previousProbe);
     final plan = widget.plan;
     final video = plan?.videoTrack;
     final delivery = liveDelivery;
@@ -446,12 +462,15 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
             _line('接收端解码', '未验证；以功放或回音壁显示为准'),
         ]),
         _section('PERFORMANCE · 播放性能', [
+          _line('缓冲等待', stutter.cacheStatus),
+          _line('新增渲染丢帧', _frames(stutter.renderDrops)),
+          _line('新增解码丢帧', _frames(stutter.decoderDrops)),
           Wrap(spacing: 8, runSpacing: 8, children: [
-            _metric('渲染丢帧', _read('frame-drop-count')),
+            _metric('累计渲染丢帧', _read('frame-drop-count')),
             _metric('缓存时长', _number('demuxer-cache-duration', '秒')),
             _metric('缓存读取速率', probe.cacheThroughput),
           ]),
-          _line('解码丢帧', _read('decoder-frame-drop-count')),
+          _line('累计解码丢帧', _read('decoder-frame-drop-count')),
         ]),
         const Text('原始媒体格式不代表实际输出格式。未获取的属性不会用设置值冒充实时数据。',
             style: TextStyle(color: Color(0xFFA0A3AD), fontSize: 12)),

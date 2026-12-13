@@ -185,6 +185,52 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('performance shows cache waits and resets deltas on source change',
+      (tester) async {
+    final api = JellyfinApi(
+        client: MockClient((_) async => throw StateError('No network')));
+    final player = Player(platformPlayer: _OfflinePlayer());
+    addTearDown(api.dispose);
+    var generation = 1;
+    final values = {
+      'seeking': 'no',
+      'paused-for-cache': 'no',
+      'frame-drop-count': '10',
+      'decoder-frame-drop-count': '3',
+    };
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: PlaybackInfoPanel(
+      player: player,
+      api: api,
+      plan: null,
+      transcoding: false,
+      mode: VideoPlaybackMode.originalPreferred,
+      playbackGeneration: () => generation,
+      readProperty: (key) async => values[key] ?? '',
+    ))));
+    await tester.pump();
+    await tester.scrollUntilVisible(find.text('新增解码丢帧'), 200,
+        scrollable: find
+            .descendant(of: find.byType(ListView), matching: find.byType(Scrollable))
+            .first);
+    expect(find.text('未因缓存暂停'), findsOneWidget);
+    values['paused-for-cache'] = 'yes';
+    values['cache-buffering-state'] = '40';
+    values['frame-drop-count'] = '12';
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('正在等待缓冲 · 40%'), findsOneWidget);
+    expect(find.text('2 帧'), findsOneWidget);
+    generation++;
+    values['frame-drop-count'] = '30';
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('18 帧'), findsNothing);
+    expect(find.text('2 帧'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('input HDR and the tone mapping setting do not stand in for output', () {
     const unavailable = PlaybackProbe({
       'video-params/gamma': 'pq',

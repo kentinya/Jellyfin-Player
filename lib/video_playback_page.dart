@@ -417,7 +417,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await _sidePanel<void>(PlaybackInfoPanel(player: player, api: widget.api, plan: plan,
       transcoding: usingTranscode, mode: _videoMode, hdrController: hdrController,
       nativeSurface: nativeSurface, windowsAudioRequest: _windowsAudioRequest,
-      hdmiAudioRequest: _hdmiAudioRequest));
+      hdmiAudioRequest: _hdmiAudioRequest, playbackGeneration: () => _entryAttempt));
     if (mounted) _revealControls();
   }
 

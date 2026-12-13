@@ -376,13 +376,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     subscriptions.add(player.stream.error.listen((message) {
       if (disposed || stopReported || _host.isClosing) return;
       if (opening || rendererStarting) {
-        if (plan?.isDolbyVisionProfile81 == true || _isHardwareDecodeError(message)) {
+        if ((plan?.needsDolbyVisionDecodeRecovery == true && !usingTranscode) ||
+            _isHardwareDecodeError(message)) {
           openingPlaybackError = message;
         }
         return;
       }
       if (_canRetrySoftware &&
-          ((plan?.isDolbyVisionProfile81 == true && !usingTranscode) ||
+          ((plan?.needsDolbyVisionDecodeRecovery == true && !usingTranscode) ||
             _isHardwareDecodeError(message))) {
         _recoverPlayback(() => _retryWithSoftware(_reportPosition(),
           forceTranscode: usingTranscode));
@@ -667,6 +668,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         if (disposed || stopReported || _host.isClosing) return;
         if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
         if (output != HdrOutputStart.started) {
+          // Keep the native surface for the local P7 soft-decode attempt.
+          // Detaching it first would force a server conversion on reopen.
+          if (selection.isDolbyVisionProfile7 && !usingTranscode && _canRetrySoftware) {
+            throw StateError('杜比视界 P7 原画未启动视频输出');
+          }
           await player.pause();
           await _useTexture();
           if (disposed || stopReported || _host.isClosing) return;
@@ -680,9 +686,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         }
       }
       rendererStarting = false;
-      if (selection.isDolbyVisionProfile81 && !usingTranscode) {
+      if (selection.needsDolbyVisionDecodeRecovery && !usingTranscode) {
         final decoded = await _waitForDecodedVideoParams();
-        if (!decoded) throw StateError('Dolby Vision P8.1 未输出有效视频帧');
+        if (!decoded) {
+          throw StateError('${selection.videoTrack!.hdrLabel} 未输出有效视频帧');
+        }
       }
       if (engineStart > Duration.zero && player.state.position < engineStart - const Duration(seconds: 2)) {
         try {
@@ -720,7 +728,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (disposed || stopReported || _host.isClosing) return;
       if (_forceOriginal) {
         if (_canRetrySoftware && (_isHardwareDecodeError(e) ||
-            (selection.isDolbyVisionProfile81 && !e.toString().contains(_dolbyOriginalError)))) {
+            (selection.needsDolbyVisionDecodeRecovery && !e.toString().contains(_dolbyOriginalError)))) {
           await _retryWithSoftware(seekTo, forceTranscode: false);
         } else if (mounted) {
           final message = e.toString();
@@ -729,7 +737,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         }
         return;
       }
-      if (selection.isDolbyVisionProfile81 && !usingTranscode) {
+      if (selection.needsDolbyVisionDecodeRecovery && !usingTranscode) {
         if (_canRetrySoftware) {
           await _retryWithSoftware(seekTo, forceTranscode: false);
         } else if (!fallbackAttempted) {

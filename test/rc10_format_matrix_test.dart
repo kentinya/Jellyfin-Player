@@ -118,6 +118,35 @@ void main() {
     });
   }
 
+  test('P7 levels get the Dolby recovery path without becoming P8.1', () {
+    PlaybackPlan plan(Map<String, dynamic> fields) => PlaybackPlan(
+          item: const JellyfinItem(id: 'one', name: 'Movie', type: 'Movie'),
+          mediaSourceId: 'original',
+          tracks: [MediaTrackInfo.fromJson({'Type': 'Video', ...fields})],
+        );
+    for (final level in [null, 6, 7]) {
+      final profile7 = plan({
+        'DvProfile': 7,
+        'DvLevel': level,
+        'DvBlSignalCompatibilityId': 6,
+      });
+      expect(profile7.isDolbyVisionProfile7, isTrue);
+      expect(profile7.isDolbyVisionProfile81, isFalse);
+      expect(profile7.needsDolbyVisionDecodeRecovery, isTrue);
+    }
+    expect(
+      plan({'DvProfile': 8, 'DvBlSignalCompatibilityId': 1})
+          .needsDolbyVisionDecodeRecovery,
+      isTrue,
+    );
+    expect(
+      plan({'DvProfile': 5, 'DvLevel': 6}).needsDolbyVisionDecodeRecovery,
+      isFalse,
+    );
+    expect(plan({'VideoRangeType': 'HDR10'}).needsDolbyVisionDecodeRecovery,
+        isFalse);
+  });
+
   test('explicit P8 HLG compatibility overrides a generic HDR10 range', () {
     final track = MediaTrackInfo.fromJson({
       'Type': 'Video',

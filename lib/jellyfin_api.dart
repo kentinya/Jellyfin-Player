@@ -1146,6 +1146,12 @@ class PlaybackPlan {
   bool get isHdr => videoTrack?.isHdr ?? false;
   bool get isDolbyVision => videoTrack?.isDolbyVision ?? false;
   bool get isDolbyVisionProfile81 => videoTrack?.isDolbyVisionProfile81 ?? false;
+  bool get isDolbyVisionProfile7 => videoTrack?.dolbyVisionProfile == 7;
+
+  // P7 also needs verified decoder output and a local retry before asking
+  // the server to re-encode. Do not conflate it with the P8.1 format label.
+  bool get needsDolbyVisionDecodeRecovery =>
+      isDolbyVisionProfile7 || isDolbyVisionProfile81;
   String get displayName =>
       "$name${container == null ? '' : ' · $container'}${bitrate == null ? '' : ' · ${(bitrate! / 1000000).toStringAsFixed(1)} Mbps'}";
 }

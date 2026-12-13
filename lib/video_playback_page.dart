@@ -362,7 +362,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _showPlaybackInfo() async {
     if (!ready || opening || advancing) return;
     await _sidePanel<void>(PlaybackInfoPanel(player: player, api: widget.api, plan: plan,
-      transcoding: usingTranscode, mode: _videoMode, hdrController: hdrController));
+      transcoding: usingTranscode, mode: _videoMode, hdrController: hdrController,
+      nativeSurface: nativeSurface));
     if (mounted) _revealControls();
   }
 

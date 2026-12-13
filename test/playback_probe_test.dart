@@ -58,6 +58,60 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('playback info updates native scaling on the next live sample',
+      (tester) async {
+    final api = JellyfinApi(
+        client: MockClient((_) async => throw StateError('No network')));
+    final player = Player(platformPlayer: _OfflinePlayer());
+    addTearDown(api.dispose);
+    final values = <String, String>{
+      'current-vo': 'gpu-next',
+      'video-dec-params/w': '1920',
+      'video-dec-params/h': '1080',
+      'video-out-params/w': '1920',
+      'video-out-params/h': '1080',
+      'video-out-params/rotate': '0',
+      'osd-dimensions/w': '1280',
+      'osd-dimensions/h': '800',
+      'osd-dimensions/par': '1',
+      'osd-dimensions/ml': '0',
+      'osd-dimensions/mr': '0',
+      'osd-dimensions/mt': '40',
+      'osd-dimensions/mb': '40',
+    };
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: PlaybackInfoPanel(
+      player: player,
+      api: api,
+      plan: null,
+      transcoding: false,
+      mode: VideoPlaybackMode.originalPreferred,
+      nativeSurface: true,
+      readProperty: (key) async => values[key] ?? '',
+    ))));
+    await tester.pump();
+    final scrollable = find
+        .descendant(of: find.byType(ListView), matching: find.byType(Scrollable))
+        .first;
+    await tester.scrollUntilVisible(find.text('播放器缩放'), 180,
+        scrollable: scrollable);
+    expect(find.text('1280 × 720'), findsOneWidget);
+    expect(find.text('缩小'), findsOneWidget);
+    values['osd-dimensions/w'] = '1920';
+    values['osd-dimensions/h'] = '1160';
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('缩小'), findsNothing);
+    expect(find.text('1:1'), findsOneWidget);
+    values['osd-dimensions/ml'] = '';
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('1:1'), findsNothing);
+    expect(find.text('未确认'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('input HDR and the tone mapping setting do not stand in for output', () {
     const unavailable = PlaybackProbe({
       'video-params/gamma': 'pq',

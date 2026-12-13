@@ -11,6 +11,7 @@ import 'video_chroma_scaling.dart';
 import 'video_dithering.dart';
 import 'track_labels.dart';
 import 'video_delivery.dart';
+import 'video_picture_geometry.dart';
 
 /// Runtime readings come from the active mpv instance, never inferred from
 /// configured preferences or original-file metadata.
@@ -21,6 +22,8 @@ class PlaybackInfoPanel extends StatefulWidget {
   final bool transcoding;
   final VideoPlaybackMode mode;
   final HdrVideoController? hdrController;
+  final bool nativeSurface;
+  final Future<String> Function(String)? readProperty;
   const PlaybackInfoPanel(
       {super.key,
       required this.player,
@@ -28,7 +31,9 @@ class PlaybackInfoPanel extends StatefulWidget {
       required this.plan,
       required this.transcoding,
       required this.mode,
-      this.hdrController});
+      this.hdrController,
+      this.nativeSurface = false,
+      this.readProperty});
 
   @override
   State<PlaybackInfoPanel> createState() => _PlaybackInfoPanelState();
@@ -102,12 +107,17 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     reading = true;
     try {
       final native = widget.player.platform;
-      if (native is! NativePlayer) return;
-      final entries = await Future.wait(properties.map((key) async {
+      final read = widget.readProperty ??
+          (native is NativePlayer ? native.getProperty : null);
+      if (read == null) return;
+      final keys = [
+        ...properties,
+        if (widget.nativeSurface) ...VideoPictureGeometry.properties,
+      ];
+      final entries = await Future.wait(keys.map((key) async {
         String value;
         try {
-          value = (await native
-                  .getProperty(key)
+          value = (await read(key)
                   .timeout(const Duration(seconds: 1)))
               .trim();
         } catch (_) {
@@ -214,6 +224,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     final hw = _read('hwdec-current');
     final width = _read('video-params/w');
     final height = _read('video-params/h');
+    final geometry = VideoPictureGeometry(probe, nativeSurface: widget.nativeSurface);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Padding(
           padding: const EdgeInsets.fromLTRB(22, 18, 10, 14),
@@ -333,6 +344,13 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
                             : '无'),
               ],
             ),
+        ]),
+        _section('画面缩放', [
+          _line('解码尺寸', geometry.decoded ??
+              (width != null && height != null ? '$width × $height' : null)),
+          _line('缩放前尺寸', geometry.rendererInput),
+          _line('视频画面区域', geometry.rendered),
+          _line('播放器缩放', geometry.scaling ?? '未确认'),
         ]),
         _section('ENGINE · 播放内核', [
           _line('内核版本', _read('mpv-version')),

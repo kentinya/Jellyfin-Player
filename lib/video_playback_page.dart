@@ -44,10 +44,13 @@ class PlaybackPage extends StatefulWidget {
 class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver {
   late final VideoPlaybackHost _host = widget.host;
   late final Player player = Player(configuration: const PlayerConfiguration(libass: true));
+  late final bool _forceOriginal =
+      !widget.item.isAudio && PlaybackPreferences.forceOriginalVideo;
   late final _session = VideoPlaybackSession(
     initialItem: widget.item,
     refresh: (item) => widget.api.refreshPlaybackItem(item),
-    negotiate: (item) => widget.api.negotiateSources(item),
+    negotiate: (item) => widget.api.negotiateSources(item, directPlayOnly: _forceOriginal),
+    directPlayOnly: _forceOriginal,
     readPosition: () => player.state.position,
   );
   JellyfinItem get activeItem => _session.item;
@@ -379,7 +382,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             _isHardwareDecodeError(message))) {
         _recoverPlayback(() => _retryWithSoftware(_reportPosition(),
           forceTranscode: usingTranscode));
-      } else if (plan?.isDolbyVision == true && !usingTranscode && !fallbackAttempted) {
+      } else if (!_forceOriginal && plan?.isDolbyVision == true && !usingTranscode && !fallbackAttempted) {
         final failedPlan = plan!;
         _recoverPlayback(() async {
           if (usingTranscode || fallbackAttempted) return;
@@ -393,14 +396,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             rethrow;
           }
         });
-      } else if (plan?.canFallback == true && !usingTranscode && !fallbackAttempted) {
+      } else if (!_forceOriginal && plan?.canFallback == true && !usingTranscode && !fallbackAttempted) {
         _recoverPlayback(() async {
           if (usingTranscode || fallbackAttempted) return;
           fallbackAttempted = true;
           await _openPlan(forceTranscode: true);
         });
       } else if (mounted) {
-        setState(() => error = message);
+        setState(() => error = _forceOriginal ? '强制原画播放失败：$message' : message);
       }
     }));
     subscriptions.add(player.stream.completed.listen((completed) {
@@ -511,7 +514,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     return false;
   }
 
+  static const _dolbyOriginalError =
+      '强制原画：当前设备无法直接渲染这个杜比视界版本，未请求服务器转码。';
+
   Future<void> _fallbackDolby(PlaybackPlan original, Duration position) async {
+    if (_forceOriginal) throw StateError(_dolbyOriginalError);
     final choices = await widget.api.negotiateSources(activeItem,
       forceVideoTranscode: true, startAt: position);
     if (disposed || stopReported || _host.isClosing) return;
@@ -707,6 +714,17 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       rendererStarting = false;
       opening = false;
       if (disposed || stopReported || _host.isClosing) return;
+      if (_forceOriginal) {
+        if (_canRetrySoftware && (_isHardwareDecodeError(e) ||
+            (selection.isDolbyVisionProfile81 && !e.toString().contains(_dolbyOriginalError)))) {
+          await _retryWithSoftware(seekTo, forceTranscode: false);
+        } else if (mounted) {
+          final message = e.toString();
+          setState(() => error = message.contains(_dolbyOriginalError)
+            ? _dolbyOriginalError : '强制原画播放失败：$message');
+        }
+        return;
+      }
       if (selection.isDolbyVisionProfile81 && !usingTranscode) {
         if (_canRetrySoftware) {
           await _retryWithSoftware(seekTo, forceTranscode: false);

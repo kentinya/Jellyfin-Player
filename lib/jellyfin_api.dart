@@ -659,7 +659,13 @@ class JellyfinApi {
   }
 
   Future<List<PlaybackPlan>> negotiateSources(JellyfinItem item, {
-      bool forceVideoTranscode = false, Duration? startAt}) async {
+      bool forceVideoTranscode = false, bool directPlayOnly = false,
+      Duration? startAt}) async {
+    if (directPlayOnly && forceVideoTranscode) {
+      throw ArgumentError('强制原画不能请求服务器转码');
+    }
+    const noDirectSource =
+        '强制原画：Jellyfin 没有返回可直放的版本。可换用支持直放的版本，或关闭强制原画后重试。';
     final currentUser = userId;
     if (currentUser == null || token == null) throw StateError('请先登录');
     final result = await _request('Items/${item.id}/PlaybackInfo',
@@ -668,8 +674,8 @@ class JellyfinApi {
         'IsPlayback': 'true'},
       payload: {
         'EnableDirectPlay': !forceVideoTranscode,
-        'EnableDirectStream': !forceVideoTranscode,
-        'EnableTranscoding': true,
+        'EnableDirectStream': !forceVideoTranscode && !directPlayOnly,
+        'EnableTranscoding': !directPlayOnly,
         'AllowVideoStreamCopy': !forceVideoTranscode,
         'AllowAudioStreamCopy': true,
         'DeviceProfile': {
@@ -751,6 +757,7 @@ class JellyfinApi {
     final errorCode = result['ErrorCode']?.toString();
     if (errorCode != null && errorCode.isNotEmpty) {
       final message = switch (errorCode) {
+        'NoCompatibleStream' when directPlayOnly => noDirectSource,
         'NoCompatibleStream' =>
           'Jellyfin 返回 NoCompatibleStream：服务器没有为该项目返回可读取的媒体源。这不是播放器解码失败；请检查该项目的文件版本/路径是否在线，以及当前账号是否有播放权限。',
         'NotAllowed' => '当前 Jellyfin 账号没有播放此媒体的权限（NotAllowed）',
@@ -762,6 +769,7 @@ class JellyfinApi {
     final sources = (result['MediaSources'] as List<dynamic>? ?? [])
         .whereType<Map<String, dynamic>>().toList();
     if (sources.isEmpty) {
+      if (directPlayOnly) throw const JellyfinApiException(noDirectSource);
       throw JellyfinApiException(
         'Jellyfin 的 PlaybackInfo 返回了空媒体源列表（itemId=${item.id}）。请检查服务端媒体源是否可读取；资源详情里的轨道元数据不代表当前文件路径仍可访问。');
     }
@@ -771,12 +779,13 @@ class JellyfinApi {
       final sourceId = source['Id']?.toString() ?? item.id;
       final transcode = source['TranscodingUrl']?.toString();
       final supportsDirectPlay = !forceVideoTranscode && source['SupportsDirectPlay'] == true;
-      final supportsDirectStream = !forceVideoTranscode && source['SupportsDirectStream'] == true;
+      if (directPlayOnly && !supportsDirectPlay) continue;
+      final supportsDirectStream = !forceVideoTranscode && !directPlayOnly && source['SupportsDirectStream'] == true;
       final supportsDirect = supportsDirectPlay || supportsDirectStream;
       final direct = item.isAudio
           ? endpoint('Audio/${item.id}/stream', {'static': 'true', 'mediaSourceId': sourceId})
           : endpoint('Videos/${item.id}/stream', {'static': 'true', 'mediaSourceId': sourceId});
-      final transcodeUri = transcode != null && transcode.isNotEmpty
+      final transcodeUri = !directPlayOnly && transcode != null && transcode.isNotEmpty
           ? resolveMediaUrl(transcode) : null;
       if (!supportsDirect && transcodeUri == null) continue;
       final subtitles = <ExternalSubtitle>[];
@@ -817,6 +826,7 @@ class JellyfinApi {
         externalSubtitles: subtitles, tracks: trackInfo));
     }
     if (results.isEmpty) {
+      if (directPlayOnly) throw const JellyfinApiException(noDirectSource);
       throw JellyfinApiException(
         'Jellyfin 返回了 ${sources.length} 个媒体源，但没有一个同时具备直放/封装能力或服务器转码地址。请检查账号的转码/重封装权限和服务器转码配置。');
     }

@@ -473,6 +473,30 @@ class _LibraryPageState extends State<LibraryPage> {
                                   _nav(3, Icons.album_outlined, '音乐',
                                       compact: compact),
                                   const Spacer(),
+                                  if (compact)
+                                    IconButton(
+                                      tooltip: PlaybackPreferences.forceOriginalVideo
+                                          ? '强制原画：已开启' : '强制原画：已关闭',
+                                      isSelected: PlaybackPreferences.forceOriginalVideo,
+                                      icon: const Icon(Icons.high_quality_outlined),
+                                      selectedIcon: const Icon(Icons.high_quality_rounded,
+                                          color: _accent),
+                                      onPressed: () => setState(() =>
+                                          PlaybackPreferences.forceOriginalVideo =
+                                              !PlaybackPreferences.forceOriginalVideo),
+                                    )
+                                  else
+                                    SwitchListTile(
+                                      dense: true,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                                      title: const Text('强制原画',
+                                          style: TextStyle(fontSize: 13)),
+                                      subtitle: const Text('仅直放，不转码',
+                                          style: TextStyle(fontSize: 10)),
+                                      value: PlaybackPreferences.forceOriginalVideo,
+                                      onChanged: (value) => setState(() =>
+                                          PlaybackPreferences.forceOriginalVideo = value),
+                                    ),
                                   if (!compact)
                                     SwitchListTile(
                                       dense: true,

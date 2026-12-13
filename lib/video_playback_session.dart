@@ -17,6 +17,7 @@ class VideoPlaybackSession {
     required Future<JellyfinItem> Function(JellyfinItem) refresh,
     required Future<List<PlaybackPlan>> Function(JellyfinItem) negotiate,
     required Duration Function() readPosition,
+    this.directPlayOnly = false,
   })  : _item = initialItem,
         _refresh = refresh,
         _negotiate = negotiate,
@@ -25,6 +26,10 @@ class VideoPlaybackSession {
   final Future<JellyfinItem> Function(JellyfinItem) _refresh;
   final Future<List<PlaybackPlan>> Function(JellyfinItem) _negotiate;
   final Duration Function() _readPosition;
+  final bool directPlayOnly;
+
+  bool _permitted(PlaybackPlan plan) =>
+      !directPlayOnly || (plan.supportsDirectPlay && plan.directUrl != null);
 
   JellyfinItem _item;
   PlaybackPlan? _plan;
@@ -138,9 +143,11 @@ class VideoPlaybackSession {
       if (!_current(generation) || target == null) return;
       final next = refresh ? await _refresh(target) : target;
       if (!_current(generation)) return;
-      final options = await _negotiate(next);
+      final options = (await _negotiate(next)).where(_permitted).toList();
       if (!_current(generation)) return;
-      if (options.isEmpty) throw StateError('没有可播放的媒体源');
+      if (options.isEmpty) {
+        throw StateError(directPlayOnly ? '强制原画：当前没有可直放的版本' : '没有可播放的媒体源');
+      }
       await _serialize(() async {
         if (!_current(generation)) return;
         await beforeSelect();
@@ -208,7 +215,9 @@ class VideoPlaybackSession {
 
   /// Native fallback can refresh the session/URL without changing the edition.
   bool replacePlan(PlaybackPlan expected, PlaybackPlan replacement) {
-    if (_closed || !identical(_plan, expected)) return false;
+    if (_closed || !identical(_plan, expected) || !_permitted(replacement)) {
+      return false;
+    }
     _plan = replacement;
     return true;
   }
@@ -219,6 +228,9 @@ class VideoPlaybackSession {
   }) {
     final plan = _plan;
     if (_closed || plan == null) return null;
+    if (directPlayOnly && (forceTranscode || !_permitted(plan))) {
+      throw StateError('强制原画禁止服务器转码');
+    }
     final url = forceTranscode ? plan.transcodeUrl : plan.preferredUrl;
     if (url == null) throw StateError('当前没有可用转码地址');
     final requested = resumeOverride ??

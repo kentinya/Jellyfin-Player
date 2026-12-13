@@ -31,6 +31,7 @@ class VideoPlaybackSession {
   bool _fresh = true;
   bool _restart = false;
   bool _usingTranscode = false;
+  bool _opening = false;
   Duration _pendingResume = Duration.zero;
   Duration _offset = Duration.zero;
   int _generation = 0;
@@ -184,26 +185,64 @@ class VideoPlaybackSession {
   }) {
     final plan = _plan;
     if (_closed || plan == null) return null;
-    final target = forceTranscode ? plan.transcodeUrl : plan.preferredUrl;
-    if (target == null) throw StateError('当前没有可用转码地址');
-    final resume = resumeOverride ??
+    final url = forceTranscode ? plan.transcodeUrl : plan.preferredUrl;
+    if (url == null) throw StateError('当前没有可用转码地址');
+    final requested = resumeOverride ??
         (_restart
             ? Duration.zero
             : _fresh
                 ? _item.resumeAt
                 : position());
+    final resume = requested < Duration.zero ? Duration.zero : requested;
     _pendingResume = resume;
+    _opening = true;
     _usingTranscode = forceTranscode || plan.transcodeFirst;
-    _offset = _usingTranscode ? resume : Duration.zero;
-    return VideoOpenAttempt(plan: plan, target: target, resume: resume);
+    final hls = plan.transcodeProtocol?.toLowerCase() == 'hls' ||
+        url.path.toLowerCase().endsWith('.m3u8');
+    final serverSeeks = _usingTranscode && !hls;
+    _offset = serverSeeks ? resume : Duration.zero;
+    final target = _usingTranscode ? _withServerStart(url, _offset) : url;
+    return VideoOpenAttempt(
+      plan: plan,
+      target: target,
+      resume: resume,
+      engineStart: serverSeeks ? Duration.zero : resume,
+    );
+  }
+
+  // Jellyfin HLS playlists are on the full media timeline. An old start
+  // parameter must not cut the playlist or be forwarded to a segment URL.
+  // Progressive transcodes instead receive the absolute start on the URL.
+  Uri _withServerStart(Uri url, Duration start) {
+    final params = Map<String, List<String>>.of(url.queryParametersAll);
+    final oldKeys = params.keys
+        .where((key) => key.toLowerCase() == 'starttimeticks')
+        .toList();
+    if (oldKeys.isEmpty && start == Duration.zero) return url;
+    if (oldKeys.length == 1 &&
+        start > Duration.zero &&
+        params[oldKeys.single]!.length == 1 &&
+        params[oldKeys.single]!.single ==
+            '${JellyfinApi.durationTicks(start)}') {
+      return url;
+    }
+    for (final key in oldKeys) {
+      params.remove(key);
+    }
+    if (start > Duration.zero) {
+      params['StartTimeTicks'] = ['${JellyfinApi.durationTicks(start)}'];
+    }
+    return url.replace(queryParameters: params);
   }
 
   void markOpened() {
+    _opening = false;
     _fresh = false;
     _restart = false;
   }
 
   Duration position() {
+    if (_opening) return _pendingResume;
     final current = _readPosition();
     if (_usingTranscode) return _offset + current;
     if (_pendingResume > Duration.zero && current == Duration.zero) {
@@ -234,8 +273,10 @@ class VideoOpenAttempt {
     required this.plan,
     required this.target,
     required this.resume,
+    required this.engineStart,
   });
   final PlaybackPlan plan;
   final Uri target;
   final Duration resume;
+  final Duration engineStart;
 }

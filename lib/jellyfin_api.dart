@@ -810,7 +810,9 @@ class JellyfinApi {
         supportsDirectPlay: supportsDirectPlay,
         supportsDirectStream: supportsDirectStream,
         directUrl: supportsDirect ? direct : null,
-        transcodeUrl: transcodeUri, externalSubtitles: subtitles, tracks: trackInfo));
+        transcodeUrl: transcodeUri,
+        transcodeProtocol: source['TranscodingSubProtocol']?.toString(),
+        externalSubtitles: subtitles, tracks: trackInfo));
     }
     if (results.isEmpty) {
       throw JellyfinApiException(
@@ -990,12 +992,13 @@ class PlaybackPlan {
   final int? bitrate;
   final String? playSessionId;
   final Uri? directUrl, transcodeUrl;
+  final String? transcodeProtocol;
   final List<ExternalSubtitle> externalSubtitles;
   final List<MediaTrackInfo> tracks;
   final bool supportsDirectPlay, supportsDirectStream;
   const PlaybackPlan({required this.item, required this.mediaSourceId,
     this.name = '默认媒体源', this.container, this.bitrate,
-    this.playSessionId, this.directUrl, this.transcodeUrl,
+    this.playSessionId, this.directUrl, this.transcodeUrl, this.transcodeProtocol,
     this.externalSubtitles = const [], this.tracks = const [],
     this.supportsDirectPlay = false, this.supportsDirectStream = false});
 

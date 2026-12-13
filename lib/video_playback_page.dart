@@ -596,6 +596,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final selection = attempt.plan;
     final target = attempt.target;
     final seekTo = attempt.resume;
+    final engineStart = attempt.engineStart;
     opening = true;
     openingPlaybackError = null;
     if (mounted) setState(() { ready = false; error = null; });
@@ -614,7 +615,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       // Let mpv apply its start position during opening, not an early seek
       // that can be discarded while the media is still loading.
       await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
-        start: !usingTranscode && seekTo > Duration.zero ? seekTo : null));
+        start: engineStart > Duration.zero ? engineStart : null));
       if (disposed || stopReported || _host.isClosing) return;
       if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
       if (nativeSurface && hdrController != null && !activeItem.isAudio) {
@@ -648,13 +649,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (!activeItem.isAudio && !_entryPictureShown) {
         unawaited(_revealEntryPicture(entryAttempt, native: nativeSurface));
       }
-      if (!usingTranscode && seekTo > Duration.zero && player.state.position < seekTo - const Duration(seconds: 2)) {
+      if (engineStart > Duration.zero && player.state.position < engineStart - const Duration(seconds: 2)) {
         try {
           await player.stream.duration.firstWhere((d) => d > Duration.zero)
             .timeout(const Duration(seconds: 3));
         } on TimeoutException { /* Some streams do not publish a duration. */ }
         if (disposed || stopReported) return;
-        if (player.state.position < seekTo - const Duration(seconds: 2)) await player.seek(seekTo);
+        if (player.state.position < engineStart - const Duration(seconds: 2)) {
+          await player.seek(engineStart);
+        }
       }
       if (disposed || stopReported || _host.isClosing) return;
       if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
@@ -693,7 +696,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         }
       } else if (!usingTranscode && selection.canFallback && !fallbackAttempted) {
         fallbackAttempted = true;
-        await _openPlan(forceTranscode: true);
+        await _openPlan(forceTranscode: true, resumeOverride: seekTo);
       } else if (mounted) {
         setState(() => error = '$e');
       }

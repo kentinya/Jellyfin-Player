@@ -148,7 +148,13 @@ void main() {
   test('changing sources carries absolute progress across transcode offsets',
       () async {
     final current = episode('one', resumeSeconds: 30);
-    final a = source(current, 'transcoded', transcode: true);
+    final a = PlaybackPlan(
+      item: current,
+      mediaSourceId: 'transcoded',
+      transcodeUrl: Uri.parse(
+        'https://example.test/stream.mp4?startTimeTicks=10000000&MediaSourceId=transcoded',
+      ),
+    );
     final b = source(current, 'original');
     var enginePosition = Duration.zero;
     final session = VideoPlaybackSession(
@@ -160,8 +166,13 @@ void main() {
     await session.start(
         configure: nothing,
         open: ({resumeOverride}) async {
-          session.beginOpen(
-              forceTranscode: false, resumeOverride: resumeOverride);
+          final attempt = session.beginOpen(
+              forceTranscode: false, resumeOverride: resumeOverride)!;
+          expect(attempt.engineStart, Duration.zero);
+          expect(attempt.target.queryParameters, {
+            'MediaSourceId': 'transcoded',
+            'StartTimeTicks': '300000000',
+          });
           session.markOpened();
         });
     enginePosition = const Duration(seconds: 12);
@@ -182,6 +193,80 @@ void main() {
       },
     );
     expect(session.usingTranscode, false);
+  });
+
+  test('HLS fallback lands on the full timeline without adding an offset',
+      () async {
+    final item = episode('one', resumeSeconds: 30);
+    final original = PlaybackPlan(
+      item: item,
+      mediaSourceId: 'one',
+      directUrl: Uri.parse('https://example.test/original'),
+      transcodeUrl: Uri.parse(
+        'https://example.test/master.m3u8?startTimeTicks=300000000&PlaySessionId=s&tag=a&tag=b',
+      ),
+    );
+    var enginePosition = const Duration(seconds: 175);
+    final session = VideoPlaybackSession(
+      initialItem: item,
+      refresh: (item) async => item,
+      negotiate: (_) async => [original],
+      readPosition: () => enginePosition,
+    );
+    await session.start(
+        configure: nothing,
+        open: ({resumeOverride}) async {
+          session.beginOpen(forceTranscode: false);
+          session.markOpened();
+        });
+    final start = session.position();
+    final fallback = session.beginOpen(
+      forceTranscode: true,
+      resumeOverride: start,
+    )!;
+    expect(fallback.engineStart, start);
+    expect(fallback.target.queryParametersAll, {
+      'PlaySessionId': ['s'],
+      'tag': ['a', 'b'],
+    });
+    expect(session.offset, Duration.zero);
+    enginePosition = Duration.zero;
+    expect(session.position(), start);
+    enginePosition = const Duration(seconds: 178);
+    session.markOpened();
+    expect(session.position(), const Duration(seconds: 178));
+  });
+
+  test('an HLS restart uses zero even while the engine has the old position',
+      () async {
+    final current = episode('one', resumeSeconds: 55);
+    final hls = PlaybackPlan(
+      item: current,
+      mediaSourceId: 'one',
+      transcodeProtocol: 'HLS',
+      transcodeUrl:
+          Uri.parse('https://example.test/route?STARTTIMETICKS=550000000'),
+    );
+    final session = VideoPlaybackSession(
+      initialItem: current,
+      refresh: (item) async => item,
+      negotiate: (_) async => [hls],
+      readPosition: () => const Duration(seconds: 102),
+    );
+    await session.switchItem(
+      () async => current,
+      restart: true,
+      prepareEngine: nothing,
+      stopPrevious: ignoreStop,
+      didSelect: () {},
+      open: ({resumeOverride}) async {
+        final attempt = session.beginOpen(forceTranscode: false)!;
+        expect(attempt.resume, Duration.zero);
+        expect(attempt.engineStart, Duration.zero);
+        expect(attempt.target.queryParameters, isEmpty);
+        expect(session.position(), Duration.zero);
+      },
+    );
   });
 
   test('closing saves once and invalidates outstanding media discovery',

@@ -352,6 +352,7 @@ Widget buildPlaybackDitheringPanel(
   BuildContext ctx, {
   required String? original,
   required String? current,
+  VideoDithering lastChoice = VideoDithering.original,
 }) =>
     _trackSheet(ctx, title: '输出抖动', subtitle: '颜色量化 · 本次播放', children: [
       if (original == null || current == null)
@@ -365,9 +366,8 @@ Widget buildPlaybackDitheringPanel(
               title: option.label,
               detail: option.description,
               icon: Icons.grain_rounded,
-              selected: current == original
-                  ? option == VideoDithering.original
-                  : option.mpvValue == current,
+              selected: option ==
+                  VideoDithering.selected(original, current, lastChoice),
               onTap: () async => Navigator.pop(ctx, option)),
       ],
     ]);

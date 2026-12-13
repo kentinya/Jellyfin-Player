@@ -86,6 +86,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   String? _originalUpscaling;
   VideoDebanding? _originalDebanding;
   String? _originalDitherDepth;
+  VideoDithering _lastDitheringChoice = VideoDithering.original;
   bool _entryPictureShown = false;
   bool _returning = false;
   bool _exitCover = false;
@@ -496,6 +497,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (deband != null) await _setEngineProperty('deband', deband.mpvValue);
     final ditherDepth = _originalDitherDepth;
     _originalDitherDepth = null;
+    _lastDitheringChoice = VideoDithering.original;
     if (ditherDepth != null) await _setEngineProperty('dither-depth', ditherDepth);
     await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue);
     final controller = hdrController;
@@ -1061,23 +1063,26 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (!mounted || !canControl || attempt != _entryAttempt) return;
     final baseline = _originalDitherDepth ?? current;
     final choice = await _sidePanel<VideoDithering>(Builder(builder: (ctx) =>
-        buildPlaybackDitheringPanel(ctx, original: baseline, current: current)));
+        buildPlaybackDitheringPanel(ctx, original: baseline, current: current,
+          lastChoice: _lastDitheringChoice)));
     if (choice == null || current == null || baseline == null ||
         engine is! NativePlayer || !mounted || !canControl || !nativeSurface ||
         attempt != _entryAttempt) {
       return;
     }
     final requested = choice.resolve(baseline);
-    if (requested == current) return;
     _originalDitherDepth ??= baseline;
     try {
-      await engine.setProperty('dither-depth', requested)
-          .timeout(const Duration(seconds: 1));
-      final actual = VideoDithering.normalize(
-          await _readGpuNextOption(engine, 'dither-depth'));
-      if (actual != requested) throw StateError('dither-depth not confirmed');
+      if (requested != current) {
+        await engine.setProperty('dither-depth', requested)
+            .timeout(const Duration(seconds: 1));
+        final actual = VideoDithering.normalize(
+            await _readGpuNextOption(engine, 'dither-depth'));
+        if (actual != requested) throw StateError('dither-depth not confirmed');
+      }
       if (mounted && canControl && attempt == _entryAttempt) {
-        _showFeedback('输出抖动：${VideoDithering.settingLabel(actual)}');
+        _lastDitheringChoice = choice;
+        _showFeedback('输出抖动：${choice.label}');
       }
     } catch (_) {
       if (mounted && canControl && attempt == _entryAttempt) {

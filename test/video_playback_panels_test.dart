@@ -36,6 +36,33 @@ Future<void> _open<T>(
 }
 
 void main() {
+  test('explicit automatic and restore can share an engine value', () {
+    expect(VideoDithering.selected('auto', 'auto', VideoDithering.automatic),
+        VideoDithering.automatic);
+    expect(VideoDithering.selected('auto', 'auto', VideoDithering.original),
+        VideoDithering.original);
+    expect(VideoDithering.selected('auto', 'no', VideoDithering.automatic),
+        VideoDithering.off);
+  });
+
+  testWidgets('explicit automatic is checked even when default is auto',
+      (tester) async {
+    await _open<VideoDithering>(
+        tester,
+        (ctx) => buildPlaybackDitheringPanel(ctx,
+            original: 'auto',
+            current: 'auto',
+            lastChoice: VideoDithering.automatic),
+        (_) {});
+    Finder checkFor(String label) => find.descendant(
+          of: find.ancestor(
+              of: find.text(label), matching: find.byType(InkWell)),
+          matching: find.byIcon(Icons.check_circle_rounded),
+        );
+    expect(checkFor('自动抖动'), findsOneWidget);
+    expect(checkFor('默认（还原）'), findsNothing);
+  });
+
   test('dither readback distinguishes automatic, off, fixed and unavailable',
       () {
     expect(VideoDithering.normalize('0'), 'auto');

@@ -12,6 +12,18 @@ enum VideoDithering {
 
   String resolve(String original) => mpvValue ?? original;
 
+  /// Distinguish the last explicit selection even when two choices resolve
+  /// to the same value. If the renderer changed independently, trust it.
+  static VideoDithering? selected(
+      String original, String actual, VideoDithering lastChoice) {
+    if (lastChoice.resolve(original) == actual) return lastChoice;
+    if (actual == original) return VideoDithering.original;
+    for (final choice in values) {
+      if (choice.mpvValue == actual) return choice;
+    }
+    return null;
+  }
+
   static String? normalize(String? value) {
     final raw = value?.trim();
     if (raw == 'no' || raw == 'auto') return raw;

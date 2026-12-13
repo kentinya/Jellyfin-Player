@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_debanding.dart';
+import 'package:jellyfin_universal_player/video_dithering.dart';
 import 'package:jellyfin_universal_player/video_playback_panels.dart';
 import 'package:jellyfin_universal_player/video_tone_mapping.dart';
 import 'package:jellyfin_universal_player/video_upscaling.dart';
@@ -35,6 +36,40 @@ Future<void> _open<T>(
 }
 
 void main() {
+  test('dither readback distinguishes automatic, off, fixed and unavailable',
+      () {
+    expect(VideoDithering.normalize('0'), 'auto');
+    expect(VideoDithering.normalize('-1'), 'no');
+    expect(VideoDithering.settingLabel('10'), '固定目标 10 bit');
+    expect(VideoDithering.settingLabel('n/a'), isNull);
+    expect(VideoDithering.original.resolve('10'), '10');
+  });
+
+  testWidgets('dither panel returns a choice without assuming display depth',
+      (tester) async {
+    VideoDithering? choice;
+    await _open<VideoDithering>(
+        tester,
+        (ctx) =>
+            buildPlaybackDitheringPanel(ctx, original: 'auto', current: 'auto'),
+        (value) => choice = value);
+    expect(find.text('当前设置：自动'), findsOneWidget);
+    await tester.tap(find.text('关闭抖动'));
+    await tester.pumpAndSettle();
+    expect(choice, VideoDithering.off);
+  });
+
+  testWidgets('dither controls are absent without renderer readback',
+      (tester) async {
+    await _open<VideoDithering>(
+        tester,
+        (ctx) =>
+            buildPlaybackDitheringPanel(ctx, original: null, current: null),
+        (_) {});
+    expect(find.text('当前渲染路径不支持手动切换输出抖动'), findsOneWidget);
+    expect(find.text('关闭抖动'), findsNothing);
+  });
+
   test('unavailable debanding readback is not the same as off', () {
     expect(VideoDebanding.fromEngine('yes'), VideoDebanding.on);
     expect(VideoDebanding.fromEngine('no'), VideoDebanding.off);

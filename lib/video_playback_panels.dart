@@ -7,6 +7,7 @@ import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
 import 'video_debanding.dart';
+import 'video_dithering.dart';
 import 'video_tone_mapping.dart';
 import 'video_upscaling.dart';
 
@@ -238,6 +239,12 @@ Widget buildPlaybackSettingsPanel(
             subtitle: const Text('平滑渐变断层'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.pop(ctx, 'deband')),
+      if (showPictureSettings)
+        ListTile(
+            title: const Text('输出抖动'),
+            subtitle: const Text('对比颜色量化断层'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.pop(ctx, 'dithering')),
       _trackSection('播放速度'),
       for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
         ListTile(
@@ -339,6 +346,30 @@ Widget buildPlaybackDebandingPanel(
               icon: Icons.gradient_rounded,
               selected: option == current,
               onTap: () async => Navigator.pop(ctx, option)),
+    ]);
+
+Widget buildPlaybackDitheringPanel(
+  BuildContext ctx, {
+  required String? original,
+  required String? current,
+}) =>
+    _trackSheet(ctx, title: '输出抖动', subtitle: '颜色量化 · 本次播放', children: [
+      if (original == null || current == null)
+        const ListTile(title: Text('当前渲染路径不支持手动切换输出抖动'))
+      else ...[
+        ListTile(
+            title: Text('当前设置：${VideoDithering.settingLabel(current)}'),
+            subtitle: const Text('只调整播放器本地抖动，不更改系统或显示器输出位深。')),
+        for (final option in VideoDithering.values)
+          _trackOption(ctx,
+              title: option.label,
+              detail: option.description,
+              icon: Icons.grain_rounded,
+              selected: current == original
+                  ? option == VideoDithering.original
+                  : option.mpvValue == current,
+              onTap: () async => Navigator.pop(ctx, option)),
+      ],
     ]);
 
 Widget buildPlaybackSourcePanel(

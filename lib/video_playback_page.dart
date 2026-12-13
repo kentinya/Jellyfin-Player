@@ -18,6 +18,7 @@ import 'playback_reporter.dart';
 import 'queue_controller.dart';
 import 'track_labels.dart';
 import 'video_debanding.dart';
+import 'video_dithering.dart';
 import 'video_decode_recovery.dart';
 import 'video_first_picture.dart';
 import 'video_playback_chrome.dart';
@@ -84,6 +85,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool nativeUnavailable = false;
   String? _originalUpscaling;
   VideoDebanding? _originalDebanding;
+  String? _originalDitherDepth;
   bool _entryPictureShown = false;
   bool _returning = false;
   bool _exitCover = false;
@@ -492,6 +494,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final deband = _originalDebanding;
     _originalDebanding = null;
     if (deband != null) await _setEngineProperty('deband', deband.mpvValue);
+    final ditherDepth = _originalDitherDepth;
+    _originalDitherDepth = null;
+    if (ditherDepth != null) await _setEngineProperty('dither-depth', ditherDepth);
     await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue);
     final controller = hdrController;
     if (controller != null) await _detachVideoHost(controller);
@@ -1047,6 +1052,40 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _chooseDithering() async {
+    final engine = player.platform;
+    final attempt = _entryAttempt;
+    final current = engine is NativePlayer
+        ? VideoDithering.normalize(await _readGpuNextOption(engine, 'dither-depth'))
+        : null;
+    if (!mounted || !canControl || attempt != _entryAttempt) return;
+    final baseline = _originalDitherDepth ?? current;
+    final choice = await _sidePanel<VideoDithering>(Builder(builder: (ctx) =>
+        buildPlaybackDitheringPanel(ctx, original: baseline, current: current)));
+    if (choice == null || current == null || baseline == null ||
+        engine is! NativePlayer || !mounted || !canControl || !nativeSurface ||
+        attempt != _entryAttempt) {
+      return;
+    }
+    final requested = choice.resolve(baseline);
+    if (requested == current) return;
+    _originalDitherDepth ??= baseline;
+    try {
+      await engine.setProperty('dither-depth', requested)
+          .timeout(const Duration(seconds: 1));
+      final actual = VideoDithering.normalize(
+          await _readGpuNextOption(engine, 'dither-depth'));
+      if (actual != requested) throw StateError('dither-depth not confirmed');
+      if (mounted && canControl && attempt == _entryAttempt) {
+        _showFeedback('输出抖动：${VideoDithering.settingLabel(actual)}');
+      }
+    } catch (_) {
+      if (mounted && canControl && attempt == _entryAttempt) {
+        _showFeedback('未能确认输出抖动切换');
+      }
+    }
+  }
+
   Future<void> _showSettings() async {
     if (!canControl) return;
     final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
@@ -1070,6 +1109,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       await _chooseUpscaling();
     } else if (choice == 'deband') {
       await _chooseDebanding();
+    } else if (choice == 'dithering') {
+      await _chooseDithering();
     } else if (choice == 'source') {
       await _chooseSource();
     } else {

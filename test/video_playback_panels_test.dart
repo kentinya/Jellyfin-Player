@@ -7,6 +7,7 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_chroma_scaling.dart';
 import 'package:jellyfin_universal_player/video_debanding.dart';
 import 'package:jellyfin_universal_player/video_dithering.dart';
+import 'package:jellyfin_universal_player/video_picture_preset.dart';
 import 'package:jellyfin_universal_player/video_playback_panels.dart';
 import 'package:jellyfin_universal_player/video_tone_mapping.dart';
 import 'package:jellyfin_universal_player/video_upscaling.dart';
@@ -37,6 +38,17 @@ Future<void> _open<T>(
 }
 
 void main() {
+  testWidgets('picture presets expose four named choices', (tester) async {
+    VideoPicturePreset? chosen;
+    await _open<VideoPicturePreset>(
+        tester, buildPlaybackPicturePresets, (value) => chosen = value);
+    expect(find.text('轻量'), findsOneWidget);
+    expect(find.text('均衡'), findsOneWidget);
+    await tester.tap(find.text('细节'));
+    await tester.pumpAndSettle();
+    expect(chosen, VideoPicturePreset.detail);
+  });
+
   testWidgets('picture center shows runtime summaries and opens a control',
       (tester) async {
     VideoPictureControl? opened;

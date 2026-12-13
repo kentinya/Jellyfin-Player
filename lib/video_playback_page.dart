@@ -22,6 +22,7 @@ import 'video_debanding.dart';
 import 'video_dithering.dart';
 import 'video_decode_recovery.dart';
 import 'video_first_picture.dart';
+import 'video_picture_preset.dart';
 import 'video_playback_chrome.dart';
 import 'video_playback_host.dart';
 import 'video_playback_loading.dart';
@@ -84,6 +85,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool nativeSurface = false;
   bool textureSurface = false;
   bool nativeUnavailable = false;
+  bool _applyingPicturePreset = false;
   String? _originalUpscaling;
   String? _originalChroma;
   VideoChromaScaling _lastChromaChoice = VideoChromaScaling.original;
@@ -1150,8 +1152,75 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _choosePicturePreset() async {
+    if (_applyingPicturePreset) return;
+    final engine = player.platform;
+    if (engine is! NativePlayer || !nativeSurface || !canControl) return;
+    final attempt = _entryAttempt;
+    bool current() =>
+        mounted && nativeSurface && canControl && attempt == _entryAttempt;
+    final selected = await _sidePanel<VideoPicturePreset>(Builder(
+        builder: buildPlaybackPicturePresets));
+    if (selected == null || !current() || _applyingPicturePreset) return;
+    _applyingPicturePreset = true;
+    try {
+      final scaleRead = _readGpuNextOption(engine, 'scale');
+      final chromaRead = _readGpuNextChroma(engine);
+      final debandRead = _readGpuNextOption(engine, 'deband');
+      final scale = await scaleRead;
+      final chroma = await chromaRead;
+      final deband = VideoDebanding.fromEngine(await debandRead);
+      if (!current()) return;
+      if (scale == null || chroma == null || deband == null) {
+        _showFeedback('当前渲染设置读取不完整，未应用预设');
+        return;
+      }
+      final previous = (scale: scale, chroma: chroma, deband: deband.mpvValue);
+      final original = (
+        scale: _originalUpscaling ?? scale,
+        chroma: _originalChroma ?? chroma,
+        deband: (_originalDebanding ?? deband).mpvValue,
+      );
+      final target = selected.resolve(original);
+      _originalUpscaling ??= scale;
+      _originalChroma ??= chroma;
+      _originalDebanding ??= deband;
+      final outcome = await applyPicturePreset(
+        previous: previous,
+        target: target,
+        isCurrent: current,
+        write: (option, value) async {
+          await engine.setProperty(option, value)
+              .timeout(const Duration(seconds: 1));
+          final actual = option == 'cscale'
+              ? await _readGpuNextChroma(engine)
+              : await _readGpuNextOption(engine, option);
+          return actual == value;
+        },
+      );
+      if (!current()) return;
+      switch (outcome) {
+        case PicturePresetResult.applied:
+          _lastChromaChoice = switch (selected) {
+            VideoPicturePreset.original => VideoChromaScaling.original,
+            VideoPicturePreset.detail => VideoChromaScaling.ewaLanczos,
+            _ => VideoChromaScaling.bilinear,
+          };
+          _showFeedback('画质预设：${selected.label}');
+        case PicturePresetResult.restored:
+          _showFeedback('画质预设未应用，已恢复切换前的设置');
+        case PicturePresetResult.recoveryUnconfirmed:
+          _showFeedback('未能完整恢复，请在画质中心核对当前设置');
+        case PicturePresetResult.interrupted:
+          break;
+      }
+    } finally {
+      _applyingPicturePreset = false;
+    }
+  }
+
   Future<void> _showPictureCenter() async {
-    if (!canControl || activeItem.isAudio) return;
+    if (!canControl || activeItem.isAudio || _applyingPicturePreset) return;
     final attempt = _entryAttempt;
     final engine = player.platform;
     final current = <VideoPictureControl, String?>{};
@@ -1173,11 +1242,21 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         VideoPictureControl.dither: VideoDithering.settingLabel(await dither),
       });
     }
+    const presetInputs = [
+      VideoPictureControl.scale,
+      VideoPictureControl.chroma,
+      VideoPictureControl.deband,
+    ];
+    if (presetInputs.every((key) => current[key] != null)) {
+      current[VideoPictureControl.preset] = '默认、轻量、均衡、细节';
+    }
     if (!mounted || !canControl || attempt != _entryAttempt) return;
     final option = await _sidePanel<VideoPictureControl>(Builder(builder: (ctx) =>
         buildPlaybackPictureCenter(ctx, current: current)));
     if (option == null || !mounted || !canControl || attempt != _entryAttempt) return;
     switch (option) {
+      case VideoPictureControl.preset:
+        await _choosePicturePreset();
       case VideoPictureControl.tone:
         await _choosePictureSettings();
       case VideoPictureControl.scale:

@@ -9,6 +9,7 @@ import 'track_labels.dart';
 import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
+import 'video_picture_preset.dart';
 import 'video_tone_mapping.dart';
 import 'video_upscaling.dart';
 
@@ -273,6 +274,7 @@ Widget buildPlaybackSettingsPanel(
     ]);
 
 enum VideoPictureControl {
+  preset('画质预设', Icons.auto_awesome_outlined),
   tone('HDR 色调映射', Icons.tonality_rounded),
   scale('画面放大', Icons.zoom_in_rounded),
   chroma('色度重建', Icons.color_lens_outlined),
@@ -294,6 +296,8 @@ Widget buildPlaybackPictureCenter(
         const ListTile(
             title: Text('当前渲染路径不可调'),
             subtitle: Text('画质对比需要 gpu-next 且能读取设置。')),
+      _pictureControlTile(
+          ctx, VideoPictureControl.preset, current[VideoPictureControl.preset]),
       _trackSection('色彩与清晰度'),
       for (final option in [
         VideoPictureControl.tone,
@@ -322,6 +326,21 @@ Widget _pictureControlTile(
       trailing: current == null ? null : const Icon(Icons.chevron_right),
       onTap: current == null ? null : () => Navigator.pop(ctx, option),
     );
+
+Widget buildPlaybackPicturePresets(BuildContext ctx) =>
+    _trackSheet(ctx, title: '画质预设', subtitle: '只影响本次播放', children: [
+      const ListTile(
+        title: Text('同时调整放大、色度重建和去色带'),
+        subtitle: Text('保留当前 HDR 色调映射和输出抖动。各档用于比较，不代表画质评级。'),
+      ),
+      for (final preset in VideoPicturePreset.values)
+        _trackOption(ctx,
+            title: preset.label,
+            detail: preset.description,
+            icon: Icons.tune_rounded,
+            selected: false,
+            onTap: () => Navigator.pop(ctx, preset)),
+    ]);
 
 Widget buildPlaybackPicturePanel(
   BuildContext ctx, {

@@ -9,6 +9,7 @@ import 'jellyfin_api.dart';
 import 'music_library_view.dart';
 import 'playback_preferences.dart';
 import 'session_store.dart';
+import 'screen_library_view.dart';
 import 'video_playback_route.dart';
 
 typedef LibraryRoute = Widget Function(JellyfinApi api, JellyfinItem item);
@@ -19,7 +20,6 @@ const _bg = CinemaPalette.background;
 const _panel = CinemaPalette.panel;
 const _accent = CinemaPalette.accent;
 const _line = CinemaPalette.line;
-const _muted = CinemaPalette.muted;
 
 /// Owns sign-in, dashboard, media browsing and search. Playback entry points
 /// are wired by the app, so browsing does not depend on a playback engine.
@@ -378,20 +378,8 @@ class _LibraryPageState extends State<LibraryPage> {
 
   Widget _libraryPage() {
     final all = library!;
-    final grouped = switch (tab) {
-      1 => all.where((i) => i.type == 'Movie').toList(),
-      2 => all.where((i) => i.type == 'Series').toList(),
-      _ => all,
-    };
     final term = search.text.trim().toLowerCase();
-    final filtered = term.isEmpty ? grouped : searchResults;
-    final candidates =
-        all.where((item) => item.type == 'Movie' || item.type == 'Series');
-    final featured = resumeItems.isNotEmpty
-        ? resumeItems.first
-        : candidates.isNotEmpty
-            ? candidates.first
-            : null;
+    final filtered = searchResults;
     return CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
@@ -493,7 +481,7 @@ class _LibraryPageState extends State<LibraryPage> {
                                   child: Text(
                                       term.isNotEmpty
                                           ? '搜索结果'
-                                          : ['发现', '电影', '电视剧', '音乐'][tab],
+                                          : ['首页', '电影', '电视剧', '音乐'][tab],
                                       style: Theme.of(context)
                                           .textTheme
                                           .headlineMedium
@@ -556,62 +544,36 @@ class _LibraryPageState extends State<LibraryPage> {
                                   api: api,
                                   onOpen: openItem,
                                   onPlay: _playMusic))
+                        else if (term.isEmpty)
+                          Expanded(
+                              child: ScreenLibraryView(
+                            tab: tab,
+                            api: api,
+                            items: all,
+                            resume: resumeItems,
+                            upNext: nextUpItems,
+                            warning: dashboardWarning,
+                            onOpen: openItem,
+                            onPlay: _playFromWatchShelf,
+                            onNavigate: _selectTab,
+                          ))
                         else
                           Expanded(
                               child: ListView(children: [
-                            if (tab == 0 && term.isEmpty) ...[
-                              if (dashboardWarning != null)
-                                Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 28),
-                                    child: Text(dashboardWarning!,
-                                        style: const TextStyle(
-                                            color: Colors.amber))),
-                              if (featured != null)
-                                _featuredHero(featured,
-                                    fromResume: resumeItems.isNotEmpty),
-                              if (resumeItems.isNotEmpty)
-                                _dashboardRow('继续观看', resumeItems),
-                              if (nextUpItems.isNotEmpty)
-                                _dashboardRow('接下来播放', nextUpItems),
-                            ],
                             if (filtered.isNotEmpty)
                               Padding(
                                 padding:
                                     const EdgeInsets.fromLTRB(28, 22, 28, 0),
-                                child: Row(children: [
-                                  Expanded(
-                                      child: Text(
-                                          term.isNotEmpty
-                                              ? '匹配媒体'
-                                              : tab == 0
-                                                  ? '媒体库'
-                                                  : [
-                                                      '媒体库',
-                                                      '全部电影',
-                                                      '全部剧集',
-                                                      '全部专辑'
-                                                    ][tab],
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .titleLarge
-                                              ?.copyWith(
-                                                  fontWeight:
-                                                      FontWeight.w700))),
-                                  Text('${filtered.length} 项',
-                                      style: const TextStyle(
-                                          color: _muted, fontSize: 12)),
-                                ]),
+                                child: Text('匹配媒体 · ${filtered.length} 项',
+                                    style:
+                                        Theme.of(context).textTheme.titleLarge),
                               ),
                             if (filtered.isEmpty &&
                                 !searching &&
                                 searchError == null)
                               Padding(
                                   padding: const EdgeInsets.all(32),
-                                  child: Center(
-                                      child: Text(term.isEmpty
-                                          ? '暂无媒体，请刷新或切换分类'
-                                          : '服务器上没有匹配的媒体')))
+                                  child: Center(child: Text('服务器上没有匹配的媒体')))
                             else if (tab == 3) ...[
                               for (final item in filtered)
                                 Padding(
@@ -675,152 +637,21 @@ class _LibraryPageState extends State<LibraryPage> {
             )));
   }
 
-  Widget _featuredHero(JellyfinItem item, {required bool fromResume}) =>
-      Padding(
-        padding: const EdgeInsets.fromLTRB(28, 10, 28, 20),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
-          child: SizedBox(
-              height: 292,
-              child: Stack(fit: StackFit.expand, children: [
-                const ColoredBox(color: _panel),
-                Positioned.fill(
-                    left: 110,
-                    child: Image.network(
-                      api.endpoint('Items/${item.id}/Images/Backdrop/0',
-                          {'maxWidth': '1280', 'quality': '85'}).toString(),
-                      headers: api.mediaHeaders,
-                      fit: BoxFit.cover,
-                      alignment: Alignment.centerRight,
-                      errorBuilder: (context, error, stackTrace) =>
-                          Image.network(
-                              api.imageUrl(item.id, width: 850).toString(),
-                              headers: api.mediaHeaders,
-                              fit: BoxFit.cover,
-                              alignment: Alignment.topCenter,
-                              errorBuilder: (context, error, stackTrace) =>
-                                  const ColoredBox(color: _panel)),
-                    )),
-                const DecoratedBox(
-                  decoration: BoxDecoration(
-                      gradient: LinearGradient(colors: [
-                    Color(0xFF131419),
-                    Color(0xED131419),
-                    Color(0x66131419),
-                    Color(0x11131419)
-                  ], stops: [
-                    0,
-                    .35,
-                    .7,
-                    1
-                  ])),
-                ),
-                const DecoratedBox(
-                    decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                            begin: Alignment.bottomCenter,
-                            end: Alignment.topCenter,
-                            colors: [Color(0x99101115), Colors.transparent]))),
-                Positioned(
-                  left: 28,
-                  top: 25,
-                  right: 24,
-                  bottom: 25,
-                  child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 380),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(fromResume ? '继续观看' : '精选媒体',
-                                style: const TextStyle(
-                                    color: _accent,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 1.2)),
-                            const SizedBox(height: 12),
-                            Text(item.name,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    fontSize: 32,
-                                    height: 1.12,
-                                    fontWeight: FontWeight.w800)),
-                            const SizedBox(height: 10),
-                            Text(item.subtitle,
-                                style: const TextStyle(
-                                    color: _muted,
-                                    fontWeight: FontWeight.w500)),
-                            if (item.overview?.isNotEmpty == true) ...[
-                              const SizedBox(height: 10),
-                              Text(item.overview!,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      color: Colors.white70, height: 1.5)),
-                            ],
-                            const SizedBox(height: 22),
-                            FilledButton.icon(
-                                style: FilledButton.styleFrom(
-                                    backgroundColor: Colors.white,
-                                    foregroundColor: _bg,
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 20, vertical: 14)),
-                                onPressed: () async {
-                                  if (fromResume &&
-                                      item.playable &&
-                                      !item.isAudio) {
-                                    await Navigator.of(context).push(
-                                        VideoPlaybackRoute(
-                                            builder: (_) =>
-                                                widget.openVideo(api, item)));
-                                    if (mounted) await refresh();
-                                  } else {
-                                    await openItem(item);
-                                  }
-                                },
-                                icon: Icon(
-                                    fromResume && item.playable && !item.isAudio
-                                        ? Icons.play_arrow_rounded
-                                        : Icons.info_outline_rounded),
-                                label: Text(
-                                    fromResume && item.playable && !item.isAudio
-                                        ? '继续观看'
-                                        : '查看详情')),
-                          ],
-                        ),
-                      )),
-                ),
-              ])),
-        ),
-      );
+  Future<void> _playFromWatchShelf(JellyfinItem item) async {
+    if (!item.playable || item.isAudio) return;
+    await Navigator.of(context).push(VideoPlaybackRoute(
+      builder: (_) => widget.openVideo(api, item),
+    ));
+    if (mounted) await refresh();
+  }
 
-  Widget _dashboardRow(String title, List<JellyfinItem> items) => Padding(
-        padding: const EdgeInsets.fromLTRB(28, 12, 28, 12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title,
-              style: Theme.of(context)
-                  .textTheme
-                  .titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w700)),
-          const SizedBox(height: 14),
-          SizedBox(
-            height: 248,
-            child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: items.length,
-                separatorBuilder: (context, index) => const SizedBox(width: 18),
-                itemBuilder: (_, index) => SizedBox(
-                    width: 150,
-                    child: _MediaTile(
-                        api: api,
-                        item: items[index],
-                        onTap: () => openItem(items[index])))),
-          ),
-        ]),
-      );
+  void _selectTab(int index) {
+    _clearSearch();
+    setState(() {
+      tab = index;
+      search.clear();
+    });
+  }
 
   Widget _nav(int index, IconData icon, String name, {bool compact = false}) =>
       Padding(
@@ -838,13 +669,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 : Text(name,
                     style: TextStyle(
                         color: tab == index ? Colors.white : Colors.white70)),
-            onTap: () {
-              _clearSearch();
-              setState(() {
-                tab = index;
-                search.clear();
-              });
-            },
+            onTap: () => _selectTab(index),
           ),
         ),
       );

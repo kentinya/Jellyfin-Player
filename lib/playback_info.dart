@@ -14,6 +14,7 @@ import 'video_downscaling.dart';
 import 'track_labels.dart';
 import 'video_delivery.dart';
 import 'video_picture_geometry.dart';
+import 'video_refresh_match.dart';
 
 /// Runtime readings come from the active mpv instance, never inferred from
 /// configured preferences or original-file metadata.
@@ -80,6 +81,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'audio-out-params/format',
     'audio-out-params/samplerate',
     'display-fps',
+    'speed',
     'demuxer-cache-duration',
     'cache-speed',
     'file-format',
@@ -379,8 +381,8 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('像素格式', _read('video-params/pixelformat')),
           _line('色域', _read('video-params/primaries')),
           _line('传递函数', _read('video-params/gamma')),
-          _line('源帧率', _number('container-fps', 'fps', decimals: 3)),
-          _line('估算输出帧率', _number('estimated-vf-fps', 'fps')),
+          _line('封装标称帧率', _number('container-fps', 'fps', decimals: 3)),
+          _line('滤镜链估算帧率', _number('estimated-vf-fps', 'fps', decimals: 3)),
           _line('视频码率', _number('video-bitrate', 'Mbps', scale: 1000000)),
           _line('渲染器', _read('current-vo')),
           _line('色调映射设置', _read('tone-mapping')),
@@ -426,7 +428,9 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('系统报告的显示器', display?.screenName),
           _line(
               '系统当前亮度余量', PlaybackProbe.displayHeadroom(display?.edrHeadroom)),
-          _line('显示器刷新率', _number('display-fps', 'Hz', decimals: 2)),
+          _line('系统报告的刷新率', _number('display-fps', 'Hz', decimals: 3)),
+          _line('刷新率匹配（按标称帧率与倍速）',
+              VideoRefreshMatch.describe(probe)),
           _line('屏幕实际信号', '未验证（渲染目标不等于显示链路信号）'),
           _line('音频输出后端', _read('current-ao')),
           _line('指定音频设备', _requestedAudioDevice),

@@ -150,6 +150,41 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('cadence diagnosis updates when the display refresh changes',
+      (tester) async {
+    final api = JellyfinApi(
+        client: MockClient((_) async => throw StateError('No network')));
+    final player = Player(platformPlayer: _OfflinePlayer());
+    addTearDown(api.dispose);
+    final values = {
+      'container-fps': '23.976',
+      'estimated-vf-fps': '23.98',
+      'display-fps': '59.94',
+      'speed': '1',
+    };
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: PlaybackInfoPanel(
+      player: player,
+      api: api,
+      plan: null,
+      transcoding: false,
+      mode: VideoPlaybackMode.originalPreferred,
+      readProperty: (key) async => values[key] ?? '',
+    ))));
+    await tester.pump();
+    await tester.scrollUntilVisible(find.text('刷新率匹配（按标称帧率与倍速）'), 180,
+        scrollable: find
+            .descendant(of: find.byType(ListView), matching: find.byType(Scrollable))
+            .first);
+    expect(find.textContaining('接近 3:2 节奏'), findsOneWidget);
+    values['display-fps'] = '119.88';
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('5× 整数倍匹配'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('input HDR and the tone mapping setting do not stand in for output', () {
     const unavailable = PlaybackProbe({
       'video-params/gamma': 'pq',

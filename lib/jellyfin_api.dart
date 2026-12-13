@@ -717,9 +717,11 @@ class JellyfinApi {
                 {
                   'Condition': 'EqualsAny',
                   'Property': 'VideoRangeType',
-                  // mpv supports the single-layer HDR10-compatible DV path (P8.1).
-                  // Do not advertise Dolby Vision enhancement-layer variants.
-                  'Value': 'SDR|DOVIWithSDR|HLG|DOVIWithHLG|HDR10|HDR10Plus|DOVIWithHDR10|DOVIWithHDR10Plus|DOVI',
+                  // Jellyfin signals P7 separately from P8.1. Let it
+                  // negotiate the unmodified source for bundled libmpv.
+                  'Value': 'SDR|DOVIWithSDR|HLG|DOVIWithHLG|HDR10|HDR10Plus|'
+                      'DOVIWithHDR10|DOVIWithHDR10Plus|DOVI|'
+                      'DOVIWithEL|DOVIWithELHDR10Plus',
                 },
               ],
             },

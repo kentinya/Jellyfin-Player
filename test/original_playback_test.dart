@@ -10,6 +10,64 @@ import 'package:jellyfin_universal_player/video_playback_session.dart';
 const movie = JellyfinItem(id: 'movie', name: 'Movie', type: 'Movie');
 
 void main() {
+  for (final range in ['DOVIWithEL', 'DOVIWithELHDR10Plus']) {
+    test('P7.6 negotiates $range when the server blocks transcoding', () async {
+      final api = JellyfinApi(client: MockClient((request) async {
+        final payload = jsonDecode(request.body) as Map;
+        final profile = payload['DeviceProfile'] as Map;
+        final hevc = (profile['CodecProfiles'] as List)
+            .cast<Map>()
+            .singleWhere((p) => p['Type'] == 'Video' && p['Codec'] == 'hevc');
+        final rangeCheck = (hevc['Conditions'] as List)
+            .cast<Map>()
+            .singleWhere((p) => p['Property'] == 'VideoRangeType');
+        final supported = (rangeCheck['Value'] as String).split('|');
+        expect(supported, isNot(contains('DOVIInvalid')));
+        return http.Response(
+            jsonEncode({
+              'PlaySessionId': 'p7',
+              'MediaSources': [
+                {
+                  'Id': 'p7-original',
+                  'Container': 'mkv',
+                  'SupportsDirectPlay': payload['EnableDirectPlay'] == true &&
+                      supported.contains(range),
+                  'SupportsDirectStream': false,
+                  'SupportsTranscoding': false,
+                  'MediaStreams': [
+                    {
+                      'Type': 'Video',
+                      'Codec': 'hevc',
+                      'VideoRangeType': range,
+                      'DvProfile': 7,
+                      'DvLevel': 6,
+                      'DvBlSignalCompatibilityId': 6,
+                    }
+                  ],
+                }
+              ],
+            }),
+            200);
+      }))
+        ..restoreSession(
+          serverUrl: 'https://example.test/jf',
+          savedToken: 'token',
+          savedUserId: 'user',
+          savedUsername: 'User',
+        );
+      addTearDown(api.dispose);
+
+      for (final strict in [false, true]) {
+        final plans = await api.negotiateSources(movie, directPlayOnly: strict);
+        final source = plans.single;
+        expect(source.playMethod, 'DirectPlay');
+        expect(source.directUrl?.queryParameters['static'], 'true');
+        expect(source.transcodeUrl, isNull);
+        expect(source.needsDolbyVisionDecodeRecovery, isTrue);
+      }
+    });
+  }
+
   test(
       'strict negotiation refuses both server conversions and ignores leaked URLs',
       () async {

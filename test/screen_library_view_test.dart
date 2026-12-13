@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/home_featured_banner.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/screen_library_data.dart';
 import 'package:jellyfin_universal_player/screen_library_view.dart';
@@ -168,6 +169,34 @@ void main() {
     expect(find.text('Series A'), findsOneWidget);
     expect(find.text('新入库 · 第 1 季 · 第 8 集'), findsOneWidget);
     expect(find.text('新入库 · 第 1 季 · 第 7 集'), findsNothing);
+  });
+
+  testWidgets(
+      'featured carousel keeps the real resume and changes only on demand',
+      (tester) async {
+    JellyfinItem? played;
+    JellyfinItem? opened;
+    await tester.pumpWidget(screen(0,
+        onPlay: (item) => played = item, onOpen: (item) => opened = item));
+    await tester.pumpAndSettle();
+
+    final banner = find.byType(HomeFeaturedBanner);
+    expect(banner, findsOneWidget);
+    await tester.tap(find.descendant(of: banner, matching: find.text('继续播放')));
+    expect(played, resume);
+    await tester.pump(const Duration(seconds: 10));
+    expect(find.descendant(of: banner, matching: find.text('1 / 5')),
+        findsOneWidget);
+    await tester.tap(find.byTooltip('下一张海报'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: banner, matching: find.text('2 / 5')),
+        findsOneWidget);
+    await tester.tap(find.descendant(of: banner, matching: find.text('查看详情')));
+    expect(opened?.id, 'older');
+    await tester.tap(find.byTooltip('上一张海报'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: banner, matching: find.text('继续播放')),
+        findsOneWidget);
   });
 
   testWidgets('movie filters and sorting reach the server together',

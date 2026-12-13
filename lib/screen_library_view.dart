@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'cinema_palette.dart';
 import 'jellyfin_api.dart';
+import 'home_featured_banner.dart';
 import 'screen_library_data.dart';
 
 enum MovieShelfFilter {
@@ -190,6 +191,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
       key: PageStorageKey('screen-library-${widget.tab}'),
       slivers: [
         if (widget.tab == 0) ...[
+          _featuredBanner(continueWatching.firstOrNull),
           if (widget.warning != null)
             _block(Text(widget.warning!,
                 style: const TextStyle(color: Colors.amber))),
@@ -212,6 +214,39 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
       ],
     );
   }
+
+  Widget _featuredBanner(JellyfinItem? resume) => SliverToBoxAdapter(
+        child: FutureBuilder<List<JellyfinItem>>(
+          future: recentMovies,
+          builder: (context, movies) => FutureBuilder<List<JellyfinItem>>(
+            future: recentEpisodes,
+            builder: (context, episodes) {
+              final seen = <String>{};
+              final items = [
+                if (resume != null) resume,
+                ...(movies.data ?? const <JellyfinItem>[]).take(3),
+                ...(episodes.data ?? const <JellyfinItem>[]).take(2),
+              ]
+                  .where((item) => seen.add(item.seriesId?.isNotEmpty == true
+                      ? item.seriesId!
+                      : item.id))
+                  .take(5)
+                  .toList();
+              if (items.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(_left, 4, _left, 18),
+                child: HomeFeaturedBanner(
+                  api: widget.api,
+                  items: items,
+                  quickPlayId: resume?.id,
+                  onOpen: widget.onOpen,
+                  onPlay: widget.onPlay,
+                ),
+              );
+            },
+          ),
+        ),
+      );
 
   String? get _catalogCount => total == null ? null : '$total 部';
 

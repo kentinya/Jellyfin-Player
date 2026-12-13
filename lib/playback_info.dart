@@ -8,6 +8,7 @@ import 'jellyfin_api.dart';
 import 'playback_preferences.dart';
 import 'playback_probe.dart';
 import 'video_audio_device.dart';
+import 'video_audio_timing.dart';
 import 'video_chroma_scaling.dart';
 import 'video_dithering.dart';
 import 'video_downscaling.dart';
@@ -70,6 +71,8 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'audio-bitrate',
     'current-vo',
     'current-ao',
+    'avsync',
+    'audio-delay',
     'audio-device',
     'frame-drop-count',
     'decoder-frame-drop-count',
@@ -248,6 +251,8 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
   @override
   Widget build(BuildContext context) {
     final stutter = VideoStutterSample(probe, previous: previousProbe);
+    final avsync = VideoAudioTiming.milliseconds(_read('avsync'));
+    final delay = VideoAudioTiming.milliseconds(_read('audio-delay'));
     final plan = widget.plan;
     final video = plan?.videoTrack;
     final delivery = liveDelivery;
@@ -462,6 +467,10 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
             _line('接收端解码', '未验证；以功放或回音壁显示为准'),
         ]),
         _section('PERFORMANCE · 播放性能', [
+          _line('内核音画偏差（非设备测量）',
+              avsync == null ? '未确认' : VideoAudioTiming.signed(avsync)),
+          _line('手动音画校准',
+              delay == null ? '未确认' : VideoAudioTiming.adjustment(delay)),
           _line('缓冲等待', stutter.cacheStatus),
           _line('新增渲染丢帧', _frames(stutter.renderDrops)),
           _line('新增解码丢帧', _frames(stutter.decoderDrops)),

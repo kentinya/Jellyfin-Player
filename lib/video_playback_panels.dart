@@ -6,6 +6,7 @@ import 'cinema_palette.dart';
 import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
+import 'video_audio_timing.dart';
 import 'video_audio_device.dart';
 import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
@@ -214,6 +215,7 @@ Widget buildPlaybackSettingsPanel(
   bool showPictureSettings = false,
   bool showPcmRecovery = false,
   bool showAudioDiagnostic = false,
+  bool showAudioTiming = false,
 }) =>
     _trackSheet(ctx, title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
       if (showPictureSettings)
@@ -236,6 +238,14 @@ Widget buildPlaybackSettingsPanel(
           title: const Text('复制音频诊断'),
           subtitle: const Text('仅复制到剪贴板 · 不含片名、服务器或设备标识'),
           onTap: () => Navigator.pop(ctx, 'audio-diagnostic'),
+        ),
+      if (showAudioTiming)
+        ListTile(
+          leading: const Icon(Icons.sync_alt_rounded),
+          title: const Text('音画同步'),
+          subtitle: const Text('仅当前视频 · 提前或延后声音'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.pop(ctx, 'audio-timing'),
         ),
       _trackSection('播放速度'),
       for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
@@ -279,6 +289,49 @@ Widget buildPlaybackSettingsPanel(
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.pop(ctx, 'source')),
     ]);
+
+Widget buildPlaybackAudioTimingPanel(BuildContext ctx, int current) {
+  var selected = current.clamp(-VideoAudioTiming.limit, VideoAudioTiming.limit);
+  return StatefulBuilder(builder: (context, update) {
+    void nudge(int amount) => update(() {
+      selected = (selected + amount)
+          .clamp(-VideoAudioTiming.limit, VideoAudioTiming.limit);
+    });
+    final label = VideoAudioTiming.adjustment(selected);
+    return _trackSheet(ctx, title: '音画同步', subtitle: '仅当前视频，不保存为默认值',
+        children: [
+          ListTile(
+            title: Text(label),
+            subtitle: const Text('嘴型先动：提前声音。声音先到：延后声音。'),
+          ),
+          Slider(
+            min: -VideoAudioTiming.limit.toDouble(),
+            max: VideoAudioTiming.limit.toDouble(),
+            divisions: 2 * VideoAudioTiming.limit ~/ VideoAudioTiming.step,
+            value: selected.toDouble(),
+            label: label,
+            onChanged: (value) => update(() => selected = value.round()),
+          ),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              OutlinedButton(onPressed: () => nudge(-VideoAudioTiming.step),
+                  child: const Text('提前 25 ms')),
+              OutlinedButton(onPressed: () => nudge(VideoAudioTiming.step),
+                  child: const Text('延后 25 ms')),
+              TextButton(onPressed: () => update(() => selected = 0),
+                  child: const Text('归零')),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Center(child: FilledButton(
+              onPressed: () => Navigator.pop(ctx, selected),
+              child: const Text('应用'))),
+        ]);
+  });
+}
 
 enum VideoPictureControl {
   diagnostic('复制画质诊断', Icons.copy_rounded),

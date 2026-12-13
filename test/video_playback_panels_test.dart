@@ -472,6 +472,26 @@ void main() {
     expect(choice, 'audio-diagnostic');
   });
 
+  testWidgets('audio timing route applies the signed preview, not a click',
+      (tester) async {
+    int? selected;
+    await _open<int>(
+        tester,
+        (ctx) => buildPlaybackAudioTimingPanel(ctx, 25),
+        (value) => selected = value);
+    expect(find.text('声音延后 25 ms'), findsOneWidget);
+    await tester.tap(find.text('归零'));
+    await tester.pump();
+    expect(find.text('不调整（0 ms）'), findsOneWidget);
+    await tester.tap(find.text('提前 25 ms'));
+    await tester.pump();
+    expect(find.text('声音提前 25 ms'), findsOneWidget);
+    expect(selected, isNull);
+    await tester.tap(find.text('应用'));
+    await tester.pumpAndSettle();
+    expect(selected, -25);
+  });
+
   testWidgets('settings return the requested value, not a player side effect',
       (tester) async {
     String? choice;

@@ -19,6 +19,7 @@ import 'playback_reporter.dart';
 import 'queue_controller.dart';
 import 'track_labels.dart';
 import 'video_audio_device.dart';
+import 'video_audio_timing.dart';
 import 'video_audio_diagnostic.dart';
 import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
@@ -1582,6 +1583,41 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _showAudioTiming(int attempt) async {
+    final engine = player.platform;
+    bool current() => _currentEntry(attempt) && canControl && !activeItem.isAudio;
+    if (engine is! NativePlayer || !current()) return;
+    const timeout = Duration(milliseconds: 600);
+    Future<String> read(String key) =>
+        engine.getProperty(key, waitForInitialization: false).timeout(timeout);
+    try {
+      final ms = VideoAudioTiming.milliseconds(await read('audio-delay'));
+      if (!current()) return;
+      if (ms == null) {
+        _showFeedback('无法读取当前音画校准');
+        return;
+      }
+      final selected = await _sidePanel<int>(Builder(
+          builder: (ctx) => buildPlaybackAudioTimingPanel(ctx, ms)));
+      if (selected == null || !current()) return;
+      final applied = await VideoAudioTiming.apply(
+        selected,
+        isCurrent: current,
+        write: (key, value) => engine
+            .setProperty(key, value, waitForInitialization: false)
+            .timeout(timeout),
+        read: read,
+      );
+      if (current()) {
+        _showFeedback(applied
+            ? VideoAudioTiming.adjustment(selected)
+            : '未确认音画校准已应用');
+      }
+    } catch (_) {
+      if (current()) _showFeedback('未能确认音画校准');
+    }
+  }
+
   Future<void> _showSettings() async {
     if (!canControl) return;
     final settingsAttempt = _entryAttempt;
@@ -1596,6 +1632,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         showPictureSettings: !activeItem.isAudio,
         showPcmRecovery: windowsVideoAudio,
         showAudioDiagnostic: windowsVideoAudio,
+        showAudioTiming: windowsVideoAudio,
       )));
     if (choice == null || !mounted || !canControl) return;
     if (choice.startsWith('rate:')) {
@@ -1606,6 +1643,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       await _recoverDefaultPcm();
     } else if (choice == 'audio-diagnostic') {
       await _copyAudioDiagnostic(settingsAttempt);
+    } else if (choice == 'audio-timing') {
+      await _showAudioTiming(settingsAttempt);
     } else if (choice == 'output') {
       await _chooseAudioOutput();
     } else if (choice == 'picture-center') {

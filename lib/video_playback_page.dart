@@ -77,6 +77,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _returning = false;
   bool _exitCover = false;
   int _entryAttempt = 0;
+  Completer<void>? _entryReveal;
   late final _entryArtwork = NetworkImage(
     widget.api.backdropUrl(widget.item.seriesId ?? widget.item.id).toString(),
     headers: widget.api.mediaHeaders,
@@ -555,9 +556,16 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  bool _currentEntry(int attempt) => mounted && !_returning && !disposed &&
+      !stopReported && !_host.isClosing && attempt == _entryAttempt;
+
+  void _onEntryRevealed() {
+    final reveal = _entryReveal;
+    if (reveal != null && !reveal.isCompleted) reveal.complete();
+  }
+
   Future<void> _revealEntryPicture(int attempt, {required bool native}) async {
-    bool current() => mounted && !_returning && !disposed && !stopReported &&
-        !_host.isClosing && !_entryPictureShown && attempt == _entryAttempt;
+    bool current() => _currentEntry(attempt) && !_entryPictureShown;
     if (!current()) return;
 
     try {
@@ -584,7 +592,22 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     // Keep the cover for the frame scheduling the texture/host update.
     WidgetsBinding.instance.ensureVisualUpdate();
     await WidgetsBinding.instance.endOfFrame;
-    if (current()) setState(() => _entryPictureShown = true);
+    if (!current()) return;
+    if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
+
+    final reveal = Completer<void>();
+    _entryReveal = reveal;
+    setState(() => _entryPictureShown = true);
+    try {
+      // Normally onEnd follows the fade. Also allow reduced-motion / hidden
+      // windows to proceed when Flutter next paints a frame.
+      await reveal.future.timeout(const Duration(milliseconds: 450),
+        onTimeout: () {});
+      if (!_currentEntry(attempt)) return;
+      await WidgetsBinding.instance.endOfFrame;
+    } finally {
+      if (identical(_entryReveal, reveal)) _entryReveal = null;
+    }
   }
 
   Future<void> _openPlan({bool forceTranscode = false, Duration? resumeOverride}) async {
@@ -597,6 +620,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final target = attempt.target;
     final seekTo = attempt.resume;
     final engineStart = attempt.engineStart;
+    // Prime the first frame without playing audio or skipping the opening
+    // dialogue behind the artwork. Subsequent opens do not use this curtain.
+    final holdForEntry = !activeItem.isAudio && !_entryPictureShown;
     opening = true;
     openingPlaybackError = null;
     if (mounted) setState(() { ready = false; error = null; });
@@ -615,7 +641,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       // Let mpv apply its start position during opening, not an early seek
       // that can be discarded while the media is still loading.
       await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
-        start: engineStart > Duration.zero ? engineStart : null));
+        start: engineStart > Duration.zero ? engineStart : null),
+        play: !holdForEntry);
       if (disposed || stopReported || _host.isClosing) return;
       if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
       if (nativeSurface && hdrController != null && !activeItem.isAudio) {
@@ -646,9 +673,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         final decoded = await _waitForDecodedVideoParams();
         if (!decoded) throw StateError('Dolby Vision P8.1 未输出有效视频帧');
       }
-      if (!activeItem.isAudio && !_entryPictureShown) {
-        unawaited(_revealEntryPicture(entryAttempt, native: nativeSurface));
-      }
       if (engineStart > Duration.zero && player.state.position < engineStart - const Duration(seconds: 2)) {
         try {
           await player.stream.duration.firstWhere((d) => d > Duration.zero)
@@ -661,6 +685,13 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       }
       if (disposed || stopReported || _host.isClosing) return;
       if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
+      if (holdForEntry) {
+        await _revealEntryPicture(entryAttempt, native: nativeSurface);
+        if (!_currentEntry(entryAttempt)) return;
+        if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
+        await player.play();
+        if (!_currentEntry(entryAttempt)) return;
+      }
       _session.markOpened();
       final method = usingTranscode ? 'Transcode' : selection.playMethod;
       final position = seekTo > Duration.zero ? seekTo : _reportPosition();
@@ -960,6 +991,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           image: _entryArtwork,
           visible: !_entryPictureShown || _exitCover,
           fading: !_exitCover,
+          onRevealed: _onEntryRevealed,
         )),
       if (controlFeedback != null) Positioned.fill(child: IgnorePointer(child: Center(
         child: Container(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),

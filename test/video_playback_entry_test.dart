@@ -73,11 +73,16 @@ void main() {
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==',
     ));
     final image = MemoryImage(png);
+    var reveals = 0;
     Widget cover(bool wait, {bool fading = true}) => _screen(Stack(
           fit: StackFit.expand,
           children: [
             const ColoredBox(key: Key('video-behind'), color: Colors.green),
-            VideoPlaybackArtwork(visible: wait, image: image, fading: fading),
+            VideoPlaybackArtwork(
+                visible: wait,
+                image: image,
+                fading: fading,
+                onRevealed: () => reveals++),
           ],
         ));
     final opacity = find.descendant(
@@ -86,17 +91,21 @@ void main() {
     await tester.pumpWidget(cover(true));
     await tester.pump(const Duration(milliseconds: 500));
     expect(tester.widget<FadeTransition>(opacity).opacity.value, 1);
+    expect(reveals, 0);
     await tester.pumpWidget(cover(false));
     await tester.pump(const Duration(milliseconds: 75));
     expect(
         tester.widget<FadeTransition>(opacity).opacity.value, closeTo(.5, .05));
-    await tester.pump(const Duration(milliseconds: 75));
+    expect(reveals, 0, reason: 'do not play while the artwork is fading');
+    await tester.pump(const Duration(milliseconds: 76));
     expect(tester.widget<FadeTransition>(opacity).opacity.value, 0);
+    expect(reveals, 1);
     expect(find.byKey(const Key('video-behind')), findsOneWidget);
     // Windows return must restore a full cover in one Flutter frame.
     await tester.pumpWidget(cover(true, fading: false));
     await tester.pump();
     expect(tester.widget<FadeTransition>(opacity).opacity.value, 1);
+    expect(reveals, 1, reason: 'restoring the exit cover does not start audio');
   });
 
   test('the native probe ignores idle redraws and accepts a fresh video pass',

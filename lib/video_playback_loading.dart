@@ -11,11 +11,13 @@ class VideoPlaybackArtwork extends StatelessWidget {
     required this.visible,
     required this.image,
     this.fading = true,
+    this.onRevealed,
   });
 
   final bool visible;
   final ImageProvider image;
   final bool fading;
+  final VoidCallback? onRevealed;
 
   @override
   Widget build(BuildContext context) => IgnorePointer(
@@ -24,6 +26,7 @@ class VideoPlaybackArtwork extends StatelessWidget {
               ? const Duration(milliseconds: 150)
               : Duration.zero,
           opacity: visible ? 1 : 0,
+          onEnd: visible ? null : onRevealed,
           child: Stack(fit: StackFit.expand, children: [
             const DecoratedBox(
                 decoration: BoxDecoration(

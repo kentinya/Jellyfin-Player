@@ -26,6 +26,7 @@ import 'video_playback_panels.dart';
 import 'video_playback_reporting.dart';
 import 'video_playback_session.dart';
 import 'video_tone_mapping.dart';
+import 'video_upscaling.dart';
 import 'windows_video_handoff.dart';
 
 const _accent = CinemaPalette.accent;
@@ -80,6 +81,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool nativeSurface = false;
   bool textureSurface = false;
   bool nativeUnavailable = false;
+  String? _originalUpscaling;
   bool _entryPictureShown = false;
   bool _returning = false;
   bool _exitCover = false;
@@ -482,6 +484,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _useTexture() async {
     nativeUnavailable = true;
+    final baseline = _originalUpscaling;
+    _originalUpscaling = null;
+    if (baseline != null) await _setEngineProperty('scale', baseline);
     await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue);
     final controller = hdrController;
     if (controller != null) await _detachVideoHost(controller);
@@ -966,6 +971,46 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<String?> _readGpuNextScale(NativePlayer engine) async {
+    if (!nativeSurface || activeItem.isAudio) return null;
+    try {
+      const timeout = Duration(milliseconds: 600);
+      final renderer = await engine.getProperty('current-vo').timeout(timeout);
+      if (renderer.trim() != 'gpu-next') return null;
+      final scale = (await engine.getProperty('scale').timeout(timeout)).trim();
+      return scale.isEmpty || scale.toLowerCase() == 'n/a' ? null : scale;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _chooseUpscaling() async {
+    final engine = player.platform;
+    final attempt = _entryAttempt;
+    final current = engine is NativePlayer ? await _readGpuNextScale(engine) : null;
+    if (!mounted || !canControl || attempt != _entryAttempt) return;
+    final baseline = _originalUpscaling ?? current;
+    final choice = await _sidePanel<VideoUpscaling>(Builder(builder: (ctx) =>
+        buildPlaybackUpscalingPanel(ctx, original: baseline, current: current)));
+    if (choice == null || baseline == null || engine is! NativePlayer ||
+        !mounted || !canControl || !nativeSurface || attempt != _entryAttempt) {
+      return;
+    }
+    final requested = choice.resolve(baseline);
+    if (requested == current) return;
+    _originalUpscaling = baseline;
+    try {
+      await engine.setProperty('scale', requested)
+          .timeout(const Duration(seconds: 1));
+      if (await _readGpuNextScale(engine) != requested) {
+        throw StateError('scale not confirmed');
+      }
+      if (mounted && canControl) _showFeedback('放大算法：${choice.label}');
+    } catch (_) {
+      if (mounted && canControl) _showFeedback('未能确认放大算法切换');
+    }
+  }
+
   Future<void> _showSettings() async {
     if (!canControl) return;
     final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
@@ -985,6 +1030,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       await _chooseAudioOutput();
     } else if (choice == 'picture') {
       await _choosePictureSettings();
+    } else if (choice == 'upscaling') {
+      await _chooseUpscaling();
     } else if (choice == 'source') {
       await _chooseSource();
     } else {

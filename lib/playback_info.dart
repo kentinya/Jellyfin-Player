@@ -56,6 +56,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'frame-drop-count',
     'decoder-frame-drop-count',
     'tone-mapping',
+    'scale',
     'video-target-params/primaries',
     'video-target-params/gamma',
     'audio-out-params/format',
@@ -343,6 +344,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('视频码率', _number('video-bitrate', 'Mbps', scale: 1000000)),
           _line('渲染器', _read('current-vo')),
           _line('色调映射设置', _read('tone-mapping')),
+          _line('放大算法设置', _read('scale')),
         ]),
         _section('音频与字幕 · 实时', [
           _line('音频解码器', _read('audio-codec')),

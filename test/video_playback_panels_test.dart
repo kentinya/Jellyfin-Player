@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_playback_panels.dart';
 import 'package:jellyfin_universal_player/video_tone_mapping.dart';
+import 'package:jellyfin_universal_player/video_upscaling.dart';
 import 'package:media_kit/media_kit.dart';
 
 Future<void> _open<T>(
@@ -33,6 +34,40 @@ Future<void> _open<T>(
 }
 
 void main() {
+  test('upscaler restore retains the actual initial filter', () {
+    expect(VideoUpscaling.original.resolve('mitchell'), 'mitchell');
+    expect(VideoUpscaling.ewaLanczos.resolve('mitchell'), 'ewa_lanczos');
+    expect(
+        VideoUpscaling.selected('lanczos', 'lanczos'), VideoUpscaling.original);
+    expect(
+        VideoUpscaling.selected('mitchell', 'lanczos'), VideoUpscaling.lanczos);
+    expect(VideoUpscaling.selected('mitchell', 'unlisted'), isNull);
+  });
+
+  testWidgets('upscaling panel returns the requested filter', (tester) async {
+    VideoUpscaling? choice;
+    await _open<VideoUpscaling>(
+        tester,
+        (ctx) => buildPlaybackUpscalingPanel(ctx,
+            original: 'lanczos', current: 'lanczos'),
+        (value) => choice = value);
+    expect(find.text('当前设置：lanczos'), findsOneWidget);
+    await tester.tap(find.text('EWA Lanczos'));
+    await tester.pumpAndSettle();
+    expect(choice, VideoUpscaling.ewaLanczos);
+  });
+
+  testWidgets('upscaling panel hides options when readback is unavailable',
+      (tester) async {
+    await _open<VideoUpscaling>(
+        tester,
+        (ctx) =>
+            buildPlaybackUpscalingPanel(ctx, original: null, current: null),
+        (_) {});
+    expect(find.text('当前渲染路径不支持手动切换放大算法'), findsOneWidget);
+    expect(find.text('EWA Lanczos'), findsNothing);
+  });
+
   test('tone mapping options require a reported gpu-next renderer', () {
     expect(VideoToneMapping.fromEngine('gpu-next', 'auto'),
         VideoToneMapping.automatic);

@@ -7,6 +7,7 @@ import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
 import 'video_tone_mapping.dart';
+import 'video_upscaling.dart';
 
 const _accent = CinemaPalette.accent;
 const _muted = CinemaPalette.muted;
@@ -224,6 +225,12 @@ Widget buildPlaybackSettingsPanel(
             subtitle: const Text('色调映射'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.pop(ctx, 'picture')),
+      if (showPictureSettings)
+        ListTile(
+            title: const Text('画面放大'),
+            subtitle: const Text('放大算法对比'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.pop(ctx, 'upscaling')),
       _trackSection('播放速度'),
       for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
         ListTile(
@@ -284,6 +291,28 @@ Widget buildPlaybackPicturePanel(
               detail: option.description,
               icon: Icons.tonality_rounded,
               selected: option == current,
+              onTap: () async => Navigator.pop(ctx, option)),
+      ],
+    ]);
+
+Widget buildPlaybackUpscalingPanel(
+  BuildContext ctx, {
+  required String? original,
+  required String? current,
+}) =>
+    _trackSheet(ctx, title: '画面放大', subtitle: '放大算法 · 本次播放', children: [
+      if (original == null || current == null)
+        const ListTile(title: Text('当前渲染路径不支持手动切换放大算法'))
+      else ...[
+        ListTile(
+            title: Text('当前设置：$current'),
+            subtitle: const Text('画面实际被放大时才适合比较。不会改变屏幕分辨率或片源码率。')),
+        for (final option in VideoUpscaling.values)
+          _trackOption(ctx,
+              title: option.label,
+              detail: option.description,
+              icon: Icons.zoom_in_rounded,
+              selected: option == VideoUpscaling.selected(original, current),
               onTap: () async => Navigator.pop(ctx, option)),
       ],
     ]);

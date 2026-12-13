@@ -9,6 +9,7 @@ import 'playback_preferences.dart';
 import 'playback_probe.dart';
 import 'video_audio_device.dart';
 import 'video_audio_timing.dart';
+import 'video_buffer_profile.dart';
 import 'video_chroma_scaling.dart';
 import 'video_dithering.dart';
 import 'video_downscaling.dart';
@@ -92,6 +93,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'display-fps',
     'speed',
     'demuxer-cache-duration',
+    VideoBufferProfile.property,
     'cache-speed',
     'file-format',
     'mpv-version',
@@ -480,6 +482,9 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
             _metric('缓存读取速率', probe.cacheThroughput),
           ]),
           _line('累计解码丢帧', _read('decoder-frame-drop-count')),
+          _line('内核预读缓存上限',
+              _number(VideoBufferProfile.property, 'MiB',
+                  scale: 1048576, decimals: 0) ?? '未确认'),
         ]),
         const Text('原始媒体格式不代表实际输出格式。未获取的属性不会用设置值冒充实时数据。',
             style: TextStyle(color: Color(0xFFA0A3AD), fontSize: 12)),

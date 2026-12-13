@@ -20,6 +20,7 @@ import 'queue_controller.dart';
 import 'track_labels.dart';
 import 'video_audio_device.dart';
 import 'video_audio_timing.dart';
+import 'video_buffer_profile.dart';
 import 'video_audio_diagnostic.dart';
 import 'video_chroma_scaling.dart';
 import 'video_debanding.dart';
@@ -228,6 +229,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _configurePlaybackEngine() async {
+    final cache = VideoBufferProfile.request(
+      enabled: PlaybackPreferences.highBitrateVideoCache,
+      windows: Platform.isWindows,
+      isAudio: widget.item.isAudio,
+    );
+    if (cache != null) {
+      await _setEngineProperty(VideoBufferProfile.property, cache);
+    }
     await _applyDecoderChoice();
     await _configureVideoAudioAccess();
     await _configureHdmiPassthrough();

@@ -19,6 +19,7 @@ abstract final class PlaybackPreferences {
   static bool multichannelAudio = true;
   static VideoAudioAccess videoAudioAccess = VideoAudioAccess.shared;
   static bool videoHdmiPassthrough = false;
+  static bool highBitrateVideoCache = false;
 }
 
 // A requested mode is not proof of the operating system's active share mode.

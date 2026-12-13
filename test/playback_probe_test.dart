@@ -194,6 +194,7 @@ void main() {
     var generation = 1;
     final values = {
       'seeking': 'no',
+      'options/demuxer-max-bytes': '201326592',
       'paused-for-cache': 'no',
       'frame-drop-count': '10',
       'decoder-frame-drop-count': '3',
@@ -228,6 +229,11 @@ void main() {
     await tester.pump();
     expect(find.text('18 帧'), findsNothing);
     expect(find.text('2 帧'), findsNothing);
+    await tester.scrollUntilVisible(find.text('内核预读缓存上限'), 100,
+        scrollable: find
+            .descendant(of: find.byType(ListView), matching: find.byType(Scrollable))
+            .first);
+    expect(find.text('192 MiB'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -558,6 +558,41 @@ class _LibraryPageState extends State<LibraryPage> {
                                         ),
                                       ],
                                     ),
+                                  if (Platform.isWindows)
+                                    PopupMenuButton<bool>(
+                                      tooltip: '视频缓存',
+                                      icon: compact
+                                          ? const Icon(Icons.storage_rounded)
+                                          : null,
+                                      child: compact ? null : ListTile(
+                                        dense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                                        title: const Text('视频缓存', style: TextStyle(fontSize: 13)),
+                                        subtitle: Text(PlaybackPreferences.highBitrateVideoCache
+                                            ? '高码率缓存' : '默认缓存',
+                                            style: const TextStyle(fontSize: 10)),
+                                        trailing: const Icon(Icons.expand_more_rounded),
+                                      ),
+                                      onSelected: (high) => setState(() =>
+                                          PlaybackPreferences.highBitrateVideoCache = high),
+                                      itemBuilder: (_) => [
+                                        CheckedPopupMenuItem(
+                                          value: false,
+                                          checked: !PlaybackPreferences.highBitrateVideoCache,
+                                          child: const Text('默认缓存'),
+                                        ),
+                                        CheckedPopupMenuItem(
+                                          value: true,
+                                          checked: PlaybackPreferences.highBitrateVideoCache,
+                                          child: const ListTile(
+                                            dense: true,
+                                            contentPadding: EdgeInsets.zero,
+                                            title: Text('高码率缓存'),
+                                            subtitle: Text('预读上限 192 MiB，下一次打开视频生效'),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   if (!compact)
                                     SwitchListTile(
                                       dense: true,

@@ -32,3 +32,7 @@ Windows 快检：保存「细节」，当前画面参数不变；临时选「轻
 ## 独立缩小算法
 
 「画质中心 → 画面缩小」只修改原生 gpu-next 的 [mpv dscale 设置](https://mpv.io/manual/stable/#gpu-renderer-options)：Hermite、Mitchell 或 Lanczos。「默认（还原）」恢复进入本次播放时的实际设置。画质预设不会覆盖这项，设置不保存，不重载视频、不更改系统分辨率。比较前可按 I 确认画面确实在缩小；诊断显示的是设置读数，不代表每帧都用了该滤镜。
+
+## 跨格式验收
+
+使用 [RC11 画质验收矩阵](rc11-picture-validation.md) 复查 SDR、HDR10 和 Dolby Vision；将功能验收与真机画质证据分开记录。

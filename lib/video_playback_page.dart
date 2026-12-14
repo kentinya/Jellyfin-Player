@@ -38,6 +38,7 @@ import 'video_playback_host.dart';
 import 'video_playback_loading.dart';
 import 'video_playback_panels.dart';
 import 'video_chapters.dart';
+import 'video_segments.dart';
 import 'video_playback_reporting.dart';
 import 'video_playback_session.dart';
 import 'video_tone_mapping.dart';
@@ -116,6 +117,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _returning = false;
   bool _exitCover = false;
   int _entryAttempt = 0;
+  int? _segmentEntry;
+  List<VideoSegment> _segments = const [];
   Completer<void>? _entryReveal;
   late final _entryArtwork = NetworkImage(
     widget.api.backdropUrl(widget.item.seriesId ?? widget.item.id).toString(),
@@ -830,6 +833,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       _reporting.begin(selection, position: position,
         paused: !player.state.playing, playMethod: method);
       heartbeat ??= PlaybackReporter.heartbeat(_reportProgress);
+      unawaited(_readSegments(entryAttempt));
     } catch (e) {
       rendererStarting = false;
       opening = false;
@@ -1628,6 +1632,41 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  bool get _canReadSegments => canControl && !activeItem.isAudio &&
+      !usingTranscode && playbackOffset == Duration.zero &&
+      sources.length == 1 && VideoSegment.sameItem(activeItem.id, plan?.mediaSourceId);
+
+  Future<void> _readSegments(int entry) async {
+    if (!_currentEntry(entry) || !_canReadSegments) return;
+    final segments = await widget.api.fetchVideoSegments(activeItem.id);
+    if (segments.isEmpty || !_currentEntry(entry) || !_canReadSegments) return;
+    setState(() {
+      _segmentEntry = entry;
+      _segments = segments;
+    });
+  }
+
+  Widget _segmentButton(int entry) => StreamBuilder<Duration>(
+      stream: player.stream.position, initialData: player.state.position,
+      builder: (context, position) {
+        final segment = VideoSegment.at(_segments,
+            position.data ?? Duration.zero, player.state.duration);
+        if (segment == null) return const SizedBox.shrink();
+        return FilledButton.tonalIcon(
+          icon: const Icon(Icons.skip_next_rounded),
+          label: Text(segment.label),
+          onPressed: () {
+            if (!_currentEntry(entry) || !_canReadSegments ||
+                controlHolds.contains('panel') ||
+                !identical(segment, VideoSegment.at(_segments,
+                    player.state.position, player.state.duration))) {
+              return;
+            }
+            unawaited(_seekTo(segment.end));
+          },
+        );
+      });
+
   bool get _canReadChapters => canControl && !activeItem.isAudio &&
       !usingTranscode && playbackOffset == Duration.zero &&
       player.state.duration > Duration.zero && player.platform is NativePlayer;
@@ -1777,6 +1816,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           onBack: _backFromPlayer,
           onInfo: _showPlaybackInfo,
         ))),
+      if (_segmentEntry == _entryAttempt && _canReadSegments &&
+          !_exitCover && _entryPictureShown && !controlHolds.contains('panel'))
+        Positioned(right: 24, bottom: 126, child: _segmentButton(_entryAttempt)),
       Positioned(left: 0, right: 0, bottom: 0, child: _controlOverlay('bottom',
         child: VideoPlaybackControlBar(
           ready: ready,

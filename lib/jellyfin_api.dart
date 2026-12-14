@@ -5,6 +5,7 @@ import 'app_version.dart';
 import 'music_lyrics.dart';
 import 'track_labels.dart';
 import 'video_delivery.dart';
+import 'video_segments.dart';
 import 'package:http/http.dart' as http;
 
 /// Typed models for Jellyfin's /Users/{id}/Items responses.
@@ -528,6 +529,21 @@ class JellyfinApi {
       if (seriesId != null) 'SeriesId': seriesId,
     });
     return _itemsFromResponse(data);
+  }
+
+  /// Optional item-scoped metadata. Older servers and unavailable providers
+  /// quietly leave playback unchanged. Do not retry or delay playback for it.
+  Future<List<VideoSegment>> fetchVideoSegments(String itemId) async {
+    if (token == null || !RegExp(r'^[0-9a-fA-F-]{32,36}$').hasMatch(itemId)) return const [];
+    try {
+      final response = await _client.get(endpoint('MediaSegments/$itemId'),
+          headers: headers).timeout(const Duration(seconds: 5));
+      if (response.statusCode != 200) return const [];
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      return data is Map ? VideoSegment.parse(data['Items'], itemId) : const [];
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// All accessible episodes, including other seasons. Paginate to avoid

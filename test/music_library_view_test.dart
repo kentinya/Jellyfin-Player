@@ -38,6 +38,43 @@ Map<String, String> _item(String id, String name, String type) =>
     {'Id': id, 'Name': name, 'Type': type};
 
 void main() {
+  testWidgets('top navigation switches movies and opens retained settings',
+      (tester) async {
+    final api = JellyfinApi(
+        client: MockClient((r) async =>
+            r.url.queryParameters['IncludeItemTypes'] == 'Movie'
+                ? _page([_item('movie', 'Movie fixture', 'Movie')], 1)
+                : _page([], 0)));
+    final view = tester.view;
+    view.devicePixelRatio = 1;
+    view.physicalSize = const Size(1280, 720);
+    addTearDown(view.resetPhysicalSize);
+    addTearDown(view.resetDevicePixelRatio);
+    await tester.pumpWidget(MaterialApp(
+      home: LibraryPage(
+        api: api,
+        sessionStore: _SavedLogin(),
+        openMediaDetails: (_, __) => const SizedBox.shrink(),
+        openVideo: (_, __) => const SizedBox.shrink(),
+        playMusic: (_, __, ___) {},
+        stopMusic: () async {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('library-tab-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('电影库'), findsOneWidget);
+    expect(find.text('Movie fixture'), findsOneWidget);
+
+    view.physicalSize = const Size(620, 560);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('设置与服务器'));
+    await tester.pumpAndSettle();
+    expect(find.text('播放策略'), findsOneWidget);
+    expect(find.text('硬件解码'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('music tab finds singles missing from the mixed home listing', (
     tester,
   ) async {
@@ -67,7 +104,7 @@ void main() {
         requests
             .any((r) => r.url.queryParameters['IncludeItemTypes'] == 'Audio'),
         isFalse);
-    await tester.tap(find.widgetWithText(ListTile, '音乐'));
+    await tester.tap(find.byKey(const ValueKey('library-tab-3')));
     await tester.pumpAndSettle();
 
     expect(find.text('Standalone FLAC'), findsOneWidget);
@@ -152,7 +189,7 @@ void main() {
       stopMusic: () async {},
     )));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ListTile, '电视剧'));
+    await tester.tap(find.byKey(const ValueKey('library-tab-2')));
     await tester.enterText(find.byType(TextField), 'series');
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();

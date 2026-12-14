@@ -434,369 +434,442 @@ class _LibraryPageState extends State<LibraryPage> {
         child: Focus(
             autofocus: true,
             child: Scaffold(
+              backgroundColor:
+                  term.isEmpty && tab < 2 ? CinemaPalette.libraryCanvas : null,
+              drawer: Drawer(
+                backgroundColor: CinemaPalette.librarySidebar,
+                width: 264,
+                child: Builder(builder: (context) => _librarySettings(context)),
+              ),
               body: LayoutBuilder(builder: (context, size) {
-                final compact = size.maxWidth < 980;
-                return Row(children: [
-                  SizedBox(
-                      width: compact ? 76 : 216,
-                      child: Container(
-                          decoration: const BoxDecoration(
-                              color: _bg,
-                              border: Border(right: BorderSide(color: _line))),
-                          padding: const EdgeInsets.fromLTRB(12, 22, 12, 16),
-                          child: Material(
-                              type: MaterialType.transparency,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  if (!compact)
-                                    const Padding(
-                                        padding: EdgeInsets.only(
-                                            left: 12, bottom: 26),
-                                        child: Row(children: [
-                                          Icon(
-                                              Icons.play_circle_outline_rounded,
-                                              color: _accent,
-                                              size: 23),
-                                          SizedBox(width: 9),
-                                          Text('CINEMA',
-                                              style: TextStyle(
-                                                  fontWeight: FontWeight.w800,
-                                                  letterSpacing: 2,
-                                                  fontSize: 16)),
-                                        ])),
-                                  _nav(0, Icons.home_rounded, '首页',
-                                      compact: compact),
-                                  _nav(1, Icons.movie_outlined, '电影',
-                                      compact: compact),
-                                  _nav(2, Icons.tv_outlined, '电视剧',
-                                      compact: compact),
-                                  _nav(3, Icons.album_outlined, '音乐',
-                                      compact: compact),
-                                  const Spacer(),
-                                  PopupMenuButton<VideoPlaybackMode>(
-                                    tooltip: '播放策略：${PlaybackPreferences.videoMode.label}',
-                                    initialValue: PlaybackPreferences.videoMode,
-                                    icon: compact
-                                        ? const Icon(Icons.tune_rounded)
-                                        : null,
-                                    child: compact ? null : ListTile(
-                                      dense: true,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                                      title: Text(PlaybackPreferences.videoMode.label,
-                                          style: const TextStyle(fontSize: 13)),
-                                      subtitle: const Text('播放策略',
-                                          style: TextStyle(fontSize: 10)),
-                                      trailing: const Icon(Icons.expand_more_rounded),
-                                    ),
-                                    onSelected: (mode) => setState(() =>
-                                        PlaybackPreferences.videoMode = mode),
-                                    itemBuilder: (_) => [
-                                      for (final mode in VideoPlaybackMode.values)
-                                        PopupMenuItem(
-                                          value: mode,
-                                          child: ListTile(
-                                            dense: true,
-                                            contentPadding: EdgeInsets.zero,
-                                            title: Text(mode.label),
-                                            subtitle: Text(mode.description),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  if (Platform.isWindows)
-                                    PopupMenuButton<VideoAudioMenuAction>(
-                                      tooltip: '视频音频输出模式',
-                                      icon: compact ? const Icon(Icons.speaker_outlined) : null,
-                                      child: compact ? null : ListTile(
-                                        dense: true,
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                                        title: const Text('视频音频输出', style: TextStyle(fontSize: 13)),
-                                        subtitle: Text(PlaybackPreferences.videoHdmiPassthrough
-                                            ? 'HDMI 直通已启用'
-                                            : PlaybackPreferences.videoAudioAccess.label,
-                                            style: const TextStyle(fontSize: 10)),
-                                        trailing: const Icon(Icons.expand_more_rounded),
-                                      ),
-                                      onSelected: (option) => setState(() {
-                                        switch (option) {
-                                          case VideoAudioMenuAction.shared:
-                                            PlaybackPreferences.videoAudioAccess = VideoAudioAccess.shared;
-                                          case VideoAudioMenuAction.exclusive:
-                                            PlaybackPreferences.videoAudioAccess = VideoAudioAccess.exclusive;
-                                          case VideoAudioMenuAction.toggleHdmiPassthrough:
-                                            PlaybackPreferences.videoHdmiPassthrough =
-                                                !PlaybackPreferences.videoHdmiPassthrough;
-                                        }
-                                      }),
-                                      itemBuilder: (_) => [
-                                        for (final mode in VideoAudioAccess.values)
-                                          CheckedPopupMenuItem(
-                                            checked: PlaybackPreferences.videoAudioAccess == mode,
-                                            value: mode == VideoAudioAccess.exclusive
-                                                ? VideoAudioMenuAction.exclusive
-                                                : VideoAudioMenuAction.shared,
-                                            child: ListTile(
-                                              dense: true,
-                                              contentPadding: EdgeInsets.zero,
-                                              title: Text(mode.label),
-                                              subtitle: Text(mode == VideoAudioAccess.exclusive
-                                                  ? 'PCM 独占请求；下一次打开视频生效'
-                                                  : 'PCM 共享模式；不切换直通开关'),
-                                            ),
-                                          ),
-                                        const PopupMenuDivider(),
-                                        CheckedPopupMenuItem(
-                                          value: VideoAudioMenuAction.toggleHdmiPassthrough,
-                                          checked: PlaybackPreferences.videoHdmiPassthrough,
-                                          child: const ListTile(
-                                            dense: true,
-                                            contentPadding: EdgeInsets.zero,
-                                            title: Text('HDMI 码流直通'),
-                                            subtitle: Text('仅推荐用于支持的功放或回音壁；下次打开视频生效'),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  if (Platform.isWindows)
-                                    PopupMenuButton<bool>(
-                                      tooltip: '视频缓存',
-                                      icon: compact
-                                          ? const Icon(Icons.storage_rounded)
-                                          : null,
-                                      child: compact ? null : ListTile(
-                                        dense: true,
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                                        title: const Text('视频缓存', style: TextStyle(fontSize: 13)),
-                                        subtitle: Text(PlaybackPreferences.highBitrateVideoCache
-                                            ? '高码率缓存' : '默认缓存',
-                                            style: const TextStyle(fontSize: 10)),
-                                        trailing: const Icon(Icons.expand_more_rounded),
-                                      ),
-                                      onSelected: (high) => setState(() =>
-                                          PlaybackPreferences.highBitrateVideoCache = high),
-                                      itemBuilder: (_) => [
-                                        CheckedPopupMenuItem(
-                                          value: false,
-                                          checked: !PlaybackPreferences.highBitrateVideoCache,
-                                          child: const Text('默认缓存'),
-                                        ),
-                                        CheckedPopupMenuItem(
-                                          value: true,
-                                          checked: PlaybackPreferences.highBitrateVideoCache,
-                                          child: const ListTile(
-                                            dense: true,
-                                            contentPadding: EdgeInsets.zero,
-                                            title: Text('高码率缓存'),
-                                            subtitle: Text('预读上限 192 MiB，下一次打开视频生效'),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  if (!compact)
-                                    SwitchListTile(
-                                      dense: true,
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                              horizontal: 8),
-                                      title: const Text('硬件解码',
-                                          style: TextStyle(fontSize: 13)),
-                                      subtitle: const Text('切换后对新播放生效',
-                                          style: TextStyle(fontSize: 10)),
-                                      value: PlaybackPreferences
-                                          .hardwareAcceleration,
-                                      onChanged: (v) => setState(() =>
-                                          PlaybackPreferences
-                                              .hardwareAcceleration = v),
-                                    ),
-                                  if (!compact)
-                                    Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 12),
-                                        child: Text(
-                                            api.serverName ?? 'Jellyfin',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                                color: Colors.white54))),
-                                  const SizedBox(height: 8),
-                                  if (compact)
-                                    IconButton(
-                                        tooltip: '退出登录',
-                                        onPressed: signOut,
-                                        icon: const Icon(Icons.logout))
-                                  else
-                                    TextButton.icon(
-                                        onPressed: signOut,
-                                        icon: const Icon(Icons.logout),
-                                        label: const Text('退出登录')),
-                                ],
-                              )))),
-                  Expanded(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
+                final overlay = tab == 0 &&
+                    term.isEmpty &&
+                    !busy &&
+                    error == null &&
+                    size.maxWidth >= 740;
+                final compact = size.maxWidth < 680;
+                final toolbar = _libraryToolbar(context, compact: compact);
+                return Stack(children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (!overlay) SizedBox(height: compact ? 104 : 60),
+                      if (busy) const LinearProgressIndicator(minHeight: 2),
+                      if (error != null)
                         Padding(
-                            padding: const EdgeInsets.fromLTRB(28, 24, 28, 12),
+                            padding: const EdgeInsets.symmetric(horizontal: 28),
+                            child: Row(children: [
+                              const Icon(Icons.wifi_off_rounded,
+                                  size: 18, color: Colors.orangeAccent),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                  child: Text(error!,
+                                      style: const TextStyle(
+                                          color: Colors.orangeAccent))),
+                              TextButton.icon(
+                                  onPressed: busy ? null : refresh,
+                                  icon: const Icon(Icons.refresh),
+                                  label: const Text('重试连接')),
+                            ])),
+                      if (searching)
+                        const LinearProgressIndicator(minHeight: 2),
+                      if (searchError != null)
+                        Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 28),
                             child: Row(children: [
                               Expanded(
-                                  child: Text(
-                                      term.isNotEmpty
-                                          ? '搜索结果'
-                                          : ['首页', '电影', '电视剧', '音乐'][tab],
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .headlineMedium
-                                          ?.copyWith(
-                                              fontWeight: FontWeight.bold))),
-                              SizedBox(
-                                  width: compact ? 160 : 280,
-                                  child: TextField(
-                                      controller: search,
-                                      focusNode: searchFocus,
-                                      onChanged: _searchChanged,
-                                      decoration: const InputDecoration(
-                                          prefixIcon: Icon(Icons.search),
-                                          hintText: '搜索影视与音乐',
-                                          isDense: true))),
-                              const SizedBox(width: 8),
-                              IconButton(
-                                  tooltip: '刷新媒体库',
-                                  onPressed: busy ? null : refresh,
-                                  icon: const Icon(Icons.refresh)),
+                                  child: Text(searchError!,
+                                      style: const TextStyle(
+                                          color: Colors.orangeAccent))),
+                              TextButton(
+                                  onPressed: () => _fetchSearchPage(
+                                      version: _searchVersion, reset: true),
+                                  child: const Text('重试'))
                             ])),
-                        if (busy) const LinearProgressIndicator(minHeight: 2),
-                        if (error != null)
-                          Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 28),
-                              child: Row(children: [
-                                const Icon(Icons.wifi_off_rounded,
-                                    size: 18, color: Colors.orangeAccent),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                    child: Text(error!,
-                                        style: const TextStyle(
-                                            color: Colors.orangeAccent))),
-                                TextButton.icon(
-                                    onPressed: busy ? null : refresh,
-                                    icon: const Icon(Icons.refresh),
-                                    label: const Text('重试连接')),
-                              ])),
-                        if (searching)
-                          const LinearProgressIndicator(minHeight: 2),
-                        if (searchError != null)
-                          Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 28),
-                              child: Row(children: [
-                                Expanded(
-                                    child: Text(searchError!,
-                                        style: const TextStyle(
-                                            color: Colors.orangeAccent))),
-                                TextButton(
-                                    onPressed: () => _fetchSearchPage(
-                                        version: _searchVersion, reset: true),
-                                    child: const Text('重试'))
-                              ])),
-                        if (tab == 3 && term.isEmpty)
-                          Expanded(
-                              child: MusicLibraryView(
-                                  key: ValueKey(_musicRevision),
-                                  api: api,
-                                  onOpen: openItem,
-                                  onPlay: _playMusic))
-                        else if (term.isEmpty)
-                          Expanded(
-                              child: ScreenLibraryView(
-                            tab: tab,
-                            api: api,
-                            refreshRevision: _videoLibraryRevision,
-                            resume: resumeItems,
-                            upNext: nextUpItems,
-                            warning: dashboardWarning,
-                            onOpen: openItem,
-                            onPlay: _playFromWatchShelf,
-                            onNavigate: _selectTab,
-                          ))
-                        else
-                          Expanded(
-                              child: ListView(children: [
-                            if (filtered.isNotEmpty)
+                      if (tab == 3 && term.isEmpty)
+                        Expanded(
+                            child: MusicLibraryView(
+                                key: ValueKey(_musicRevision),
+                                api: api,
+                                onOpen: openItem,
+                                onPlay: _playMusic))
+                      else if (term.isEmpty)
+                        Expanded(
+                            child: ScreenLibraryView(
+                          tab: tab,
+                          api: api,
+                          refreshRevision: _videoLibraryRevision,
+                          resume: resumeItems,
+                          upNext: nextUpItems,
+                          warning: dashboardWarning,
+                          heroHeaderInset: overlay ? 62 : 0,
+                          onOpen: openItem,
+                          onPlay: _playFromWatchShelf,
+                          onNavigate: _selectTab,
+                        ))
+                      else
+                        Expanded(
+                            child: ListView(children: [
+                          if (filtered.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(28, 22, 28, 0),
+                              child: Text('匹配媒体 · ${filtered.length} 项',
+                                  style:
+                                      Theme.of(context).textTheme.titleLarge),
+                            ),
+                          if (filtered.isEmpty &&
+                              !searching &&
+                              searchError == null)
+                            Padding(
+                                padding: const EdgeInsets.all(32),
+                                child: Center(child: Text('服务器上没有匹配的媒体')))
+                          else if (tab == 3) ...[
+                            for (final item in filtered)
                               Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 28),
+                                  child: MusicTrackRow(
+                                      api: api,
+                                      item: item,
+                                      onTap: () => openItem(item))),
+                          ] else
+                            Padding(
                                 padding:
-                                    const EdgeInsets.fromLTRB(28, 22, 28, 0),
-                                child: Text('匹配媒体 · ${filtered.length} 项',
-                                    style:
-                                        Theme.of(context).textTheme.titleLarge),
-                              ),
-                            if (filtered.isEmpty &&
-                                !searching &&
-                                searchError == null)
-                              Padding(
-                                  padding: const EdgeInsets.all(32),
-                                  child: Center(child: Text('服务器上没有匹配的媒体')))
-                            else if (tab == 3) ...[
-                              for (final item in filtered)
-                                Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 28),
-                                    child: MusicTrackRow(
+                                    const EdgeInsets.fromLTRB(28, 16, 28, 28),
+                                child: LayoutBuilder(
+                                    builder: (context, constraints) {
+                                  final columns = (constraints.maxWidth / 168)
+                                      .floor()
+                                      .clamp(1, 9);
+                                  return GridView.builder(
+                                    shrinkWrap: true,
+                                    physics:
+                                        const NeverScrollableScrollPhysics(),
+                                    gridDelegate:
+                                        SliverGridDelegateWithFixedCrossAxisCount(
+                                            crossAxisCount: columns,
+                                            childAspectRatio: .61,
+                                            mainAxisSpacing: 24,
+                                            crossAxisSpacing: 18),
+                                    itemCount: filtered.length,
+                                    itemBuilder: (_, index) => _MediaTile(
                                         api: api,
-                                        item: item,
-                                        onTap: () => openItem(item))),
-                            ] else
-                              Padding(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(28, 16, 28, 28),
-                                  child: LayoutBuilder(
-                                      builder: (context, constraints) {
-                                    final columns = (constraints.maxWidth / 168)
-                                        .floor()
-                                        .clamp(1, 9);
-                                    return GridView.builder(
-                                      shrinkWrap: true,
-                                      physics:
-                                          const NeverScrollableScrollPhysics(),
-                                      gridDelegate:
-                                          SliverGridDelegateWithFixedCrossAxisCount(
-                                              crossAxisCount: columns,
-                                              childAspectRatio: .61,
-                                              mainAxisSpacing: 24,
-                                              crossAxisSpacing: 18),
-                                      itemCount: filtered.length,
-                                      itemBuilder: (_, index) => _MediaTile(
-                                          api: api,
-                                          item: filtered[index],
-                                          onTap: () =>
-                                              openItem(filtered[index])),
-                                    );
-                                  })),
-                            if (term.isNotEmpty && filtered.isNotEmpty)
-                              Padding(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(28, 0, 28, 28),
-                                  child: Center(
-                                      child: searchMoreBusy
-                                          ? const CircularProgressIndicator()
-                                          : TextButton.icon(
-                                              onPressed: searchTotal != null &&
-                                                      filtered.length >=
-                                                          searchTotal!
-                                                  ? null
-                                                  : () => _fetchSearchPage(
-                                                      version: _searchVersion,
-                                                      reset: false),
-                                              icon:
-                                                  const Icon(Icons.expand_more),
-                                              label: Text(searchTotal == null
-                                                  ? '加载更多结果'
-                                                  : '已显示 ${filtered.length} / $searchTotal · 加载更多')))),
-                          ])),
-                      ])),
+                                        item: filtered[index],
+                                        onTap: () => openItem(filtered[index])),
+                                  );
+                                })),
+                          if (term.isNotEmpty && filtered.isNotEmpty)
+                            Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(28, 0, 28, 28),
+                                child: Center(
+                                    child: searchMoreBusy
+                                        ? const CircularProgressIndicator()
+                                        : TextButton.icon(
+                                            onPressed: searchTotal != null &&
+                                                    filtered.length >=
+                                                        searchTotal!
+                                                ? null
+                                                : () => _fetchSearchPage(
+                                                    version: _searchVersion,
+                                                    reset: false),
+                                            icon: const Icon(Icons.expand_more),
+                                            label: Text(searchTotal == null
+                                                ? '加载更多结果'
+                                                : '已显示 ${filtered.length} / $searchTotal · 加载更多')))),
+                        ])),
+                    ],
+                  ),
+                  Positioned(top: 0, left: 0, right: 0, child: toolbar),
                 ]);
               }),
             )));
+  }
+
+  Widget _librarySettings(BuildContext context) {
+    return SizedBox(
+        width: 264,
+        child: Container(
+            decoration: const BoxDecoration(
+                color: CinemaPalette.librarySidebar,
+                border: Border(right: BorderSide(color: _line))),
+            padding: const EdgeInsets.fromLTRB(9, 16, 9, 14),
+            child: Material(
+                type: MaterialType.transparency,
+                child: ListView(
+                  children: [
+                    const Padding(
+                        padding: EdgeInsets.only(left: 12, bottom: 20),
+                        child: Row(children: [
+                          Icon(Icons.play_circle_outline_rounded,
+                              color: CinemaPalette.libraryAccent, size: 20),
+                          SizedBox(width: 9),
+                          Text('CINEMA',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 1.6,
+                                  fontSize: 14)),
+                        ])),
+                    PopupMenuButton<VideoPlaybackMode>(
+                      tooltip: '播放策略：${PlaybackPreferences.videoMode.label}',
+                      initialValue: PlaybackPreferences.videoMode,
+                      child: ListTile(
+                        dense: true,
+                        contentPadding:
+                            const EdgeInsets.symmetric(horizontal: 8),
+                        title: Text(PlaybackPreferences.videoMode.label,
+                            style: const TextStyle(fontSize: 13)),
+                        subtitle:
+                            const Text('播放策略', style: TextStyle(fontSize: 10)),
+                        trailing: const Icon(Icons.expand_more_rounded),
+                      ),
+                      onSelected: (mode) =>
+                          setState(() => PlaybackPreferences.videoMode = mode),
+                      itemBuilder: (_) => [
+                        for (final mode in VideoPlaybackMode.values)
+                          PopupMenuItem(
+                            value: mode,
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(mode.label),
+                              subtitle: Text(mode.description),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (Platform.isWindows)
+                      PopupMenuButton<VideoAudioMenuAction>(
+                        tooltip: '视频音频输出模式',
+                        child: ListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 8),
+                          title: const Text('视频音频输出',
+                              style: TextStyle(fontSize: 13)),
+                          subtitle: Text(
+                              PlaybackPreferences.videoHdmiPassthrough
+                                  ? 'HDMI 直通已启用'
+                                  : PlaybackPreferences.videoAudioAccess.label,
+                              style: const TextStyle(fontSize: 10)),
+                          trailing: const Icon(Icons.expand_more_rounded),
+                        ),
+                        onSelected: (option) => setState(() {
+                          switch (option) {
+                            case VideoAudioMenuAction.shared:
+                              PlaybackPreferences.videoAudioAccess =
+                                  VideoAudioAccess.shared;
+                            case VideoAudioMenuAction.exclusive:
+                              PlaybackPreferences.videoAudioAccess =
+                                  VideoAudioAccess.exclusive;
+                            case VideoAudioMenuAction.toggleHdmiPassthrough:
+                              PlaybackPreferences.videoHdmiPassthrough =
+                                  !PlaybackPreferences.videoHdmiPassthrough;
+                          }
+                        }),
+                        itemBuilder: (_) => [
+                          for (final mode in VideoAudioAccess.values)
+                            CheckedPopupMenuItem(
+                              checked:
+                                  PlaybackPreferences.videoAudioAccess == mode,
+                              value: mode == VideoAudioAccess.exclusive
+                                  ? VideoAudioMenuAction.exclusive
+                                  : VideoAudioMenuAction.shared,
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(mode.label),
+                                subtitle: Text(
+                                    mode == VideoAudioAccess.exclusive
+                                        ? 'PCM 独占请求；下一次打开视频生效'
+                                        : 'PCM 共享模式；不切换直通开关'),
+                              ),
+                            ),
+                          const PopupMenuDivider(),
+                          CheckedPopupMenuItem(
+                            value: VideoAudioMenuAction.toggleHdmiPassthrough,
+                            checked: PlaybackPreferences.videoHdmiPassthrough,
+                            child: const ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text('HDMI 码流直通'),
+                              subtitle: Text('仅推荐用于支持的功放或回音壁；下次打开视频生效'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    if (Platform.isWindows)
+                      PopupMenuButton<bool>(
+                        tooltip: '视频缓存',
+                        child: ListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 8),
+                          title: const Text('视频缓存',
+                              style: TextStyle(fontSize: 13)),
+                          subtitle: Text(
+                              PlaybackPreferences.highBitrateVideoCache
+                                  ? '高码率缓存'
+                                  : '默认缓存',
+                              style: const TextStyle(fontSize: 10)),
+                          trailing: const Icon(Icons.expand_more_rounded),
+                        ),
+                        onSelected: (high) => setState(() =>
+                            PlaybackPreferences.highBitrateVideoCache = high),
+                        itemBuilder: (_) => [
+                          CheckedPopupMenuItem(
+                            value: false,
+                            checked: !PlaybackPreferences.highBitrateVideoCache,
+                            child: const Text('默认缓存'),
+                          ),
+                          CheckedPopupMenuItem(
+                            value: true,
+                            checked: PlaybackPreferences.highBitrateVideoCache,
+                            child: const ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text('高码率缓存'),
+                              subtitle: Text('预读上限 192 MiB，下一次打开视频生效'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                      title: const Text('硬件解码', style: TextStyle(fontSize: 13)),
+                      subtitle: const Text('切换后对新播放生效',
+                          style: TextStyle(fontSize: 10)),
+                      value: PlaybackPreferences.hardwareAcceleration,
+                      onChanged: (v) => setState(
+                          () => PlaybackPreferences.hardwareAcceleration = v),
+                    ),
+                    Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(api.serverName ?? 'Jellyfin',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white54))),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        unawaited(signOut());
+                      },
+                      icon: const Icon(Icons.logout),
+                      label: const Text('退出登录'),
+                    ),
+                  ],
+                ))));
+  }
+
+  Widget _libraryToolbar(BuildContext context, {required bool compact}) {
+    const labels = ['首页', '电影', '电视剧', '音乐'];
+    const icons = [
+      Icons.home_outlined,
+      Icons.movie_outlined,
+      Icons.tv_outlined,
+      Icons.album_outlined,
+    ];
+    final nav = Material(
+      color: const Color(0xE321262D),
+      borderRadius: BorderRadius.circular(24),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          for (var i = 0; i < labels.length; i++)
+            TextButton.icon(
+              key: ValueKey('library-tab-$i'),
+              onPressed: () => _selectTab(i),
+              icon: Icon(icons[i], size: 16),
+              style: TextButton.styleFrom(
+                padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 14),
+                minimumSize: const Size(0, 36),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                backgroundColor: tab == i ? const Color(0xFF38424B) : null,
+                foregroundColor: tab == i ? Colors.white : Colors.white70,
+              ),
+              label: Text(labels[i]),
+            ),
+        ]),
+      ),
+    );
+    final searchBox = SizedBox(
+      width: compact ? 120 : 184,
+      child: TextField(
+        controller: search,
+        focusNode: searchFocus,
+        onChanged: _searchChanged,
+        style: const TextStyle(fontSize: 13),
+        decoration: InputDecoration(
+          prefixIcon: const Icon(Icons.search_rounded, size: 17),
+          prefixIconConstraints: const BoxConstraints(minWidth: 34),
+          hintText: '搜索影视与音乐',
+          isDense: true,
+          filled: true,
+          fillColor: const Color(0xE321262D),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(22),
+            borderSide: BorderSide.none,
+          ),
+          contentPadding:
+              const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+        ),
+      ),
+    );
+    final settings = IconButton.filledTonal(
+      tooltip: '设置与服务器',
+      onPressed: () => Scaffold.of(context).openDrawer(),
+      icon: const Icon(Icons.tune_rounded, size: 18),
+    );
+    final refreshButton = IconButton.filledTonal(
+      tooltip: '刷新媒体库',
+      onPressed: busy ? null : refresh,
+      icon: const Icon(Icons.refresh_rounded, size: 18),
+    );
+    return Padding(
+      padding: EdgeInsets.fromLTRB(compact ? 10 : 24, 9, compact ? 10 : 24, 9),
+      child: compact
+          ? Column(children: [
+              Row(children: [
+                settings,
+                const Spacer(),
+                searchBox,
+                refreshButton
+              ]),
+              const SizedBox(height: 5),
+              SingleChildScrollView(
+                  scrollDirection: Axis.horizontal, child: nav),
+            ])
+          : Row(children: [
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => Scaffold.of(context).openDrawer(),
+                    icon: const Icon(Icons.tune_rounded, size: 18),
+                    label: Text(
+                      api.serverName ?? 'Jellyfin Cinema',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    style: TextButton.styleFrom(
+                      backgroundColor: const Color(0xE321262D),
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+              nav,
+              Expanded(
+                child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  Flexible(child: searchBox),
+                  const SizedBox(width: 6),
+                  refreshButton,
+                ]),
+              ),
+            ]),
+    );
   }
 
   Future<void> _playFromWatchShelf(JellyfinItem item) async {
@@ -814,27 +887,6 @@ class _LibraryPageState extends State<LibraryPage> {
       search.clear();
     });
   }
-
-  Widget _nav(int index, IconData icon, String name, {bool compact = false}) =>
-      Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Tooltip(
-          message: name,
-          child: ListTile(
-            selected: tab == index,
-            selectedTileColor: _accent.withValues(alpha: .14),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            leading: Icon(icon, color: tab == index ? _accent : Colors.white60),
-            title: compact
-                ? null
-                : Text(name,
-                    style: TextStyle(
-                        color: tab == index ? Colors.white : Colors.white70)),
-            onTap: () => _selectTab(index),
-          ),
-        ),
-      );
 }
 
 class _MediaTile extends StatefulWidget {

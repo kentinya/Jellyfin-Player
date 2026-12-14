@@ -37,6 +37,7 @@ class ScreenLibraryView extends StatefulWidget {
     required this.onPlay,
     required this.onNavigate,
     this.warning,
+    this.heroHeaderInset = 0,
   });
 
   final int tab;
@@ -46,6 +47,7 @@ class ScreenLibraryView extends StatefulWidget {
   final ValueChanged<JellyfinItem> onOpen, onPlay;
   final ValueChanged<int> onNavigate;
   final String? warning;
+  final double heroHeaderInset;
 
   @override
   State<ScreenLibraryView> createState() => _ScreenLibraryViewState();
@@ -54,7 +56,7 @@ class ScreenLibraryView extends StatefulWidget {
 class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   MovieShelfFilter filter = MovieShelfFilter.all;
   VideoLibraryOrder order = VideoLibraryOrder.added;
-  static const _left = 28.0;
+  static const _left = 24.0;
   static const _pageSize = 48;
   String? genre;
   List<JellyfinItem> genres = [];
@@ -193,17 +195,29 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
         if (widget.tab == 0) ...[
           _featuredBanner(continueWatching.firstOrNull),
           if (widget.warning != null)
-            _block(Text(widget.warning!,
-                style: const TextStyle(color: Colors.amber))),
+            _block(
+              Text(
+                widget.warning!,
+                style: const TextStyle(color: Colors.amber),
+              ),
+            ),
           if (continueWatching.isNotEmpty)
             _row('继续观看', continueWatching, wide: true, canPlay: true),
-          _recentShelf('最近入库 · 电影', recentMovies,
-              onAll: () => widget.onNavigate(1)),
-          _recentShelf('最近入库 · 剧集', recentEpisodes,
-              wide: true, onAll: () => widget.onNavigate(2), newEpisodes: true),
+          _recentShelf(
+            '最近入库 · 电影',
+            recentMovies,
+            onAll: () => widget.onNavigate(1),
+          ),
+          _recentShelf(
+            '最近入库 · 剧集',
+            recentEpisodes,
+            wide: true,
+            onAll: () => widget.onNavigate(2),
+            newEpisodes: true,
+          ),
         ] else if (widget.tab == 1) ...[
+          _block(const _ShelfTitle('电影库')),
           _block(_movieOptions()),
-          _block(_ShelfTitle('电影海报墙', detail: _catalogCount)),
           ..._catalogSlivers(wide: false),
         ] else ...[
           if (watching.isNotEmpty)
@@ -227,14 +241,19 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                 ...(movies.data ?? const <JellyfinItem>[]).take(3),
                 ...(episodes.data ?? const <JellyfinItem>[]).take(2),
               ]
-                  .where((item) => seen.add(item.seriesId?.isNotEmpty == true
-                      ? item.seriesId!
-                      : item.id))
+                  .where(
+                    (item) => seen.add(
+                      item.seriesId?.isNotEmpty == true
+                          ? item.seriesId!
+                          : item.id,
+                    ),
+                  )
                   .take(5)
                   .toList();
-              if (items.isEmpty) return const SizedBox.shrink();
+              if (items.isEmpty)
+                return SizedBox(height: widget.heroHeaderInset);
               return Padding(
-                padding: const EdgeInsets.fromLTRB(_left, 4, _left, 18),
+                padding: const EdgeInsets.only(bottom: 18),
                 child: HomeFeaturedBanner(
                   api: widget.api,
                   items: items,
@@ -259,6 +278,17 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
             ChoiceChip(
               label: Text(option.label),
               selected: filter == option,
+              showCheckmark: false,
+              side: BorderSide.none,
+              backgroundColor: CinemaPalette.librarySidebar,
+              selectedColor: CinemaPalette.librarySelection,
+              labelStyle: TextStyle(
+                color: filter == option
+                    ? CinemaPalette.libraryAccent
+                    : Colors.white70,
+                fontWeight:
+                    filter == option ? FontWeight.w600 : FontWeight.normal,
+              ),
               onSelected: (_) {
                 if (filter == option) return;
                 filter = option;
@@ -296,48 +326,73 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                   PopupMenuItem(value: item.id, child: Text(item.name)),
               ],
               child: _menuLabel(
-                  Icons.tune_rounded,
-                  genres.where((item) => item.id == genre).firstOrNull?.name ??
-                      '所有类型'),
+                Icons.tune_rounded,
+                genres.where((item) => item.id == genre).firstOrNull?.name ??
+                    '所有类型',
+              ),
             )
           else if (genreFailed)
             TextButton(onPressed: _loadGenres, child: const Text('重试加载类型')),
+          if (_catalogCount case final count?)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                count,
+                style: const TextStyle(color: CinemaPalette.muted),
+              ),
+            ),
         ],
       );
 
   Widget _menuLabel(IconData icon, String name) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 16),
-          const SizedBox(width: 6),
-          ConstrainedBox(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16),
+            const SizedBox(width: 6),
+            ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 150),
-              child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
-        ]),
+              child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ],
+        ),
       );
 
   List<Widget> _catalogSlivers({required bool wide}) => [
         if (catalog.isNotEmpty) _grid(catalog, wide: wide),
         if (loading)
-          _block(const Center(
+          _block(
+            const Center(
               child: Padding(
-                  padding: EdgeInsets.all(14),
-                  child: CircularProgressIndicator())))
+                padding: EdgeInsets.all(14),
+                child: CircularProgressIndicator(),
+              ),
+            ),
+          )
         else if (catalogError != null)
-          _block(Align(
+          _block(
+            Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
-                  onPressed: () => _loadCatalog(reset: catalog.isEmpty),
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('片库加载失败，重试'))))
+                onPressed: () => _loadCatalog(reset: catalog.isEmpty),
+                icon: const Icon(Icons.refresh),
+                label: const Text('片库加载失败，重试'),
+              ),
+            ),
+          )
         else if (catalog.isEmpty)
           _block(_Empty(wide ? '剧集库暂无内容' : '没有符合条件的电影'))
         else if (more)
-          _block(Center(
+          _block(
+            Center(
               child: TextButton.icon(
-                  onPressed: () => _loadCatalog(reset: false),
-                  icon: const Icon(Icons.expand_more),
-                  label: const Text('加载更多')))),
+                onPressed: () => _loadCatalog(reset: false),
+                icon: const Icon(Icons.expand_more),
+                label: const Text('加载更多'),
+              ),
+            ),
+          ),
       ];
 
   Widget _recentShelf(
@@ -358,38 +413,45 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
                   child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _ShelfTitle(title, onAll: onAll),
-                        const SizedBox(height: 8),
-                        const _Empty('暂无最近入库内容'),
-                      ]),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _ShelfTitle(title, onAll: onAll),
+                      const SizedBox(height: 8),
+                      const _Empty('暂无最近入库内容'),
+                    ],
+                  ),
                 );
               }
-              return _shelf(title, items,
-                  onAll: onAll, wide: wide, newEpisodes: newEpisodes);
+              return _shelf(
+                title,
+                items,
+                onAll: onAll,
+                wide: wide,
+                newEpisodes: newEpisodes,
+              );
             }
             return Padding(
               padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
               child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _ShelfTitle(title, onAll: onAll),
-                    if (snapshot.hasError)
-                      TextButton.icon(
-                        onPressed: () => setState(() {
-                          if (newEpisodes) {
-                            recentEpisodes = _recent(VideoLibraryKind.episode);
-                          } else {
-                            recentMovies = _recent(VideoLibraryKind.movie);
-                          }
-                        }),
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('加载失败，重试'),
-                      )
-                    else
-                      const LinearProgressIndicator(minHeight: 2),
-                  ]),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _ShelfTitle(title, onAll: onAll),
+                  if (snapshot.hasError)
+                    TextButton.icon(
+                      onPressed: () => setState(() {
+                        if (newEpisodes) {
+                          recentEpisodes = _recent(VideoLibraryKind.episode);
+                        } else {
+                          recentMovies = _recent(VideoLibraryKind.movie);
+                        }
+                      }),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('加载失败，重试'),
+                    )
+                  else
+                    const LinearProgressIndicator(minHeight: 2),
+                ],
+              ),
             );
           },
         ),
@@ -402,7 +464,8 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
     bool canPlay = false,
   }) =>
       SliverToBoxAdapter(
-          child: _shelf(title, items, wide: wide, canPlay: canPlay));
+        child: _shelf(title, items, wide: wide, canPlay: canPlay),
+      );
 
   Widget _shelf(
     String title,
@@ -413,64 +476,83 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
     bool newEpisodes = false,
   }) =>
       Padding(
-          padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
             _ShelfTitle(title, onAll: onAll),
             const SizedBox(height: 12),
-            LayoutBuilder(builder: (context, size) {
-              final width = wide
-                  ? (size.maxWidth * .45).clamp(148.0, 288.0).toDouble()
-                  : 122.0;
-              return SizedBox(
-                height: width / (wide ? 16 / 9 : 2 / 3) + 50,
-                child: ListView.separated(
-                  key: PageStorageKey('shelf-${widget.tab}-$title'),
-                  scrollDirection: Axis.horizontal,
-                  itemCount: items.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 14),
-                  itemBuilder: (_, index) => SizedBox(
-                    width: width,
-                    child: _tile(items[index],
-                        wide: wide, canPlay: canPlay, newEpisode: newEpisodes),
+            LayoutBuilder(
+              builder: (context, size) {
+                final width = wide
+                    ? (size.maxWidth * .45)
+                        .clamp(148.0, widget.tab == 0 ? 218.0 : 288.0)
+                        .toDouble()
+                    : 122.0;
+                return SizedBox(
+                  height: width / (wide ? 16 / 9 : 2 / 3) + 50,
+                  child: ListView.separated(
+                    key: PageStorageKey('shelf-${widget.tab}-$title'),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: items.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 14),
+                    itemBuilder: (_, index) => SizedBox(
+                      width: width,
+                      child: _tile(
+                        items[index],
+                        wide: wide,
+                        canPlay: canPlay,
+                        newEpisode: newEpisodes,
+                      ),
+                    ),
                   ),
-                ),
-              );
-            }),
-          ]));
+                );
+              },
+            ),
+          ],
+        ),
+      );
 
   Widget _grid(List<JellyfinItem> items, {required bool wide}) => SliverPadding(
         padding: const EdgeInsets.fromLTRB(_left, 0, _left, 28),
-        sliver: SliverLayoutBuilder(builder: (context, constraints) {
-          final width = constraints.crossAxisExtent;
-          final columns =
-              (width / (wide ? 245 : 141)).floor().clamp(1, wide ? 5 : 9);
-          final tileWidth = (width - 14 * (columns - 1)) / columns;
-          return SliverGrid.builder(
-            itemCount: items.length,
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-              crossAxisSpacing: 14,
-              mainAxisSpacing: 17,
-              mainAxisExtent: tileWidth / (wide ? 16 / 9 : 2 / 3) + 50,
-            ),
-            itemBuilder: (_, index) => _tile(items[index], wide: wide),
-          );
-        }),
+        sliver: SliverLayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.crossAxisExtent;
+            final columns = (width / (wide ? 245 : 146)).floor().clamp(
+                  1,
+                  wide ? 5 : 9,
+                );
+            final tileWidth = (width - 14 * (columns - 1)) / columns;
+            return SliverGrid.builder(
+              itemCount: items.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columns,
+                crossAxisSpacing: 14,
+                mainAxisSpacing: 17,
+                mainAxisExtent:
+                    tileWidth / (wide ? 16 / 9 : 2 / 3) + (wide ? 50 : 46),
+              ),
+              itemBuilder: (_, index) => _tile(items[index], wide: wide),
+            );
+          },
+        ),
       );
 
-  Widget _tile(JellyfinItem item,
-          {required bool wide,
-          bool canPlay = false,
-          bool newEpisode = false}) =>
+  Widget _tile(
+    JellyfinItem item, {
+    required bool wide,
+    bool canPlay = false,
+    bool newEpisode = false,
+  }) =>
       _ShelfTile(
-          key: ValueKey(item.id),
-          item: item,
-          api: widget.api,
-          wide: wide,
-          newEpisode: newEpisode,
-          onOpen: () => widget.onOpen(item),
-          onPlay: canPlay ? () => widget.onPlay(item) : null);
+        key: ValueKey(item.id),
+        item: item,
+        api: widget.api,
+        wide: wide,
+        newEpisode: newEpisode,
+        onOpen: () => widget.onOpen(item),
+        onPlay: canPlay ? () => widget.onPlay(item) : null,
+      );
 }
 
 class _ShelfTitle extends StatelessWidget {
@@ -479,16 +561,20 @@ class _ShelfTitle extends StatelessWidget {
   final VoidCallback? onAll;
   final String? detail;
   @override
-  Widget build(BuildContext context) => Row(children: [
-        Expanded(
-            child: Text(title,
-                style: const TextStyle(
-                    fontSize: 22, fontWeight: FontWeight.w700))),
-        if (detail != null)
-          Text(detail!, style: const TextStyle(color: CinemaPalette.muted)),
-        if (onAll != null)
-          TextButton(onPressed: onAll, child: const Text('查看全部')),
-      ]);
+  Widget build(BuildContext context) => Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+            ),
+          ),
+          if (detail != null)
+            Text(detail!, style: const TextStyle(color: CinemaPalette.muted)),
+          if (onAll != null)
+            TextButton(onPressed: onAll, child: const Text('查看全部')),
+        ],
+      );
 }
 
 class _Empty extends StatelessWidget {
@@ -498,21 +584,23 @@ class _Empty extends StatelessWidget {
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(26),
         decoration: BoxDecoration(
-            color: CinemaPalette.panel,
-            borderRadius: BorderRadius.circular(12)),
+          color: CinemaPalette.panel,
+          borderRadius: BorderRadius.circular(12),
+        ),
         child: Text(label, style: const TextStyle(color: CinemaPalette.muted)),
       );
 }
 
 class _ShelfTile extends StatelessWidget {
-  const _ShelfTile(
-      {super.key,
-      required this.item,
-      required this.api,
-      required this.wide,
-      required this.onOpen,
-      this.newEpisode = false,
-      this.onPlay});
+  const _ShelfTile({
+    super.key,
+    required this.item,
+    required this.api,
+    required this.wide,
+    required this.onOpen,
+    this.newEpisode = false,
+    this.onPlay,
+  });
   final JellyfinItem item;
   final JellyfinApi api;
   final bool wide;
@@ -529,11 +617,7 @@ class _ShelfTile extends StatelessWidget {
       if (item.type == 'Episode')
         episodeShelfDetail(item, prefix: newEpisode ? '新入库' : null),
       if (item.year != null && item.type != 'Episode') '${item.year}',
-      if (!wide && item.communityRating != null)
-        '★ ${item.communityRating!.toStringAsFixed(1)}',
-      if (item.played && item.type == 'Movie') '已看',
-      if (!wide && item.runTimeTicks != null && item.runTimeTicks! > 0)
-        '${(item.runTimeTicks! / 600000000).round()} 分钟',
+      if (wide && item.played && item.type == 'Movie') '已看',
     ];
     final progress = item.hasResume && (item.runTimeTicks ?? 0) > 0
         ? (item.playbackPositionTicks / item.runTimeTicks!).clamp(0.0, 1.0)
@@ -542,58 +626,76 @@ class _ShelfTile extends StatelessWidget {
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(8),
         onTap: onOpen,
-        hoverColor: CinemaPalette.accent.withValues(alpha: .12),
-        focusColor: CinemaPalette.accent.withValues(alpha: .20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(
+        hoverColor: CinemaPalette.libraryAccent.withValues(alpha: .10),
+        focusColor: CinemaPalette.libraryAccent.withValues(alpha: .18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
               child: ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Stack(fit: StackFit.expand, children: [
-              if (wide)
-                _image(api.backdropUrl(item.seriesId ?? item.id, width: 640),
-                    fallback: () =>
-                        _image(api.imageUrl(item.id), fallback: _missing))
-              else
-                _image(api.imageUrl(item.id), fallback: _missing),
-              if (onPlay != null)
-                Positioned(
-                    right: 8,
-                    bottom: 9,
-                    child: IconButton.filled(
-                      tooltip: item.hasResume ? '继续播放 $title' : '播放 $title',
-                      onPressed: onPlay,
-                      style: IconButton.styleFrom(
-                          backgroundColor: const Color(0xD9151720),
-                          foregroundColor: Colors.white),
-                      icon: const Icon(Icons.play_arrow_rounded),
-                    )),
-              if (progress != null)
-                Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      minHeight: 3,
-                      color: CinemaPalette.accent,
-                      backgroundColor: Colors.black54,
-                    )),
-            ]),
-          )),
-          const SizedBox(height: 7),
-          Text(title,
+                borderRadius: BorderRadius.circular(8),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (wide)
+                      _image(
+                        api.backdropUrl(item.seriesId ?? item.id, width: 640),
+                        fallback: () =>
+                            _image(api.imageUrl(item.id), fallback: _missing),
+                      )
+                    else
+                      _image(api.imageUrl(item.id), fallback: _missing),
+                    if (onPlay != null)
+                      Positioned(
+                        right: 8,
+                        bottom: 9,
+                        child: IconButton.filled(
+                          tooltip: item.hasResume ? '继续播放 $title' : '播放 $title',
+                          onPressed: onPlay,
+                          style: IconButton.styleFrom(
+                            backgroundColor: const Color(0xD9151720),
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: const Icon(Icons.play_arrow_rounded),
+                        ),
+                      ),
+                    if (progress != null)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: LinearProgressIndicator(
+                          value: progress,
+                          minHeight: 3,
+                          color: CinemaPalette.libraryAccent,
+                          backgroundColor: Colors.black54,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 7),
+            Text(
+              title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700)),
-          if (details.isNotEmpty)
-            Text(details.join(' · '),
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            if (details.isNotEmpty)
+              Text(
+                details.join(' · '),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style:
-                    const TextStyle(color: CinemaPalette.muted, fontSize: 12)),
-        ]),
+                style: const TextStyle(
+                  color: CinemaPalette.muted,
+                  fontSize: 12,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -608,9 +710,12 @@ class _ShelfTile extends StatelessWidget {
       );
 
   Widget _missing() => ColoredBox(
-      color: CinemaPalette.panel,
-      child: Center(
-        child: Icon(wide ? Icons.tv_rounded : Icons.movie_outlined,
-            color: Colors.white30),
-      ));
+        color: CinemaPalette.panel,
+        child: Center(
+          child: Icon(
+            wide ? Icons.tv_rounded : Icons.movie_outlined,
+            color: Colors.white30,
+          ),
+        ),
+      );
 }

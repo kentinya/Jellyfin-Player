@@ -50,73 +50,120 @@ class _HomeFeaturedBannerState extends State<HomeFeaturedBanner> {
     if (MediaQuery.disableAnimationsOf(context)) {
       _pages.jumpToPage(index);
     } else {
-      _pages.animateToPage(index,
-          duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+      _pages.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
     if (widget.items.isEmpty) return const SizedBox.shrink();
-    return LayoutBuilder(builder: (context, box) {
-      final compact = box.maxWidth < 580;
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: SizedBox(
-          height: compact ? 226 : 276,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              PageView.builder(
-                controller: _pages,
-                itemCount: widget.items.length,
-                onPageChanged: (value) => setState(() => _index = value),
-                itemBuilder: (_, index) {
-                  final item = widget.items[index];
-                  final playable =
-                      item.id == widget.quickPlayId && item.playable;
-                  return _FeaturedSlide(
-                    key: ValueKey('featured-${item.id}'),
-                    api: widget.api,
-                    item: item,
-                    compact: compact,
-                    playable: playable,
-                    action: () =>
-                        playable ? widget.onPlay(item) : widget.onOpen(item),
-                  );
-                },
-              ),
-              if (widget.items.length > 1)
-                Positioned(
-                  right: 12,
-                  bottom: 12,
-                  child: Material(
-                    color: const Color(0xD1101115),
-                    borderRadius: BorderRadius.circular(24),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      IconButton(
-                        onPressed: _index > 0 ? () => _go(_index - 1) : null,
-                        tooltip: '上一张海报',
-                        icon: const Icon(Icons.chevron_left_rounded),
-                      ),
-                      Text('${_index + 1} / ${widget.items.length}',
-                          style: const TextStyle(
-                              color: Colors.white70, fontSize: 12)),
-                      IconButton(
-                        onPressed: _index + 1 < widget.items.length
-                            ? () => _go(_index + 1)
-                            : null,
-                        tooltip: '下一张海报',
-                        icon: const Icon(Icons.chevron_right_rounded),
-                      ),
-                    ]),
-                  ),
+    final windowHeight = MediaQuery.sizeOf(context).height;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final compact = box.maxWidth < 580;
+        return ClipRect(
+          child: SizedBox(
+            height: compact
+                ? 246
+                : (windowHeight * .63).clamp(282.0, 520.0).toDouble(),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                PageView.builder(
+                  controller: _pages,
+                  itemCount: widget.items.length,
+                  onPageChanged: (value) => setState(() => _index = value),
+                  itemBuilder: (_, index) {
+                    final item = widget.items[index];
+                    final playable =
+                        item.id == widget.quickPlayId && item.playable;
+                    return _FeaturedSlide(
+                      key: ValueKey('featured-${item.id}'),
+                      api: widget.api,
+                      item: item,
+                      compact: compact,
+                      playable: playable,
+                      action: () =>
+                          playable ? widget.onPlay(item) : widget.onOpen(item),
+                    );
+                  },
                 ),
-            ],
+                if (widget.items.length > 1) ...[
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        for (var i = 0; i < widget.items.length; i++)
+                          Semantics(
+                            selected: i == _index,
+                            child: IconButton(
+                              tooltip: '切换到第 ${i + 1} 张海报',
+                              onPressed: () => _go(i),
+                              constraints: const BoxConstraints.tightFor(
+                                  width: 22, height: 32),
+                              padding: EdgeInsets.zero,
+                              icon: Container(
+                                width: i == _index ? 16 : 7,
+                                height: 3,
+                                decoration: BoxDecoration(
+                                  color: i == _index
+                                      ? Colors.white
+                                      : Colors.white38,
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Positioned(
+                    right: 12,
+                    bottom: 12,
+                    child: Material(
+                      color: const Color(0xD1101115),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            onPressed:
+                                _index > 0 ? () => _go(_index - 1) : null,
+                            tooltip: '上一张海报',
+                            icon: const Icon(Icons.chevron_left_rounded),
+                          ),
+                          Text(
+                            '${_index + 1} / ${widget.items.length}',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: _index + 1 < widget.items.length
+                                ? () => _go(_index + 1)
+                                : null,
+                            tooltip: '下一张海报',
+                            icon: const Icon(Icons.chevron_right_rounded),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 }
 
@@ -141,86 +188,116 @@ class _FeaturedSlide extends StatelessWidget {
         item.seriesName?.isNotEmpty == true ? item.seriesName! : item.name;
     final detail =
         item.type == 'Episode' ? episodeShelfDetail(item) : item.subtitle;
-    return Stack(fit: StackFit.expand, children: [
-      const ColoredBox(color: CinemaPalette.panel),
-      Image.network(
-        api.backdropUrl(item.seriesId ?? item.id).toString(),
-        headers: api.mediaHeaders,
-        fit: BoxFit.cover,
-        alignment: Alignment.centerRight,
-        excludeFromSemantics: true,
-        errorBuilder: (_, __, ___) => Image.network(
-          api.imageUrl(item.seriesId ?? item.id, width: 850).toString(),
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const ColoredBox(color: CinemaPalette.librarySidebar),
+        Image.network(
+          api.backdropUrl(item.seriesId ?? item.id).toString(),
           headers: api.mediaHeaders,
           fit: BoxFit.cover,
-          alignment: Alignment.topCenter,
+          alignment: Alignment.centerRight,
           excludeFromSemantics: true,
-          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          errorBuilder: (_, __, ___) => Image.network(
+            api.imageUrl(item.seriesId ?? item.id, width: 850).toString(),
+            headers: api.mediaHeaders,
+            fit: BoxFit.cover,
+            alignment: Alignment.topCenter,
+            excludeFromSemantics: true,
+            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          ),
         ),
-      ),
-      const DecoratedBox(
+        const DecoratedBox(
           decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [Color(0xF5101115), Color(0xD0101115), Color(0x33101115)],
-          stops: [0, .48, 1],
-        ),
-      )),
-      Positioned(
-        top: 14,
-        bottom: 14,
-        left: compact ? 18 : 28,
-        right: 16,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: compact ? 250 : 380),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(playable ? (item.hasResume ? '上次看到这里' : '接下来追') : '最近入库',
-                    style: const TextStyle(
-                        color: CinemaPalette.accent,
-                        fontWeight: FontWeight.w700)),
-                const SizedBox(height: 7),
-                Text(name,
-                    maxLines: compact ? 1 : 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: compact ? 26 : 34,
-                        height: 1.08,
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800)),
-                const SizedBox(height: 7),
-                Text(detail,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white70)),
-                if (!compact && item.overview?.isNotEmpty == true) ...[
-                  const SizedBox(height: 8),
-                  Text(item.overview!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style:
-                          const TextStyle(color: Colors.white70, height: 1.35)),
-                ],
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: action,
-                  style: FilledButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: CinemaPalette.background),
-                  icon: Icon(playable
-                      ? Icons.play_arrow_rounded
-                      : Icons.info_outline_rounded),
-                  label: Text(
-                      playable ? (item.hasResume ? '继续播放' : '播放下一集') : '查看详情'),
-                ),
-              ],
+            gradient: LinearGradient(
+              colors: [Color(0xF1111317), Color(0x99111317), Color(0x08111317)],
+              stops: [0, .50, 1],
             ),
           ),
         ),
-      ),
-    ]);
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Colors.transparent, CinemaPalette.libraryCanvas],
+              stops: [.30, 1],
+            ),
+          ),
+        ),
+        Positioned(
+          top: 14,
+          bottom: compact ? 46 : 54,
+          left: compact ? 18 : 28,
+          right: 16,
+          child: Align(
+            alignment: Alignment.bottomLeft,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: compact ? 250 : 380),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    playable ? (item.hasResume ? '上次看到这里' : '接下来追') : '最近入库',
+                    style: const TextStyle(
+                      color: CinemaPalette.libraryAccent,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 7),
+                  Text(
+                    name,
+                    maxLines: compact ? 1 : 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: compact ? 24 : 38,
+                      height: 1.08,
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 7),
+                  Text(
+                    detail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white70),
+                  ),
+                  if (!compact && item.overview?.isNotEmpty == true) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      item.overview!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: action,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: CinemaPalette.background,
+                    ),
+                    icon: Icon(
+                      playable
+                          ? Icons.play_arrow_rounded
+                          : Icons.info_outline_rounded,
+                    ),
+                    label: Text(
+                      playable ? (item.hasResume ? '继续播放' : '播放下一集') : '查看详情',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }

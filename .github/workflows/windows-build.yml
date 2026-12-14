@@ -42,6 +42,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tool/verify_windows_bundle.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke-test Windows install and uninstall
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          python -m unittest discover -s tool -p test_smoke_windows_installer.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tool/smoke_windows_installer.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Read release version
         id: version
         shell: pwsh

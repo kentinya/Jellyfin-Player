@@ -11,7 +11,8 @@ Owner and date must be filled in for each tested build. **An unchecked item is a
 - [ ] `tool/verify_release.ps1` validates SHA-256 checksums for every artifact.
 - [ ] CI verifies both listed package hashes and checks that every portable file matches the compiled Release bundle.
 - [ ] Portable archive is unpacked on a clean Windows machine and starts with DLL/data directory included.
-- [ ] Installer installs, launches, upgrades and uninstalls without leaving unexpected files.
+- [ ] Windows CI runs a clean install in a temporary directory, verifies every installed application file against the build, and checks that uninstall leaves no files in that directory.
+- [ ] Installer launches, upgrades and uninstalls on a user machine; check shortcuts and that existing settings and Jellyfin login are preserved on upgrade.
 
 ## Jellyfin integration (record server version and any proxy)
 
@@ -50,4 +51,4 @@ Owner and date must be filled in for each tested build. **An unchecked item is a
 - [ ] Release notes, known limitations and support contact finalized.
 - [ ] At least one owner signs off the release test report before stable 1.0.0.
 
-**Evidence rule:** CI passing package checks does not prove installation, playback or attached-device compatibility. Record the exact build and machine for those checks before signing off.
+**Evidence rule:** CI package and installer smoke tests do not prove interactive setup, upgrades, playback or attached-device compatibility. Record the exact build and machine for those checks before signing off.

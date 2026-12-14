@@ -36,4 +36,29 @@ void main() {
     expect(match('24', '48', estimate: '60'), startsWith('暂不判断'));
     expect(match('23.976', '119.88', estimate: '24'), '5× 整数倍匹配');
   });
+
+  test('suggests only nominal alternatives better than the active timing', () {
+    const probe = PlaybackProbe({'container-fps': '23.976', 'speed': '1'});
+    expect(
+        VideoRefreshMatch.suggestNominalTrial(probe,
+            currentHz: 60, nominalModes: [24, 48, 120]),
+        48);
+    expect(
+        VideoRefreshMatch.suggestNominalTrial(probe,
+            currentHz: 120000 / 1001, nominalModes: [24, 48, 120]),
+        isNull);
+    expect(
+        VideoRefreshMatch.suggestNominalTrial(probe,
+            currentHz: 60, nominalModes: [25, 50, 75]),
+        isNull);
+    const unstable = PlaybackProbe({
+      'container-fps': '23.976',
+      'estimated-vf-fps': '29.97',
+      'speed': '1',
+    });
+    expect(
+        VideoRefreshMatch.suggestNominalTrial(unstable,
+            currentHz: 60, nominalModes: [24, 48, 120]),
+        isNull);
+  });
 }

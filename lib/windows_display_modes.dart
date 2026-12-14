@@ -78,6 +78,8 @@ class _WindowsDisplayModesReadoutState
   bool trialCommand = false;
   String? trialStatus;
   Timer? trialTimer;
+  int trialGeneration = 0;
+  double? appliedHz;
 
   bool get trialActive => trialStatus == 'active' || trialStatus == 'restoring';
 
@@ -96,6 +98,7 @@ class _WindowsDisplayModesReadoutState
     setState(() {
       trialCommand = false;
       trialStatus = status;
+      if (status != 'active') appliedHz = null;
     });
     if (trialActive) {
       trialTimer ??= Timer.periodic(
@@ -145,6 +148,7 @@ class _WindowsDisplayModesReadoutState
         snapshot != value) {
       return;
     }
+    final generation = ++trialGeneration;
     setState(() => trialCommand = true);
     final status = await _trialCall(() => CinemaWindow.beginDisplayTrial(
           width: value.width,
@@ -157,6 +161,20 @@ class _WindowsDisplayModesReadoutState
       return;
     }
     _updateTrial(status);
+    if (status != 'active') return;
+    // Keep the baseline snapshot separate, and never label the requested
+    // integer as the actual trial timing. Ignore a read from an ended trial.
+    final actual = await _readNative();
+    if (!mounted ||
+        generation != trialGeneration ||
+        trialStatus != 'active' ||
+        actual == null ||
+        actual.currentHz != rate ||
+        actual.width != value.width ||
+        actual.height != value.height) {
+      return;
+    }
+    setState(() => appliedHz = actual.signalHz);
   }
 
   Future<void> _restoreTrial() async {
@@ -191,15 +209,7 @@ class _WindowsDisplayModesReadoutState
       reading = true;
       snapshot = null;
     });
-    WindowsDisplayModes? result;
-    try {
-      result =
-          WindowsDisplayModes.fromNative(await CinemaWindow.readDisplayModes());
-    } on PlatformException {
-      // The window or target may have disappeared while moving between screens.
-    } on MissingPluginException {
-      // Older runners and test hosts need not implement display diagnostics.
-    }
+    final result = await _readNative();
     if (!mounted) return;
     setState(() {
       snapshot = result;
@@ -207,11 +217,32 @@ class _WindowsDisplayModesReadoutState
     });
   }
 
+  Future<WindowsDisplayModes?> _readNative() async {
+    try {
+      return WindowsDisplayModes.fromNative(
+          await CinemaWindow.readDisplayModes());
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final value = snapshot;
     final signalHz = value?.signalHz;
     final trialLabel = _trialLabel;
+    final applied = appliedHz;
+    final canTrial = value != null &&
+        signalHz == value.currentHz &&
+        value.otherHz.isNotEmpty &&
+        trialStatus != 'restore_failed' &&
+        !trialActive;
+    final suggested = canTrial && signalHz != null
+        ? VideoRefreshMatch.suggestNominalTrial(widget.probe,
+            currentHz: signalHz, nominalModes: value.otherHz)
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -225,29 +256,32 @@ class _WindowsDisplayModesReadoutState
                   : '读取当前屏幕模式'),
         ),
         if (value != null) ...[
-          Text('读取时：${value.width} × ${value.height} · ${value.currentHz} Hz'),
+          Text(
+              '${trialActive ? '试切前' : '读取时'}：${value.width} × ${value.height} · ${value.currentHz} Hz'),
           if (signalHz == null)
             const Text('Windows 输出模式时序：未读取')
           else ...[
-            Text('Windows 输出模式时序：${signalHz.toStringAsFixed(3)} Hz'),
             Text(
-                '此模式与视频：${VideoRefreshMatch.describe(widget.probe, refreshHz: signalHz)}'),
+                '${trialActive ? '试切前' : 'Windows'} 输出模式时序：${signalHz.toStringAsFixed(3)} Hz'),
+            Text(
+                '${trialActive ? '试切前模式' : '此模式'}与视频：${VideoRefreshMatch.describe(widget.probe, refreshHz: signalHz)}'),
           ],
           Text(value.otherHz.isEmpty
               ? '未枚举到同分辨率的其他刷新率'
               : '同分辨率的其他标称档位：${value.otherHz.map((hz) => "$hz Hz").join("、")}'),
           const Text('候选列表是整数标称档；小数读数来自当前输出模式，不是信号实测。换屏后请重新读取。'),
-          if (signalHz == value.currentHz &&
-              value.otherHz.isNotEmpty &&
-              trialStatus != 'restore_failed' &&
-              !trialActive)
+          if (suggested != null) Text('建议试切 $suggested Hz 标称档（按影片帧率估算）'),
+          if (canTrial)
             PopupMenuButton<int>(
               enabled: !trialCommand,
               tooltip: '试切刷新率',
               onSelected: (hz) => unawaited(_tryRate(value, hz)),
               itemBuilder: (context) => [
                 for (final hz in value.otherHz)
-                  PopupMenuItem(value: hz, child: Text('$hz Hz 标称档')),
+                  PopupMenuItem(
+                    value: hz,
+                    child: Text('$hz Hz 标称档${hz == suggested ? ' · 建议' : ''}'),
+                  ),
               ],
               child: const Padding(
                 padding: EdgeInsets.symmetric(vertical: 10),
@@ -257,6 +291,11 @@ class _WindowsDisplayModesReadoutState
         ] else if (attempted && !reading)
           const Text('暂未读取到当前屏幕模式，可重新读取。'),
         if (trialLabel != null) Text(trialLabel),
+        if (trialStatus == 'active')
+          Text(applied == null
+              ? '试切后输出模式时序：未确认'
+              : '试切后输出模式时序：${applied.toStringAsFixed(3)} Hz\n'
+                  '试切后与视频：${VideoRefreshMatch.describe(widget.probe, refreshHz: applied)}'),
         if (trialActive || trialStatus == 'restore_failed')
           TextButton(
             onPressed: trialCommand ? null : _restoreTrial,

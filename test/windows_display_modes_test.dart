@@ -115,13 +115,23 @@ void main() {
     var starts = 0;
     var restores = 0;
     var reads = 0;
+    var active = false;
     messenger.setMockMethodCallHandler(channel, (call) async {
       switch (call.method) {
         case 'readDisplayModes':
           reads++;
+          if (active) {
+            return {
+              ...desktop,
+              'currentHz': 60,
+              'rateNumerator': 60000,
+              'rateDenominator': 1001,
+            };
+          }
           return {...desktop, 'rateNumerator': 120, 'rateDenominator': 1};
         case 'beginDisplayTrial':
           starts++;
+          active = true;
           expect(call.arguments, {
             'width': 3840,
             'height': 2160,
@@ -133,6 +143,7 @@ void main() {
           return 'active';
         case 'restoreDisplayTrial':
           restores++;
+          active = false;
           return 'restored';
         default:
           fail('Unexpected call: ${call.method}');
@@ -162,10 +173,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(starts, 1);
     expect(find.text('试切中，约 12 秒后恢复原模式。'), findsOneWidget);
+    expect(find.textContaining('试切后输出模式时序：59.940 Hz'), findsOneWidget);
+    expect(find.textContaining('试切后输出模式时序：60.000 Hz'), findsNothing);
     await tester.tap(find.text('立即恢复'));
     await tester.pumpAndSettle();
     expect(restores, 1);
-    expect(reads, 2);
+    expect(reads, 3);
+    expect(find.textContaining('试切后输出模式时序'), findsNothing);
     expect(find.text('已恢复并核对原模式。'), findsOneWidget);
   });
 }

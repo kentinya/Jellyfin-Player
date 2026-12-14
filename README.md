@@ -1,6 +1,6 @@
 # Jellyfin Cinema — Windows Jellyfin player
 
-A Windows-first Flutter/Jellyfin client for films, TV series and music. This repository contains source code. The 1.0.0 version in the validation branch is a build target, not a published release.
+A Windows-first Flutter/Jellyfin client for films, TV series and music. Source archives and Windows packages are published from version tags on the repository's Releases page.
 
 ## Build on Windows
 
@@ -23,7 +23,7 @@ Expected outputs **only after a successful Windows build**:
 - `dist/Jellyfin-Cinema-1.0.0-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
 - `dist/SHA256SUMS.txt` — actual SHA-256 checksums of produced packages.
 
-GitHub Actions validates Windows builds. Packages are uploaded only on a manual run with **Upload candidate packages after checks** enabled. A workflow artifact is not a GitHub Release.
+Publishing a GitHub Release with a version tag (for example `v1.0.0`) automatically builds the tagged Windows x64 source and attaches the verified Setup EXE, portable ZIP, and `SHA256SUMS.txt`. For a Release that already exists, run the **Windows installer build** workflow on `main` with its tag in `release_tag`. The workflow does not overwrite differing existing files. Ordinary push and PR builds do not publish packages.
 
 ## Jellyfin authentication compatibility
 

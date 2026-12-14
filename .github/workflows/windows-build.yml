@@ -1,4 +1,4 @@
-name: Windows installer build (release candidate)
+name: Windows installer build
 on:
   workflow_dispatch:
     inputs:
@@ -6,6 +6,12 @@ on:
         description: Upload candidate packages after checks
         type: boolean
         default: false
+      release_tag:
+        description: Add Windows packages to an existing published version tag (for example v1.0.0)
+        type: string
+        default: ''
+  release:
+    types: [published]
   push:
     branches: [main, fix/jellyfin-modern-auth-header, "refactor/rc9-playback-reporting"]
   pull_request:
@@ -16,8 +22,20 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
     steps:
+      - name: Validate release target
+        if: env.RELEASE_TAG != ''
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$') {
+            throw 'Release tag must be vMAJOR.MINOR.PATCH, optionally with a prerelease suffix.'
+          }
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
+          persist-credentials: false
       - name: Ensure unzip is available for Flutter SDK setup
         shell: bash
         run: |
@@ -86,6 +104,9 @@ jobs:
           $semver = $Matches[1]
           $build = $Matches[3]
           $displayVersion = $semver + $Matches[2]
+          if ($env:RELEASE_TAG -and $env:RELEASE_TAG -cne "v$displayVersion") {
+            throw "Release tag $env:RELEASE_TAG does not match package version $displayVersion"
+          }
           $stem = "dist/Jellyfin-Cinema-$displayVersion-Windows-x64"
           foreach ($file in @("$stem-portable.zip", "$stem-Setup.exe")) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing versioned package: $file" }
@@ -98,7 +119,7 @@ jobs:
           Write-Host "Verified version $actual and both $displayVersion package filenames."
           "value=$displayVersion+$build" >> $env:GITHUB_OUTPUT
       - name: Upload Windows installer and portable package
-        if: github.event_name == 'workflow_dispatch' && inputs.upload_packages
+        if: env.RELEASE_TAG == '' && github.event_name == 'workflow_dispatch' && inputs.upload_packages
         uses: actions/upload-artifact@v4
         with:
           name: Jellyfin-Cinema-${{ steps.version.outputs.value }}-Windows-x64-${{ github.run_number }}
@@ -107,6 +128,42 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
+      - name: Stage verified packages for the Release
+        if: env.RELEASE_TAG != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+  publish-windows:
+    name: Attach verified Windows assets to GitHub Release
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: windows-release-${{ github.event.release.tag_name || inputs.release_tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows-x64
+          path: release-assets
+      - name: Verify and upload missing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: python3 tool/publish_windows_release.py
   jellyfin-live:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/1.0-validation'
     name: Jellyfin 12.4 live protocol smoke

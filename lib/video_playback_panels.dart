@@ -9,6 +9,7 @@ import 'track_labels.dart';
 import 'video_audio_timing.dart';
 import 'video_audio_device.dart';
 import 'video_chroma_scaling.dart';
+import 'video_chapters.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
 import 'video_downscaling.dart';
@@ -206,6 +207,37 @@ Widget buildPlaybackOutputPanel(
                 onTap: () => Navigator.pop(ctx, device)),
         ]);
 
+Widget buildPlaybackChapterPanel(
+  BuildContext ctx, {
+  required Future<List<VideoChapter>> chapters,
+  required Duration position,
+  required String Function(Duration) format,
+}) =>
+    FutureBuilder<List<VideoChapter>>(
+      future: chapters,
+      builder: (context, snapshot) {
+        final items = snapshot.data ?? const <VideoChapter>[];
+        final selected = items.lastIndexWhere((item) => item.start <= position);
+        return _trackSheet(ctx, title: '章节', subtitle: '当前片源 · 跳转到章节开头',
+            children: [
+              if (snapshot.connectionState == ConnectionState.waiting)
+                const ListTile(title: Text('正在读取章节…'))
+              else if (items.isEmpty)
+                const ListTile(title: Text('当前片源没有可读取的章节')),
+              for (var i = 0; i < items.length; i++)
+                ListTile(
+                  leading: Icon(i == selected
+                      ? Icons.play_circle_outline
+                      : Icons.bookmark_border),
+                  title: Text(items[i].title),
+                  trailing: Text(format(items[i].start)),
+                  selected: i == selected,
+                  onTap: () => Navigator.pop(ctx, items[i].start),
+                ),
+            ]);
+      },
+    );
+
 Widget buildPlaybackSettingsPanel(
   BuildContext ctx, {
   required double currentRate,
@@ -216,8 +248,16 @@ Widget buildPlaybackSettingsPanel(
   bool showPcmRecovery = false,
   bool showAudioDiagnostic = false,
   bool showAudioTiming = false,
+  bool showChapters = false,
 }) =>
     _trackSheet(ctx, title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
+      if (showChapters)
+        ListTile(
+          leading: const Icon(Icons.bookmarks_outlined),
+          title: const Text('章节'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.pop(ctx, 'chapters'),
+        ),
       if (showPictureSettings)
         ListTile(
             leading: const Icon(Icons.tune_rounded),

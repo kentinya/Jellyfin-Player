@@ -37,6 +37,7 @@ import 'video_playback_chrome.dart';
 import 'video_playback_host.dart';
 import 'video_playback_loading.dart';
 import 'video_playback_panels.dart';
+import 'video_chapters.dart';
 import 'video_playback_reporting.dart';
 import 'video_playback_session.dart';
 import 'video_tone_mapping.dart';
@@ -1627,6 +1628,24 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  bool get _canReadChapters => canControl && !activeItem.isAudio &&
+      !usingTranscode && playbackOffset == Duration.zero &&
+      player.state.duration > Duration.zero && player.platform is NativePlayer;
+
+  Future<void> _showChapters() async {
+    final engine = player.platform;
+    if (!_canReadChapters || engine is! NativePlayer) return;
+    final attempt = _entryAttempt;
+    bool current() => _currentEntry(attempt) && _canReadChapters;
+    final chapters = VideoChapter.read(engine.getProperty,
+        duration: player.state.duration, isCurrent: current);
+    final position = player.state.position;
+    final target = await _sidePanel<Duration>(Builder(builder: (ctx) =>
+      buildPlaybackChapterPanel(ctx, chapters: chapters, position: position,
+        format: _format)));
+    if (target != null && current()) await _seekTo(target);
+  }
+
   Future<void> _showSettings() async {
     if (!canControl) return;
     final settingsAttempt = _entryAttempt;
@@ -1642,6 +1661,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         showPcmRecovery: windowsVideoAudio,
         showAudioDiagnostic: windowsVideoAudio,
         showAudioTiming: windowsVideoAudio,
+        showChapters: _canReadChapters,
       )));
     if (choice == null || !mounted || !canControl) return;
     if (choice.startsWith('rate:')) {
@@ -1654,6 +1674,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       await _copyAudioDiagnostic(settingsAttempt);
     } else if (choice == 'audio-timing') {
       await _showAudioTiming(settingsAttempt);
+    } else if (choice == 'chapters') {
+      if (_currentEntry(settingsAttempt)) await _showChapters();
     } else if (choice == 'output') {
       await _chooseAudioOutput();
     } else if (choice == 'picture-center') {

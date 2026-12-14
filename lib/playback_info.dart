@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 // Keep Material API consistent with the rest of the current Flutter app.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -18,6 +19,7 @@ import 'video_delivery.dart';
 import 'video_picture_geometry.dart';
 import 'video_refresh_match.dart';
 import 'video_stutter_sample.dart';
+import 'windows_display_modes.dart';
 
 /// Runtime readings come from the active mpv instance, never inferred from
 /// configured preferences or original-file metadata.
@@ -454,6 +456,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('系统报告的刷新率', _number('display-fps', 'Hz', decimals: 3)),
           _line('刷新率匹配（按标称帧率与倍速）',
               VideoRefreshMatch.describe(probe)),
+          if (Platform.isWindows) const WindowsDisplayModesReadout(),
           _line('屏幕实际信号', '未验证（渲染目标不等于显示链路信号）'),
           _line('音频输出后端', _read('current-ao')),
           _line('指定音频设备', _requestedAudioDevice),

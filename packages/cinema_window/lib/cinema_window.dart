@@ -17,6 +17,10 @@ class CinemaWindow {
 
   static Future<void> hideToTray() => _channel.invokeMethod<void>('hideToTray');
 
+  /// A snapshot of the visible window's monitor, not a mode-change request.
+  static Future<Map<String, Object?>?> readDisplayModes() =>
+      _channel.invokeMapMethod<String, Object?>('readDisplayModes');
+
   static void onTrayExit(Future<void> Function()? onExit) {
     _channel.setMethodCallHandler(onExit == null
         ? null

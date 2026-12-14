@@ -5,6 +5,7 @@
 #include <flutter/standard_method_codec.h>
 #include <memory>
 
+#include "native_display_modes.h"
 #include "native_fullscreen.h"
 #include "native_tray.h"
 
@@ -21,7 +22,8 @@ class CinemaWindowPlugin : public flutter::Plugin {
         [this](const auto& call, auto result) {
           const auto method = call.method_name();
           if (method != "isFullScreen" && method != "setFullScreen" &&
-              method != "setForeground" && method != "hideToTray") {
+              method != "setForeground" && method != "hideToTray" &&
+              method != "readDisplayModes") {
             result->NotImplemented();
             return;
           }
@@ -30,6 +32,23 @@ class CinemaWindowPlugin : public flutter::Plugin {
                            : nullptr;
           if (!hwnd || !IsWindow(hwnd)) {
             result->Error("window_unavailable", "Flutter root HWND unavailable");
+            return;
+          }
+          if (method == "readDisplayModes") {
+            const auto snapshot = cinema::ReadDisplayModes(hwnd);
+            if (!snapshot) {
+              result->Error("display_unavailable", "Cannot read display modes");
+              return;
+            }
+            flutter::EncodableList rates;
+            for (const auto hz : snapshot->other_rates) rates.emplace_back(hz);
+            using Value = flutter::EncodableValue;
+            result->Success(Value(flutter::EncodableMap{
+                {Value("width"), Value(snapshot->width)},
+                {Value("height"), Value(snapshot->height)},
+                {Value("currentHz"), Value(snapshot->current_hz)},
+                {Value("otherHz"), Value(rates)},
+            }));
             return;
           }
           if (method == "hideToTray") {

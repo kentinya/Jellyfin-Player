@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -55,12 +56,28 @@ def verify_uninstalled(installed, seconds=15):
         time.sleep(0.25)
 
 
+def remove_temp_tree(root, seconds=15):
+    # Inno's detached cleanup process can still hold the uninstall log open
+    # after the application files disappear. Retry only Windows sharing locks.
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            shutil.rmtree(root)
+            return
+        except PermissionError as error:
+            if (getattr(error, "winerror", None) not in {32, 33}
+                    or time.monotonic() >= deadline):
+                raise
+            time.sleep(0.25)
+
+
 def smoke(dist, release, runner_temp):
     installers = sorted(dist.glob("*-Setup.exe"))
     if len(installers) != 1:
         raise ValueError(f"Expected one setup EXE, found: {installers}")
     # Deliberately include a space to exercise command line quoting.
-    with tempfile.TemporaryDirectory(prefix="Jellyfin installer ", dir=runner_temp) as temp:
+    with tempfile.TemporaryDirectory(prefix="Jellyfin installer ", dir=runner_temp,
+                                     ignore_cleanup_errors=True) as temp:
         root = Path(temp)
         installed = root / "player"
         logs = [root / "setup.log", root / "uninstall.log"]
@@ -73,9 +90,14 @@ def smoke(dist, release, runner_temp):
         except Exception:
             for log in logs:
                 if log.is_file():
-                    tail = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()[-25:]
-                    print(f"{log.name}:\n" + "\n".join(tail), flush=True)
+                    try:
+                        tail = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()[-25:]
+                    except OSError as error:
+                        print(f"{log.name} unavailable: {error}", flush=True)
+                    else:
+                        print(f"{log.name}:\n" + "\n".join(tail), flush=True)
             raise
+        remove_temp_tree(root)
     print(f"Installed {count} files matching the compiled bundle; uninstall removed them all.")
 
 

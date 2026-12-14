@@ -2,8 +2,9 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from smoke_windows_installer import verify_install, verify_uninstalled
+from smoke_windows_installer import remove_temp_tree, verify_install, verify_uninstalled
 from verify_windows_bundle import REQUIRED
 
 
@@ -48,3 +49,28 @@ class InstallerSmokeTest(unittest.TestCase):
             verify_uninstalled(self.installed, seconds=0)
         shutil.rmtree(self.installed)
         verify_uninstalled(self.installed, seconds=0)
+
+    def test_retries_a_transient_windows_cleanup_lock(self):
+        lock = PermissionError("uninstall.log is still open")
+        lock.winerror = 32
+        with patch("smoke_windows_installer.shutil.rmtree", side_effect=[lock, None]) as rm, \
+                patch("smoke_windows_installer.time.sleep") as wait:
+            remove_temp_tree(self.installed)
+        self.assertEqual(rm.call_count, 2)
+        wait.assert_called_once()
+
+    def test_does_not_ignore_a_persistent_windows_cleanup_lock(self):
+        lock = PermissionError("uninstall.log is still open")
+        lock.winerror = 32
+        with patch("smoke_windows_installer.shutil.rmtree", side_effect=lock) as rm:
+            with self.assertRaises(PermissionError):
+                remove_temp_tree(self.installed, seconds=0)
+        rm.assert_called_once()
+
+    def test_does_not_retry_other_permission_errors(self):
+        error = PermissionError("access denied")
+        error.winerror = 5
+        with patch("smoke_windows_installer.shutil.rmtree", side_effect=error) as rm:
+            with self.assertRaises(PermissionError):
+                remove_temp_tree(self.installed)
+        rm.assert_called_once()

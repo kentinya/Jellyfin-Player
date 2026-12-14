@@ -456,7 +456,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('系统报告的刷新率', _number('display-fps', 'Hz', decimals: 3)),
           _line('刷新率匹配（按标称帧率与倍速）',
               VideoRefreshMatch.describe(probe)),
-          if (Platform.isWindows) const WindowsDisplayModesReadout(),
+          if (Platform.isWindows) WindowsDisplayModesReadout(probe: probe),
           _line('屏幕实际信号', '未验证（渲染目标不等于显示链路信号）'),
           _line('音频输出后端', _read('current-ao')),
           _line('指定音频设备', _requestedAudioDevice),

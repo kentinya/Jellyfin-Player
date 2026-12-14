@@ -43,12 +43,19 @@ class CinemaWindowPlugin : public flutter::Plugin {
             flutter::EncodableList rates;
             for (const auto hz : snapshot->other_rates) rates.emplace_back(hz);
             using Value = flutter::EncodableValue;
-            result->Success(Value(flutter::EncodableMap{
+            flutter::EncodableMap readings{
                 {Value("width"), Value(snapshot->width)},
                 {Value("height"), Value(snapshot->height)},
                 {Value("currentHz"), Value(snapshot->current_hz)},
                 {Value("otherHz"), Value(rates)},
-            }));
+            };
+            if (snapshot->signal_rate) {
+              readings.emplace(Value("rateNumerator"),
+                               Value(static_cast<int64_t>(snapshot->signal_rate->Numerator)));
+              readings.emplace(Value("rateDenominator"),
+                               Value(static_cast<int64_t>(snapshot->signal_rate->Denominator)));
+            }
+            result->Success(Value(readings));
             return;
           }
           if (method == "hideToTray") {

@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_universal_player/playback_probe.dart';
 import 'package:jellyfin_universal_player/windows_display_modes.dart';
 
 void main() {
@@ -36,6 +37,20 @@ void main() {
     expect(WindowsDisplayModes.fromNative(null), isNull);
   });
 
+  test('missing or invalid timing does not turn a nominal mode into timing',
+      () {
+    for (final fields in [
+      <String, Object?>{},
+      {'rateNumerator': 24000},
+      {'rateNumerator': 24000, 'rateDenominator': 0},
+      {'rateNumerator': '24000', 'rateDenominator': 1001},
+    ]) {
+      final result = WindowsDisplayModes.fromNative({...desktop, ...fields})!;
+      expect(result.currentHz, 120);
+      expect(result.signalHz, isNull);
+    }
+  });
+
   testWidgets('reads only on demand; retry replaces or clears old results',
       (tester) async {
     const channel = MethodChannel('jellyfin_cinema/native_window');
@@ -47,7 +62,7 @@ void main() {
       expect(call.arguments, isNull);
       switch (++reads) {
         case 1:
-          return desktop;
+          return {...desktop, 'rateNumerator': 120000, 'rateDenominator': 1001};
         case 2:
           return {
             'width': 1920,
@@ -61,19 +76,29 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-    await tester.pumpWidget(
-        const MaterialApp(home: Scaffold(body: WindowsDisplayModesReadout())));
+    await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+            body: WindowsDisplayModesReadout(
+                probe: PlaybackProbe({
+      'container-fps': '23.976',
+      'speed': '1',
+      'display-fps': '120',
+    })))));
     expect(reads, 0);
     await tester.tap(find.text('读取当前屏幕模式'));
     await tester.pumpAndSettle();
     expect(find.text('读取时：3840 × 2160 · 120 Hz'), findsOneWidget);
     expect(find.text('同分辨率的其他标称档位：24 Hz、60 Hz'), findsOneWidget);
+    expect(find.text('Windows 输出模式时序：119.880 Hz'), findsOneWidget);
+    expect(find.text('此模式与视频：5× 整数倍匹配'), findsOneWidget);
 
     await tester.tap(find.text('重新读取当前屏幕模式'));
     await tester.pumpAndSettle();
     expect(find.text('读取时：3840 × 2160 · 120 Hz'), findsNothing);
     expect(find.text('读取时：1920 × 1080 · 60 Hz'), findsOneWidget);
     expect(find.text('未枚举到同分辨率的其他刷新率'), findsOneWidget);
+    expect(find.text('Windows 输出模式时序：未读取'), findsOneWidget);
+    expect(find.text('此模式与视频：5× 整数倍匹配'), findsNothing);
 
     await tester.tap(find.text('重新读取当前屏幕模式'));
     await tester.pumpAndSettle();

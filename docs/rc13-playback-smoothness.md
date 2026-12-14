@@ -10,6 +10,8 @@
 
 Windows 同一面板的「读取当前屏幕模式」按窗口主要所在的显示器读取一次。用 [Win32 EnumDisplaySettingsW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsw) 枚举与当前桌面分辨率、色深和扫描标志相同的整数刷新率档位，和 mpv 的小数刷新率读数分开显示。整数档不保证可独立选取 23.976 / 24 Hz，不证明 HDR 状态或 HDMI 时序。不切换系统模式；把窗口拖到另一块屏后可重新读取核对。
 
+如果 Windows 的 [活动显示路径](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-querydisplayconfig) 可唯一定位并报告有效输出时序，还会显示当前模式的小数刷新率并与当前影片匹配。使用目标模式的垂直同步频率分数，只在读取时采样，不作为 VRR 实时读数。镜像、多目标、隔行或读取不完整时保留整数档但不推算小数。可在 Windows 高级显示中对照当前模式；用 23.976 fps 片源区分 23.976 Hz（1×）和 24.000 Hz（接近 1×）。
+
 ## 区分缓冲与丢帧（只读）
 
 播放中按 I，在「播放性能」看「缓冲等待」「新增渲染丢帧」「新增解码丢帧」。缓冲等待使用 mpv 的 `paused-for-cache`，仅在等待时显示可用的缓冲百分比。它不归因到网络、服务器或磁盘。新增丢帧是面板两次采样间的增量，不是累计数；刚打开面板、内核未报告、切片源、拖动进度附近或计数回落时不猜。短于采样间隔的缓冲可能没被捕获；零新增不等于没有其他卡顿。

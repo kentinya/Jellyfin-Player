@@ -7,6 +7,7 @@
 #include <cwchar>
 #include <optional>
 #include <set>
+#include <vector>
 
 namespace cinema {
 
@@ -15,6 +16,7 @@ struct NativeDisplayModes {
   int32_t height;
   int32_t current_hz;
   std::set<int32_t> other_rates;
+  std::optional<DISPLAYCONFIG_RATIONAL> signal_rate;
 };
 
 inline bool ReadMode(const wchar_t* device, DWORD index, DEVMODEW& mode) {
@@ -26,6 +28,61 @@ inline bool ReadMode(const wchar_t* device, DWORD index, DEVMODEW& mode) {
 inline bool SameDesktopShape(const DEVMODEW& a, const DEVMODEW& b) {
   return a.dmPelsWidth == b.dmPelsWidth && a.dmPelsHeight == b.dmPelsHeight &&
          a.dmBitsPerPel == b.dmBitsPerPel && a.dmDisplayFlags == b.dmDisplayFlags;
+}
+
+// CCD names the same desktop source as MONITORINFOEX. If that source
+// drives multiple targets (clone mode), don't choose a target arbitrarily.
+inline std::optional<DISPLAYCONFIG_RATIONAL> ReadSignalRate(
+    const wchar_t* device) {
+  constexpr UINT32 flags = QDC_ONLY_ACTIVE_PATHS;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    UINT32 path_count = 0, mode_count = 0;
+    if (GetDisplayConfigBufferSizes(flags, &path_count, &mode_count) !=
+            ERROR_SUCCESS ||
+        path_count == 0 || mode_count == 0 || path_count > 4096 ||
+        mode_count > 8192) {
+      return std::nullopt;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+    const LONG status = QueryDisplayConfig(flags, &path_count, paths.data(),
+                                           &mode_count, modes.data(), nullptr);
+    if (status == ERROR_INSUFFICIENT_BUFFER) continue;
+    if (status != ERROR_SUCCESS) return std::nullopt;
+
+    const DISPLAYCONFIG_PATH_TARGET_INFO* target = nullptr;
+    for (UINT32 i = 0; i < path_count; ++i) {
+      const auto& path = paths[i];
+      DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+      source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+      source.header.size = static_cast<UINT32>(sizeof(source));
+      source.header.adapterId = path.sourceInfo.adapterId;
+      source.header.id = path.sourceInfo.id;
+      if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) {
+        return std::nullopt;
+      }
+      if (std::wcscmp(device, source.viewGdiDeviceName) != 0) continue;
+      if (target) return std::nullopt;
+      target = &path.targetInfo;
+    }
+
+    // No virtual-mode flag was requested, so this is the full modeInfoIdx.
+    if (!target || !target->targetAvailable ||
+        target->modeInfoIdx >= mode_count) {
+      return std::nullopt;
+    }
+    const auto& mode = modes[target->modeInfoIdx];
+    if (mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_TARGET ||
+        mode.id != target->id ||
+        mode.adapterId.HighPart != target->adapterId.HighPart ||
+        mode.adapterId.LowPart != target->adapterId.LowPart) {
+      return std::nullopt;
+    }
+    const auto rate = mode.targetMode.targetVideoSignalInfo.vSyncFreq;
+    if (rate.Numerator == 0 || rate.Denominator == 0) return std::nullopt;
+    return rate;
+  }
+  return std::nullopt;
 }
 
 // On-demand snapshot of the monitor with the largest window intersection.
@@ -46,7 +103,7 @@ inline std::optional<NativeDisplayModes> ReadDisplayModes(HWND hwnd) {
   NativeDisplayModes result{static_cast<int32_t>(current.dmPelsWidth),
                             static_cast<int32_t>(current.dmPelsHeight),
                             static_cast<int32_t>(current.dmDisplayFrequency),
-                            {}};
+                            {}, std::nullopt};
   // Mode zero initializes the Win32 enumeration cache. A bounded read avoids
   // showing a partial list if an unusual driver never ends enumeration.
   constexpr DWORD kMaxModes = 4096;
@@ -64,6 +121,9 @@ inline std::optional<NativeDisplayModes> ReadDisplayModes(HWND hwnd) {
     }
   }
 
+  if (finished && (current.dmDisplayFlags & DM_INTERLACED) == 0) {
+    result.signal_rate = ReadSignalRate(info.szDevice);
+  }
   DEVMODEW confirmed{};
   MONITORINFOEXW after{};
   after.cbSize = static_cast<DWORD>(sizeof(after));

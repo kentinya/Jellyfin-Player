@@ -3,9 +3,9 @@ import 'playback_probe.dart';
 /// Compares configured display refresh with nominal stream timing. This is
 /// not a measurement of frame presentation, judder, or the HDMI signal.
 abstract final class VideoRefreshMatch {
-  static String describe(PlaybackProbe probe) {
+  static String describe(PlaybackProbe probe, {double? refreshHz}) {
     final source = _positive(probe, 'container-fps');
-    final refresh = _positive(probe, 'display-fps');
+    final refresh = refreshHz ?? _positive(probe, 'display-fps');
     final speed = _positive(probe, 'speed');
     if (source == null || refresh == null || speed == null) return '未确认';
     final estimate = _positive(probe, 'estimated-vf-fps');

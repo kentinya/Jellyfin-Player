@@ -39,6 +39,7 @@ import 'video_playback_loading.dart';
 import 'video_playback_panels.dart';
 import 'video_chapters.dart';
 import 'video_segments.dart';
+import 'video_secondary_subtitle.dart';
 import 'video_trickplay.dart';
 import 'video_playback_reporting.dart';
 import 'video_playback_session.dart';
@@ -997,15 +998,69 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       selectedId: selectedId,
       metadataPlan: usingTranscode ? null : plan,
       externalSubtitles: plan?.externalSubtitles ?? const [],
-      onSelect: player.setSubtitleTrack,
+      onSelect: _setMainSubtitle,
       onExternal: _loadExternalSubtitle,
     )));
   }
 
+  bool get _hasSecondarySubtitlePath => canControl && nativeSurface &&
+      !usingTranscode && !activeItem.isAudio && player.platform is NativePlayer;
+
+  Future<void> _setMainSubtitle(SubtitleTrack track) async {
+    final entry = _entryAttempt;
+    final engine = player.platform;
+    if (_hasSecondarySubtitlePath && engine is NativePlayer) {
+      // Changing the primary can make it identical to the secondary.
+      // Keep the existing primary selector authoritative.
+      await _setEngineProperty(VideoSecondarySubtitle.localProperty, 'no');
+    }
+    if (_currentEntry(entry) && canControl) await player.setSubtitleTrack(track);
+  }
+
+  Future<void> _showSecondarySubtitle(int entry) async {
+    final engine = player.platform;
+    bool current() => _currentEntry(entry) && _hasSecondarySubtitlePath;
+    if (engine is! NativePlayer || !current()) return;
+    const timeout = Duration(milliseconds: 600);
+    Future<String> read(String key) =>
+        engine.getProperty(key, waitForInitialization: false).timeout(timeout);
+    try {
+      final main = (await read('sid')).trim();
+      final selected = (await read(VideoSecondarySubtitle.property)).trim();
+      if (!current()) return;
+      if ((int.tryParse(main) ?? 0) <= 0 && selected == 'no') {
+        _showFeedback('请先选一条主字幕');
+        return;
+      }
+      final allowed = player.state.tracks.subtitle
+          .where((track) => VideoSecondarySubtitle.supported(track, main)).toList();
+      final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
+        buildSecondarySubtitlePanel(ctx, tracks: allowed, selectedId: selected)));
+      if (choice == null || !current()) return;
+      if (choice != 'no' && !player.state.tracks.subtitle.any(
+          (track) => track.id == choice && VideoSecondarySubtitle.supported(track, main))) {
+        return;
+      }
+      final verified = await VideoSecondarySubtitle.apply(choice,
+          current: current, read: read,
+          write: (key, value) => engine.setProperty(
+              key, value, waitForInitialization: false).timeout(timeout));
+      if (current()) {
+        _showFeedback(verified
+            ? (choice == 'no' ? '已关闭第二字幕' : '已启用第二字幕')
+            : '未确认第二字幕已应用');
+      }
+    } catch (_) {
+      if (current()) _showFeedback('无法读取或设置第二字幕');
+    }
+  }
+
   Future<void> _loadExternalSubtitle(ExternalSubtitle subtitle) async {
+    final entry = _entryAttempt;
     try {
       final content = await widget.api.downloadSubtitle(subtitle);
-      await player.setSubtitleTrack(SubtitleTrack.data(content, title: subtitle.label));
+      if (!_currentEntry(entry) || !canControl) return;
+      await _setMainSubtitle(SubtitleTrack.data(content, title: subtitle.label));
     } catch (e) {
       if (mounted) setState(() => error = '字幕加载失败：$e');
     }
@@ -1718,6 +1773,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         showAudioDiagnostic: windowsVideoAudio,
         showAudioTiming: windowsVideoAudio,
         showChapters: _canReadChapters,
+        showSecondarySubtitle: _hasSecondarySubtitlePath,
       )));
     if (choice == null || !mounted || !canControl) return;
     if (choice.startsWith('rate:')) {
@@ -1730,6 +1786,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       await _copyAudioDiagnostic(settingsAttempt);
     } else if (choice == 'audio-timing') {
       await _showAudioTiming(settingsAttempt);
+    } else if (choice == 'secondary-subtitle') {
+      await _showSecondarySubtitle(settingsAttempt);
     } else if (choice == 'chapters') {
       if (_currentEntry(settingsAttempt)) await _showChapters();
     } else if (choice == 'output') {

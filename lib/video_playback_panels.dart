@@ -238,6 +238,29 @@ Widget buildPlaybackChapterPanel(
       },
     );
 
+Widget buildSecondarySubtitlePanel(
+  BuildContext ctx, {
+  required List<SubtitleTrack> tracks,
+  required String selectedId,
+}) =>
+    _trackSheet(ctx, title: '第二字幕', subtitle: '仅当前片源 · 不替换主字幕', children: [
+      ListTile(
+        title: const Text('关闭第二字幕'),
+        selected: selectedId == 'no',
+        onTap: () => Navigator.pop(ctx, 'no'),
+      ),
+      if (tracks.isEmpty)
+        const ListTile(title: Text('没有可用的其他文本字幕轨道')),
+      for (final track in tracks)
+        ListTile(
+          title: Text(trackName(title: track.title, language: track.language,
+            fallback: '字幕轨道 ${track.id}')),
+          subtitle: Text('轨道 ${track.id}'),
+          selected: selectedId == track.id,
+          onTap: () => Navigator.pop(ctx, track.id),
+        ),
+    ]);
+
 Widget buildPlaybackSettingsPanel(
   BuildContext ctx, {
   required double currentRate,
@@ -249,8 +272,16 @@ Widget buildPlaybackSettingsPanel(
   bool showAudioDiagnostic = false,
   bool showAudioTiming = false,
   bool showChapters = false,
+  bool showSecondarySubtitle = false,
 }) =>
     _trackSheet(ctx, title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
+      if (showSecondarySubtitle)
+        ListTile(
+          leading: const Icon(Icons.subtitles_outlined),
+          title: const Text('第二字幕'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.pop(ctx, 'secondary-subtitle'),
+        ),
       if (showChapters)
         ListTile(
           leading: const Icon(Icons.bookmarks_outlined),

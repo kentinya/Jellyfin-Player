@@ -42,7 +42,8 @@ foreach ($line in Get-Content -LiteralPath $runtimePins -Encoding ascii) {
 if ($seen.Count -ne $expectedNames.Count) { throw 'Native DLL checksum list is incomplete' }
 $bundledNotices = Join-Path $release 'third_party/windows'
 New-Item -ItemType Directory -Path $bundledNotices -Force | Out-Null
-foreach ($name in @('GPL-3.0.txt', 'media_kit_hdr-MIT.txt',
+foreach ($name in @('GPL-3.0.txt', 'ANGLE-BSD-3-Clause.txt', 'zlib-1.2.12.txt',
+                    'media_kit_hdr-MIT.txt',
                     'media_kit_hdr_libs_windows-MIT.txt', 'runtime-sha256.txt')) {
   Copy-Item -LiteralPath (Join-Path $runtimeDir $name) -Destination $bundledNotices -Force
 }

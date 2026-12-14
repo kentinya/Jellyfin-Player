@@ -50,15 +50,18 @@ def prepare(base, media, password):
         raise ValueError(f"Expected a fresh test server, got info keys: {sorted(info)}")
     wait_for(lambda: request(base, "Startup/User"), "startup user endpoint")
     request(base, "Startup/User", post=True, body={"Name": USER, "Password": password})
+    # Add the library before completing the wizard. Otherwise the server's
+    # startup scan can race with the request to scan the newly created library.
+    query = urlencode({"name": "Cinema CI", "collectionType": "movies",
+                       "paths": media, "refreshLibrary": "false"})
+    request(base, "Library/VirtualFolders?" + query, post=True,
+            body={"LibraryOptions": {"EnableInternetProviders": False,
+                                     "EnableRealtimeMonitor": False}})
     request(base, "Startup/Complete", post=True)
     identity = request(base, "Users/AuthenticateByName", post=True,
                        body={"Username": USER, "Pw": password})
     token, user_id = identity["AccessToken"], identity["User"]["Id"]
-    query = urlencode({"name": "Cinema CI", "collectionType": "movies",
-                       "paths": media, "refreshLibrary": "true"})
-    request(base, "Library/VirtualFolders?" + query, post=True, token=token,
-            body={"LibraryOptions": {"EnableInternetProviders": False,
-                                     "EnableRealtimeMonitor": False}})
+    request(base, "Library/Refresh", post=True, token=token)
     items = urlencode({"UserId": user_id, "Recursive": "true",
                        "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
     def movie_ready():

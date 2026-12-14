@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:math';
 import 'dart:async';
+import 'dart:typed_data';
 import 'app_version.dart';
 import 'music_lyrics.dart';
 import 'track_labels.dart';
 import 'video_delivery.dart';
 import 'video_segments.dart';
+import 'video_trickplay.dart';
 import 'package:http/http.dart' as http;
 
 /// Typed models for Jellyfin's /Users/{id}/Items responses.
@@ -529,6 +531,55 @@ class JellyfinApi {
       if (seriesId != null) 'SeriesId': seriesId,
     });
     return _itemsFromResponse(data);
+  }
+
+  Future<TrickplayPreviewSource?> fetchTrickplay(
+      String itemId, String mediaSourceId) async {
+    final id = userId;
+    final guid = RegExp(r'^[0-9a-fA-F-]{32,36}$');
+    if (id == null || token == null ||
+        !guid.hasMatch(itemId) || !guid.hasMatch(mediaSourceId)) {
+      return null;
+    }
+    final requestHeaders = headers;
+    final capturedBase = baseUrl;
+    try {
+      final response = await _client.get(
+          endpoint('Users/$id/Items/$itemId', {'Fields': 'Trickplay'}),
+          headers: requestHeaders).timeout(const Duration(seconds: 5));
+      if (response.statusCode != 200) return null;
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      final layout = data is Map
+          ? TrickplayLayout.fromItem(data['Trickplay'], mediaSourceId)
+          : null;
+      if (layout == null) return null;
+      if (baseUrl != capturedBase || headers['Authorization'] != requestHeaders['Authorization']) return null;
+      final prefix = endpoint('Videos/$itemId/TrickPlay/${layout.width}');
+      Future<Uint8List?> load(int sheet) async {
+        if (headers['Authorization'] != requestHeaders['Authorization'] ||
+            baseUrl != capturedBase) {
+          return null;
+        }
+        final uri = prefix.replace(path: '${prefix.path}/$sheet.jpg',
+            queryParameters: {'MediaSourceId': mediaSourceId});
+        try {
+          final tile = await _client.get(uri, headers: requestHeaders)
+              .timeout(const Duration(seconds: 5));
+          final bytes = tile.bodyBytes;
+          if (tile.statusCode != 200 || bytes.length < 3 ||
+              bytes.length > 6 * 1024 * 1024 ||
+              bytes[0] != 255 || bytes[1] != 216 || bytes[2] != 255) {
+            return null;
+          }
+          return bytes;
+        } catch (_) {
+          return null;
+        }
+      }
+      return TrickplayPreviewSource(layout, load);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Optional item-scoped metadata. Older servers and unavailable providers

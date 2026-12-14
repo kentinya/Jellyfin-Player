@@ -39,6 +39,7 @@ import 'video_playback_loading.dart';
 import 'video_playback_panels.dart';
 import 'video_chapters.dart';
 import 'video_segments.dart';
+import 'video_trickplay.dart';
 import 'video_playback_reporting.dart';
 import 'video_playback_session.dart';
 import 'video_tone_mapping.dart';
@@ -117,7 +118,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _returning = false;
   bool _exitCover = false;
   int _entryAttempt = 0;
-  int? _segmentEntry;
+  int? _segmentEntry, _trickplayEntry;
+  TrickplayPreviewSource? _trickplay;
   List<VideoSegment> _segments = const [];
   Completer<void>? _entryReveal;
   late final _entryArtwork = NetworkImage(
@@ -834,6 +836,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         paused: !player.state.playing, playMethod: method);
       heartbeat ??= PlaybackReporter.heartbeat(_reportProgress);
       unawaited(_readSegments(entryAttempt));
+      unawaited(_readTrickplay(entryAttempt, selection));
     } catch (e) {
       rendererStarting = false;
       opening = false;
@@ -1632,6 +1635,20 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _readTrickplay(int entry, PlaybackPlan selected) async {
+    if (!_currentEntry(entry) || selected.item.isAudio || usingTranscode ||
+        playbackOffset != Duration.zero) {
+      return;
+    }
+    final preview = await widget.api.fetchTrickplay(
+        selected.item.id, selected.mediaSourceId);
+    if (preview == null || !_currentEntry(entry)) return;
+    setState(() {
+      _trickplayEntry = entry;
+      _trickplay = preview;
+    });
+  }
+
   bool get _canReadSegments => canControl && !activeItem.isAudio &&
       !usingTranscode && playbackOffset == Duration.zero &&
       sources.length == 1 && VideoSegment.sameItem(activeItem.id, plan?.mediaSourceId);
@@ -1830,6 +1847,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           fullscreen: cinemaFullscreen.value,
           timelineKey: ValueKey('${activeItem.id}:${plan?.mediaSourceId}:$usingTranscode:$playbackOffset'),
           timelineOffset: usingTranscode ? playbackOffset : Duration.zero,
+          trickplay: _trickplayEntry == _entryAttempt ? _trickplay : null,
           position: (stream: player.stream.position, initial: player.state.position),
           duration: (stream: player.stream.duration, initial: player.state.duration),
           playing: (stream: player.stream.playing, initial: player.state.playing),

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart' hide RepeatMode;
 import 'cinema_palette.dart';
 import 'playback_controls.dart';
 import 'queue_controller.dart';
+import 'video_trickplay.dart';
 
 class VideoPlaybackHeader extends StatelessWidget {
   const VideoPlaybackHeader({
@@ -107,6 +108,7 @@ class VideoPlaybackControlBar extends StatelessWidget {
     required this.onSettings,
     required this.onFullscreen,
     this.audioQueue,
+    this.trickplay,
   });
 
   final bool ready, canControl, isAudio, isEpisode, fullscreen;
@@ -133,6 +135,7 @@ class VideoPlaybackControlBar extends StatelessWidget {
       onSettings,
       onFullscreen;
   final PlaybackAudioQueueControls? audioQueue;
+  final TrickplayPreviewSource? trickplay;
 
   @override
   Widget build(BuildContext context) {
@@ -179,6 +182,7 @@ class VideoPlaybackControlBar extends StatelessWidget {
                     position: positionSnapshot.data ?? Duration.zero,
                     duration: durationSnapshot.data ?? Duration.zero,
                     offset: timelineOffset,
+                    trickplay: trickplay,
                     enabled: canControl,
                     format: format,
                     onScrubbing: onScrubbing,

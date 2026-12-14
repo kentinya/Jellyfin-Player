@@ -3,6 +3,8 @@ import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'video_trickplay.dart';
+
 bool canHideControls({required bool playing, required bool ready,
   required bool hasError, required bool held}) =>
     playing && ready && !hasError && !held;
@@ -41,20 +43,22 @@ class PlaybackTimeline extends StatefulWidget {
   final String Function(Duration) format;
   final ValueChanged<bool> onScrubbing;
   final ValueChanged<Duration> onSeek;
+  final TrickplayPreviewSource? trickplay;
   const PlaybackTimeline({super.key, required this.position, required this.duration,
     this.offset = Duration.zero, required this.enabled, required this.format,
-    required this.onScrubbing, required this.onSeek});
+    required this.onScrubbing, required this.onSeek, this.trickplay});
 
   @override
   State<PlaybackTimeline> createState() => _PlaybackTimelineState();
 }
 
 class _PlaybackTimelineState extends State<PlaybackTimeline> {
-  double? preview;
+  double? preview, hover;
 
   @override
   void didUpdateWidget(covariant PlaybackTimeline oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) hover = null;
     if ((!widget.enabled || widget.duration <= Duration.zero) && preview != null) {
       preview = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -78,10 +82,29 @@ class _PlaybackTimelineState extends State<PlaybackTimeline> {
         const Spacer(),
         Text(widget.format(end), style: const TextStyle(fontSize: 12, color: Colors.white70)),
       ]),
-      SliderTheme(data: SliderTheme.of(context).copyWith(
+      LayoutBuilder(builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final bubbleWidth = width < 164 ? width : 164.0;
+        final pointer = preview ?? hover;
+        final hoveredTime = pointer == null
+            ? null
+            : Duration(milliseconds: pointer.clamp(0, max).round()) + widget.offset;
+        return Stack(clipBehavior: Clip.none, children: [
+          MouseRegion(
+            onHover: enabled ? (event) {
+              final usable = width - 28;
+              if (usable > 0) {
+                setState(() {
+                hover = ((event.localPosition.dx - 14) / usable)
+                    .clamp(0.0, 1.0).toDouble() * max;
+              });
+              }
+            } : null,
+            onExit: (_) => setState(() => hover = null),
+            child: SliderTheme(data: SliderTheme.of(context).copyWith(
         trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 14)),
-        child: Slider(value: value, max: max, label: widget.format(time),
+        child: Slider(value: value, max: max,
           onChangeStart: enabled ? (v) {
             setState(() => preview = v);
             widget.onScrubbing(true);
@@ -100,6 +123,27 @@ class _PlaybackTimelineState extends State<PlaybackTimeline> {
             }
             widget.onScrubbing(false);
           } : null)),
+          ),
+          if (enabled && hoveredTime != null && width > 28)
+            Positioned(
+              bottom: 56,
+              left: (14 + (width - 28) * pointer!.clamp(0, max) / max -
+                      bubbleWidth / 2).clamp(0.0, width - bubbleWidth).toDouble(),
+              width: bubbleWidth,
+              child: IgnorePointer(child: Column(mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.trickplay case final source?)
+                    TrickplayPreview(source: source, time: hoveredTime, width: bubbleWidth),
+                  DecoratedBox(
+                    decoration: BoxDecoration(color: Colors.black87,
+                        borderRadius: BorderRadius.circular(6)),
+                    child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        child: Text(widget.format(hoveredTime), style: const TextStyle(fontSize: 12))),
+                  ),
+                ])),
+            ),
+        ]);
+      }),
     ]);
   }
 }

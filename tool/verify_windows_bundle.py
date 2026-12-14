@@ -13,6 +13,10 @@ REQUIRED = {
     "data/app.so",
     "data/flutter_assets/AssetManifest.bin",
     "THIRD_PARTY_NOTICES.md",
+    "third_party/windows/GPL-3.0.txt",
+    "third_party/windows/media_kit_hdr-MIT.txt",
+    "third_party/windows/media_kit_hdr_libs_windows-MIT.txt",
+    "third_party/windows/runtime-sha256.txt",
 }
 
 

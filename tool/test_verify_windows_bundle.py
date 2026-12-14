@@ -54,6 +54,20 @@ class BundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Portable file differs"):
             verify(self.dist, self.release)
 
+    def test_rejects_missing_runtime_license_from_both_bundle_and_zip(self):
+        name = "third_party/windows/GPL-3.0.txt"
+        (self.release / name).unlink()
+        self.archive(omit=name)
+        self.checksums()
+        with self.assertRaisesRegex(ValueError, r"missing required files: .*GPL-3[.]0"):
+            verify(self.dist, self.release)
+
+    def test_rejects_replaced_notice_with_fresh_archive_checksum(self):
+        self.archive(corrupt="third_party/windows/runtime-sha256.txt")
+        self.checksums()
+        with self.assertRaisesRegex(ValueError, r"Portable file differs: .*runtime-sha256"):
+            verify(self.dist, self.release)
+
     def test_rejects_missing_installer_entry(self):
         self.checksums(include_installer=False)
         with self.assertRaisesRegex(ValueError, "exactly one"):

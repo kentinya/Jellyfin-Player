@@ -47,7 +47,10 @@ Owner and date must be filled in for each tested build. **An unchecked item is a
 
 ## Publication
 
-- [ ] Dependencies and licenses reviewed.
+- [ ] Review the license and distribution plan for the application and all dependencies, including the combined libmpv distribution.
+- [ ] Make complete Corresponding Source available for the exact shipped libmpv build; verify all linked source revisions, patches and build inputs and link the verified source next to the release downloads.
+- [ ] Match the ANGLE archive's notices and Microsoft redistributable terms to the exact native files shipped.
+- [ ] Confirm the license texts and native DLL checksum manifest survive both portable packaging and installation. See [third-party notices](THIRD_PARTY_NOTICES.md).
 - [ ] Binary antivirus scan, publisher signature and Windows SmartScreen reputation plan.
 - [ ] Privacy and security review of token handling, network origins and logs.
 - [ ] Release notes, known limitations and support contact finalized.

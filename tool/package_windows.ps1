@@ -15,6 +15,37 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
 if ($versionLine -notmatch '^version:\s*([^+\s]+)\+(\d+)\s*$') { throw 'Invalid pubspec version' }
 $version = $Matches[1]
+# Keep the notice tied to the exact native DLLs actually being shipped.
+$runtimeDir = Join-Path (Get-Location) 'third_party/windows'
+$runtimePins = Join-Path $runtimeDir 'runtime-sha256.txt'
+$expectedNames = @('d3dcompiler_47.dll', 'libEGL.dll', 'libGLESv2.dll', 'libmpv-2.dll',
+                   'vk_swiftshader.dll', 'vulkan-1.dll', 'zlib.dll')
+$seen = @{}
+foreach ($line in Get-Content -LiteralPath $runtimePins -Encoding ascii) {
+  if ($line -notmatch '^([a-f0-9]{64})  ([a-zA-Z0-9_.-]+[.]dll)$') {
+    throw "Invalid native DLL checksum line: $line"
+  }
+  $expected = $Matches[1]
+  $name = $Matches[2]
+  if ($name -cnotin $expectedNames -or $seen.ContainsKey($name)) {
+    throw "Unexpected or duplicate native DLL checksum: $name"
+  }
+  $seen[$name] = $true
+  $path = Join-Path $release $name
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+    throw "Native DLL missing: $name"
+  }
+  if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $expected) {
+    throw "Native DLL differs from the documented build: $name. Review its origin and update the notices and checksum before packaging."
+  }
+}
+if ($seen.Count -ne $expectedNames.Count) { throw 'Native DLL checksum list is incomplete' }
+$bundledNotices = Join-Path $release 'third_party/windows'
+New-Item -ItemType Directory -Path $bundledNotices -Force | Out-Null
+foreach ($name in @('GPL-3.0.txt', 'media_kit_hdr-MIT.txt',
+                    'media_kit_hdr_libs_windows-MIT.txt', 'runtime-sha256.txt')) {
+  Copy-Item -LiteralPath (Join-Path $runtimeDir $name) -Destination $bundledNotices -Force
+}
 Copy-Item -LiteralPath (Join-Path (Get-Location) 'THIRD_PARTY_NOTICES.md') -Destination $release -Force
 $archive = Join-Path $out "Jellyfin-Cinema-$version-Windows-x64-portable.zip"
 if (Test-Path $archive) { Remove-Item $archive -Force }

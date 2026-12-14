@@ -83,7 +83,7 @@ jobs:
           if ($line -notmatch '^version:\s*([^\s]+)\s*$') { throw 'Invalid pubspec version' }
           "value=$($Matches[1])" >> $env:GITHUB_OUTPUT
       - name: Upload Windows installer and portable package
-        if: github.event_name != 'workflow_dispatch' || inputs.upload_packages
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_packages
         uses: actions/upload-artifact@v4
         with:
           name: Jellyfin-Cinema-${{ steps.version.outputs.value }}-Windows-x64-${{ github.run_number }}

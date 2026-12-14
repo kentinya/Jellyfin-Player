@@ -86,3 +86,26 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
+  jellyfin-live:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/1.0-validation'
+    name: Jellyfin 12.4 live protocol smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Install FFmpeg for the synthetic H.264/AAC fixture
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+      - name: Verify token restore, server resume, and direct media read
+        shell: bash
+        run: |
+          flutter pub get
+          bash tool/live_jellyfin/run.sh

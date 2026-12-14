@@ -17,6 +17,7 @@ Owner and date must be filled in for each tested build. **An unchecked item is a
 
 ## Jellyfin integration (record server version and any proxy)
 
+- [ ] Live Jellyfin 12.4 check accepts a token read through the build 98 session keys, confirms that a stale card is resumed at the server's reported position, and reads original MP4 bytes. It also checks picture-preset round trip against a test storage backend. This does not open the Windows renderer or test real Windows credential migration.
 - [ ] Correct credentials connect; invalid credentials show authentication error.
 - [ ] HTTP and HTTPS including reverse-proxy base paths tested. HTTPS certificate validation remains enabled.
 - [ ] Movie direct play, video transcode, resume position, progress report and stop report tested.

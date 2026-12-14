@@ -12,6 +12,7 @@ Owner and date must be filled in for each tested build. **An unchecked item is a
 - [ ] CI verifies both listed package hashes and checks that every portable file matches the compiled Release bundle.
 - [ ] Portable archive is unpacked on a clean Windows machine and starts with DLL/data directory included.
 - [ ] Windows CI runs a clean install in a temporary directory, verifies every installed application file against the build, and checks that uninstall leaves no files in that directory.
+- [ ] The validation workflow overwrites archived main build 98 (run 49075647516) in its registered directory, verifies the installed candidate, observes its window, and checks that a synthetic Windows profile file survives upgrade and uninstall. Refresh the archived baseline before its artifact expires. This does not exercise a real Jellyfin login or resume.
 - [ ] Installer launches, upgrades and uninstalls on a user machine; check shortcuts and that existing settings and Jellyfin login are preserved on upgrade.
 
 ## Jellyfin integration (record server version and any proxy)

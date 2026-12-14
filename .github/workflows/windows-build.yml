@@ -7,6 +7,7 @@ on:
     branches: [main]
 permissions:
   contents: read
+  actions: read
 jobs:
   windows:
     runs-on: windows-latest
@@ -49,6 +50,25 @@ jobs:
           python -m unittest discover -s tool -p test_smoke_windows_installer.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tool/smoke_windows_installer.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # Validate against the exact released-preview artifact, not a rebuild with new dependencies.
+      # Only on the 1.0 validation branch; replace the baseline before its artifact expires.
+      - name: Download archived Windows main build 98
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/1.0-validation'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49075647516
+          name: Jellyfin-Cinema-1.0.0-rc.9+18-Windows-x64-98
+          path: ${{ runner.temp }}/jellyfin-baseline-98
+      - name: Smoke-test Windows in-place upgrade and startup
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/1.0-validation'
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          python -m unittest discover -s tool -p test_smoke_windows_upgrade.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tool/smoke_windows_upgrade.py --baseline (Join-Path $env:RUNNER_TEMP 'jellyfin-baseline-98')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Read release version
         id: version

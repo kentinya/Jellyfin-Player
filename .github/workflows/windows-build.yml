@@ -35,6 +35,13 @@ jobs:
       - name: Verify package hashes
         shell: pwsh
         run: ./tool/verify_release.ps1
+      - name: Verify Windows distributable contents
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tool -p test_verify_windows_bundle.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tool/verify_windows_bundle.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Read release version
         id: version
         shell: pwsh

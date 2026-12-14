@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-Write-Host 'Jellyfin Cinema RC1 | Windows installer build'
+Write-Host 'Jellyfin Cinema | Windows installer build'
 if (-not $IsWindows -and $PSVersionTable.PSVersion.Major -ge 6) { throw 'This script requires Windows.' }
 & (Join-Path $PSScriptRoot 'tool/check_windows.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Validation/build failed.' }

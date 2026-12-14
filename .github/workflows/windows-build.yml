@@ -75,13 +75,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tool/smoke_windows_upgrade.py --baseline (Join-Path $env:RUNNER_TEMP 'jellyfin-baseline-98')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Read release version
+      - name: Verify Windows package and player version
         id: version
         shell: pwsh
         run: |
           $line = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
-          if ($line -notmatch '^version:\s*([^\s]+)\s*$') { throw 'Invalid pubspec version' }
-          "value=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          if ($line -notmatch '^version:\s*([0-9]+[.][0-9]+[.][0-9]+)(-[0-9A-Za-z.-]+)?[+]([0-9]+)\s*$') {
+            throw 'Invalid pubspec version'
+          }
+          $semver = $Matches[1]
+          $build = $Matches[3]
+          $displayVersion = $semver + $Matches[2]
+          $stem = "dist/Jellyfin-Cinema-$displayVersion-Windows-x64"
+          foreach ($file in @("$stem-portable.zip", "$stem-Setup.exe")) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing versioned package: $file" }
+          }
+          $exe = Get-Item -LiteralPath build/windows/x64/runner/Release/jellyfin_universal_player.exe
+          $vi = $exe.VersionInfo
+          $actual = "$($vi.FileMajorPart).$($vi.FileMinorPart).$($vi.FileBuildPart).$($vi.FilePrivatePart)"
+          $expected = "$semver.$build"
+          if ($actual -ne $expected) { throw "Windows player resource version $actual did not match $expected" }
+          Write-Host "Verified version $actual and both $displayVersion package filenames."
+          "value=$displayVersion+$build" >> $env:GITHUB_OUTPUT
       - name: Upload Windows installer and portable package
         if: github.event_name == 'workflow_dispatch' && inputs.upload_packages
         uses: actions/upload-artifact@v4

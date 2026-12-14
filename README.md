@@ -1,6 +1,6 @@
-# Jellyfin Cinema 1.0.0 RC9 — Windows release candidate
+# Jellyfin Cinema — Windows Jellyfin player
 
-A Windows-first Flutter/Jellyfin client focused on cinema-style browsing of films, TV series and music. This package carries forward the V0.9 implementation and adds build artifact verification and formal release gates. **It is source code, not a compiled or validated EXE.**
+A Windows-first Flutter/Jellyfin client for films, TV series and music. This repository contains source code. The 1.0.0 version in the validation branch is a build target, not a published release.
 
 ## Build on Windows
 
@@ -19,11 +19,11 @@ To package a **portable ZIP without the optional installer**, omit `-RequireInst
 Expected outputs **only after a successful Windows build**:
 
 - `build/windows/x64/runner/Release/` — full application directory including runtime DLLs and data.
-- `dist/Jellyfin-Cinema-1.0.0-rc.9-Windows-x64-portable.zip`
-- `dist/Jellyfin-Cinema-1.0.0-rc.9-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
+- `dist/Jellyfin-Cinema-1.0.0-Windows-x64-portable.zip`
+- `dist/Jellyfin-Cinema-1.0.0-Windows-x64-Setup.exe` — only when Inno Setup builds successfully.
 - `dist/SHA256SUMS.txt` — actual SHA-256 checksums of produced packages.
 
-GitHub Actions workflow: `.github/workflows/windows-build.yml`. Once committed to your GitHub repository, it can validate, build and upload the **candidate** portable archive; it does not publish a production release.
+GitHub Actions validates Windows builds. Packages are uploaded only on a manual run with **Upload candidate packages after checks** enabled. A workflow artifact is not a GitHub Release.
 
 ## Jellyfin authentication compatibility
 
@@ -46,7 +46,7 @@ The client advertises common codecs and containers supported by its bundled libm
 
 ## Not yet verified
 
-Flutter analyzer and tests, actual Windows builds, real Jellyfin playback and transcoding, 4K/HDR output, installer/uninstaller, antivirus scanning and signing. See `RELEASE_CHECKLIST.md` for required sign-off. A release-candidate version is **not** a promise of stability or device support.
+See the [release checklist](RELEASE_CHECKLIST.md) for outstanding Windows compatibility, device checks, third-party distribution review and signing. Automated install and playback-protocol tests do not certify HDR, HDMI or GPU behavior.
 
 ### Experimental Dolby Vision path (RC9)
 

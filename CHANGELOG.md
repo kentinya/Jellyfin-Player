@@ -1,5 +1,16 @@
 # Jellyfin Cinema changelog
 
+## 1.0.0 (unreleased)
+
+- Quick Connect and updated home, movie, and series views alongside account/password sign-in.
+- Original-first, original-only, and smooth-first playback strategies, clearer delivery diagnostics, and current-playback software decode recovery.
+- Improved first-frame startup, resume, episode switching and progress reporting.
+- Picture controls and presets for HDR mapping, scaling, chroma, debanding and dithering.
+- Optional WASAPI exclusive mode and HDMI passthrough, current-session audio device switching and audio diagnostics.
+- Cache and frame-drop diagnostics, audio-delay correction, high-bitrate cache option and an opt-in temporary Windows refresh-rate trial.
+- Jellyfin Trickplay thumbnails, chapters, manual intro/outro skipping and secondary text subtitles where supported.
+- Windows artifact, install, upgrade and Jellyfin protocol checks. See the [release checklist](RELEASE_CHECKLIST.md) and [third-party notices](THIRD_PARTY_NOTICES.md) before distribution.
+
 ## 1.0.0-rc.9
 
 - Single-click the video to show/hide controls; double-click to pause/resume. Fullscreen remains on its button and F/F11.

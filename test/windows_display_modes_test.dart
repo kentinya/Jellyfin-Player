@@ -106,4 +106,66 @@ void main() {
     expect(find.text('暂未读取到当前屏幕模式，可重新读取。'), findsOneWidget);
     expect(reads, 3);
   });
+
+  testWidgets('trial requires confirmation and reports verified restore',
+      (tester) async {
+    const channel = MethodChannel('jellyfin_cinema/native_window');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var starts = 0;
+    var restores = 0;
+    var reads = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'readDisplayModes':
+          reads++;
+          return {...desktop, 'rateNumerator': 120, 'rateDenominator': 1};
+        case 'beginDisplayTrial':
+          starts++;
+          expect(call.arguments, {
+            'width': 3840,
+            'height': 2160,
+            'currentHz': 120,
+            'targetHz': 60,
+          });
+          return 'active';
+        case 'displayTrialStatus':
+          return 'active';
+        case 'restoreDisplayTrial':
+          restores++;
+          return 'restored';
+        default:
+          fail('Unexpected call: ${call.method}');
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: WindowsDisplayModesReadout())));
+    await tester.tap(find.text('读取当前屏幕模式'));
+    await tester.pumpAndSettle();
+
+    Future<void> choose() async {
+      await tester.tap(find.text('试切刷新率 ▾'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('60 Hz 标称档'));
+      await tester.pumpAndSettle();
+    }
+
+    await choose();
+    expect(starts, 0);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(starts, 0);
+
+    await choose();
+    await tester.tap(find.text('开始试切'));
+    await tester.pumpAndSettle();
+    expect(starts, 1);
+    expect(find.text('试切中，约 12 秒后恢复原模式。'), findsOneWidget);
+    await tester.tap(find.text('立即恢复'));
+    await tester.pumpAndSettle();
+    expect(restores, 1);
+    expect(reads, 2);
+    expect(find.text('已恢复并核对原模式。'), findsOneWidget);
+  });
 }

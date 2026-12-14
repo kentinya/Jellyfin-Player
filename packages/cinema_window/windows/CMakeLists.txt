@@ -7,6 +7,7 @@ add_library(${PLUGIN_NAME} SHARED
   "cinema_window_plugin.cpp"
   "native_fullscreen.h"
   "native_display_modes.h"
+  "native_refresh_trial.h"
   "native_tray.h"
   "include/cinema_window/cinema_window_plugin_c_api.h"
 )

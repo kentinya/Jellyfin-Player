@@ -7,6 +7,7 @@
 
 #include "native_display_modes.h"
 #include "native_fullscreen.h"
+#include "native_refresh_trial.h"
 #include "native_tray.h"
 
 namespace {
@@ -21,9 +22,16 @@ class CinemaWindowPlugin : public flutter::Plugin {
     channel_->SetMethodCallHandler(
         [this](const auto& call, auto result) {
           const auto method = call.method_name();
+          using Value = flutter::EncodableValue;
+          if (method == "displayTrialStatus" || method == "restoreDisplayTrial") {
+            result->Success(Value(method == "displayTrialStatus"
+                                      ? trial_.status()
+                                      : trial_.Restore()));
+            return;
+          }
           if (method != "isFullScreen" && method != "setFullScreen" &&
               method != "setForeground" && method != "hideToTray" &&
-              method != "readDisplayModes") {
+              method != "readDisplayModes" && method != "beginDisplayTrial") {
             result->NotImplemented();
             return;
           }
@@ -34,6 +42,21 @@ class CinemaWindowPlugin : public flutter::Plugin {
             result->Error("window_unavailable", "Flutter root HWND unavailable");
             return;
           }
+          if (method == "beginDisplayTrial") {
+            const auto* args = call.arguments()
+                                   ? std::get_if<flutter::EncodableMap>(call.arguments())
+                                   : nullptr;
+            auto read_int = [args](const char* key) -> int32_t {
+              if (!args) return 0;
+              const auto it = args->find(Value(key));
+              if (it == args->end()) return 0;
+              const auto* value = std::get_if<int32_t>(&it->second);
+              return value ? *value : 0;
+            };
+            result->Success(Value(trial_.Begin(hwnd, read_int("width"),
+                read_int("height"), read_int("currentHz"), read_int("targetHz"))));
+            return;
+          }
           if (method == "readDisplayModes") {
             const auto snapshot = cinema::ReadDisplayModes(hwnd);
             if (!snapshot) {
@@ -42,7 +65,6 @@ class CinemaWindowPlugin : public flutter::Plugin {
             }
             flutter::EncodableList rates;
             for (const auto hz : snapshot->other_rates) rates.emplace_back(hz);
-            using Value = flutter::EncodableValue;
             flutter::EncodableMap readings{
                 {Value("width"), Value(snapshot->width)},
                 {Value("height"), Value(snapshot->height)},
@@ -97,6 +119,7 @@ class CinemaWindowPlugin : public flutter::Plugin {
   cinema::NativeFullscreen state_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   cinema::NativeTray tray_;
+  cinema::NativeRefreshTrial trial_;
 };
 
 }  // namespace

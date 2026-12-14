@@ -21,6 +21,25 @@ class CinemaWindow {
   static Future<Map<String, Object?>?> readDisplayModes() =>
       _channel.invokeMapMethod<String, Object?>('readDisplayModes');
 
+  static Future<String?> beginDisplayTrial({
+    required int width,
+    required int height,
+    required int currentHz,
+    required int targetHz,
+  }) =>
+      _channel.invokeMethod<String>('beginDisplayTrial', {
+        'width': width,
+        'height': height,
+        'currentHz': currentHz,
+        'targetHz': targetHz,
+      });
+
+  static Future<String?> displayTrialStatus() =>
+      _channel.invokeMethod<String>('displayTrialStatus');
+
+  static Future<String?> restoreDisplayTrial() =>
+      _channel.invokeMethod<String>('restoreDisplayTrial');
+
   static void onTrayExit(Future<void> Function()? onExit) {
     _channel.setMethodCallHandler(onExit == null
         ? null

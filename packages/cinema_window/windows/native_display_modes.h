@@ -30,9 +30,20 @@ inline bool SameDesktopShape(const DEVMODEW& a, const DEVMODEW& b) {
          a.dmBitsPerPel == b.dmBitsPerPel && a.dmDisplayFlags == b.dmDisplayFlags;
 }
 
+struct DisplaySignal {
+  DISPLAYCONFIG_RATIONAL rate;
+  LUID adapter;
+  UINT32 target;
+};
+
+inline bool SameTarget(const DisplaySignal& a, const DisplaySignal& b) {
+  return a.adapter.HighPart == b.adapter.HighPart &&
+         a.adapter.LowPart == b.adapter.LowPart && a.target == b.target;
+}
+
 // CCD names the same desktop source as MONITORINFOEX. If that source
 // drives multiple targets (clone mode), don't choose a target arbitrarily.
-inline std::optional<DISPLAYCONFIG_RATIONAL> ReadSignalRate(
+inline std::optional<DisplaySignal> ReadSignal(
     const wchar_t* device) {
   constexpr UINT32 flags = QDC_ONLY_ACTIVE_PATHS;
   for (int attempt = 0; attempt < 3; ++attempt) {
@@ -80,7 +91,7 @@ inline std::optional<DISPLAYCONFIG_RATIONAL> ReadSignalRate(
     }
     const auto rate = mode.targetMode.targetVideoSignalInfo.vSyncFreq;
     if (rate.Numerator == 0 || rate.Denominator == 0) return std::nullopt;
-    return rate;
+    return DisplaySignal{rate, target->adapterId, target->id};
   }
   return std::nullopt;
 }
@@ -122,7 +133,8 @@ inline std::optional<NativeDisplayModes> ReadDisplayModes(HWND hwnd) {
   }
 
   if (finished && (current.dmDisplayFlags & DM_INTERLACED) == 0) {
-    result.signal_rate = ReadSignalRate(info.szDevice);
+    const auto signal = ReadSignal(info.szDevice);
+    if (signal) result.signal_rate = signal->rate;
   }
   DEVMODEW confirmed{};
   MONITORINFOEXW after{};

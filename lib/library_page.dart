@@ -18,7 +18,6 @@ typedef LibraryRoute = Widget Function(JellyfinApi api, JellyfinItem item);
 typedef LibraryMusicAction = void Function(
     JellyfinApi api, JellyfinItem track, List<JellyfinItem> queue);
 
-const _bg = CinemaPalette.background;
 const _panel = CinemaPalette.panel;
 const _accent = CinemaPalette.accent;
 const _line = CinemaPalette.line;

@@ -250,8 +250,9 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                   )
                   .take(5)
                   .toList();
-              if (items.isEmpty)
+              if (items.isEmpty) {
                 return SizedBox(height: widget.heroHeaderInset);
+              }
               return Padding(
                 padding: const EdgeInsets.only(bottom: 18),
                 child: HomeFeaturedBanner(

@@ -1,6 +1,11 @@
 # Jellyfin Cinema changelog
 
-## 1.0.0 (unreleased)
+## 1.0.1
+
+- Give Home a full-width featured banner with floating navigation and Continue Watching beneath it. Keep movie sorting and filters in a separate poster view.
+- Add a dedicated music Now Playing page with large cover art, synchronized lyrics and an in-page playback queue. Click the bottom-bar artwork to open or collapse it; click a timed lyric to seek.
+
+## 1.0.0
 
 - Quick Connect and updated home, movie, and series views alongside account/password sign-in.
 - Original-first, original-only, and smooth-first playback strategies, clearer delivery diagnostics, and current-playback software decode recovery.

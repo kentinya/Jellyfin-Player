@@ -1,5 +1,10 @@
 # Jellyfin Cinema changelog
 
+## 1.0.2
+
+- Redesign video playback controls as a floating bar with centered playback and seek buttons, volume on the left, and episodes, audio tracks, subtitles and fullscreen on the right.
+- Keep timeline thumbnails, keyboard shortcuts and automatic hiding. The music player layout is unchanged.
+
 ## 1.0.1
 
 - Give Home a full-width featured banner with floating navigation and Continue Watching beneath it. Keep movie sorting and filters in a separate poster view.

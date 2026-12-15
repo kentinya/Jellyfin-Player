@@ -102,11 +102,13 @@ class JellyfinApiException implements Exception {
 class JellyfinApi {
   final http.Client _client;
   final String deviceId;
+  final String deviceLabel;
   Uri? _base;
   String? token, userId;
   String? serverName, username;
 
-  JellyfinApi({http.Client? client, String? deviceId})
+  JellyfinApi({http.Client? client, String? deviceId,
+    this.deviceLabel = 'Windows Desktop'})
       : _client = client ?? http.Client(),
         deviceId = deviceId ?? _generateDeviceId();
 
@@ -145,7 +147,7 @@ class JellyfinApi {
 
   String _clientIdentity({required bool includeToken}) => 'MediaBrowser ${[
     'Client="Jellyfin Cinema"',
-    'Device="Windows Desktop"',
+    'Device="$deviceLabel"',
     'DeviceId="$deviceId"',
     'Version="$appVersion"',
     if (includeToken && token != null) 'Token="$token"',
@@ -727,7 +729,8 @@ class JellyfinApi {
 
   Future<List<PlaybackPlan>> negotiateSources(JellyfinItem item, {
       bool forceVideoTranscode = false, bool directPlayOnly = false,
-      Duration? startAt, int? maxStreamingBitrate}) async {
+      Duration? startAt, int? maxStreamingBitrate,
+      Map<String, Object?>? deviceProfile}) async {
     if (maxStreamingBitrate != null && maxStreamingBitrate <= 0) {
       throw ArgumentError.value(maxStreamingBitrate, 'maxStreamingBitrate');
     }
@@ -754,7 +757,7 @@ class JellyfinApi {
         'EnableTranscoding': !directPlayOnly,
         'AllowVideoStreamCopy': !forceVideoTranscode,
         'AllowAudioStreamCopy': true,
-        'DeviceProfile': {
+        'DeviceProfile': deviceProfile ?? {
           'Name': 'Jellyfin Cinema · media_kit/libmpv',
           'MaxStreamingBitrate': cap ?? 200000000,
           'MaxStaticBitrate': cap ?? 200000000,

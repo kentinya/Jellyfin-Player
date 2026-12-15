@@ -13,30 +13,29 @@ class MusicLyricsView extends StatefulWidget {
     this.artist,
     this.album,
     this.artwork,
-    this.duration = Duration.zero,
-    this.playing = false,
-    this.togglePlayback,
-    this.previous,
-    this.next,
+    this.showingQueue,
+    this.queue,
+    this.queueCount = 0,
   });
   final String title;
   final String? artist, album;
   final Widget? artwork;
   final Future<List<MusicLyricLine>> Function() reload;
-  final Duration position, duration;
+  final Duration position;
   final ValueChanged<Duration>? seek;
-  final bool playing;
-  final VoidCallback? togglePlayback, previous, next;
+  final ValueNotifier<bool>? showingQueue;
+  final Widget? queue;
+  final int queueCount;
 
   @override
   State<MusicLyricsView> createState() => _MusicLyricsViewState();
 }
 
 class _MusicLyricsViewState extends State<MusicLyricsView> {
-  static const _accent = Color(0xFFD3C3FF);
-  static const _quiet = Color(0xFFB6AEC9);
-  static const _bright = Color(0xFFF7F3FF);
-  static const _rule = Color(0x277D6D9F);
+  static const _accent = Color(0xFFA8CDFF);
+  static const _quiet = Color(0xFF9EA9B8);
+  static const _bright = Color(0xFFF3F6FB);
+  static const _rule = Color(0x278393A7);
 
   late var _future = widget.reload();
   final _keys = <int, GlobalKey>{};
@@ -70,93 +69,124 @@ class _MusicLyricsViewState extends State<MusicLyricsView> {
   }
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-        minimum: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1160, maxHeight: 800),
-            child: FractionallySizedBox(
-              widthFactor: 1,
-              heightFactor: .92,
-              child: Material(
-                color: const Color(0xFF151320),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(28),
-                  side: const BorderSide(color: Color(0xFF413755)),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: DecoratedBox(
-                  decoration: const BoxDecoration(
-                    gradient: RadialGradient(
-                      colors: [
-                        Color(0xFF3E2A61),
-                        Color(0xFF211B32),
-                        Color(0xFF14121F)
-                      ],
-                      center: Alignment(-.95, -.7),
-                      radius: 1.2,
-                      stops: [0, .46, 1],
-                    ),
-                  ),
-                  child: LayoutBuilder(builder: (context, size) {
-                    final wide = size.maxWidth >= 700 && size.maxHeight >= 380;
-                    return Column(children: [
-                      _topBar(context, wide),
-                      Expanded(
-                          child: wide
-                              ? Row(children: [
-                                  SizedBox(
-                                    width: (size.maxWidth * .35)
-                                        .clamp(238.0, 350.0),
-                                    child: _recordPane(size.maxHeight),
-                                  ),
-                                  const VerticalDivider(
-                                      width: 1,
-                                      thickness: 1,
-                                      color: _rule,
-                                      indent: 14,
-                                      endIndent: 26),
-                                  Expanded(child: _lyricsPane(wide: true)),
-                                ])
-                              : Column(children: [
-                                  _compactTrack(),
-                                  Expanded(child: _lyricsPane(wide: false)),
-                                ])),
-                    ]);
-                  }),
-                ),
-              ),
+  Widget build(BuildContext context) => Material(
+        color: const Color(0xFF121419),
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            gradient: RadialGradient(
+              colors: [Color(0xFF263750), Color(0xFF191F2A), Color(0xFF121419)],
+              center: Alignment(-.8, -.65),
+              radius: 1.24,
+              stops: [0, .42, 1],
             ),
+          ),
+          child: SafeArea(
+            child: LayoutBuilder(builder: (context, size) {
+              final wide = size.maxWidth >= 710 && size.maxHeight >= 350;
+              final panel = _detailPanel(wide: wide);
+              return Column(children: [
+                _topBar(context, wide),
+                Expanded(
+                  child: wide
+                      ? Row(children: [
+                          SizedBox(
+                            width: (size.maxWidth * .42).clamp(284.0, 540.0),
+                            child: _recordPane(size.maxHeight),
+                          ),
+                          const VerticalDivider(
+                              width: 1,
+                              color: _rule,
+                              indent: 18,
+                              endIndent: 20),
+                          Expanded(child: panel),
+                        ])
+                      : Column(children: [
+                          _compactTrack(),
+                          Expanded(child: panel),
+                        ]),
+                ),
+              ]);
+            }),
           ),
         ),
       );
 
   Widget _topBar(BuildContext context, bool wide) => Padding(
-        padding: EdgeInsets.fromLTRB(
-            wide ? 30 : 16, wide ? 12 : 5, wide ? 17 : 8, 4),
+        padding: EdgeInsets.fromLTRB(wide ? 26 : 12, 7, wide ? 18 : 8, 4),
         child: Row(children: [
-          Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: const Color(0x287F5DBD),
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child:
-                const Icon(Icons.graphic_eq_rounded, color: _accent, size: 16),
-          ),
+          const Icon(Icons.graphic_eq_rounded, color: _accent, size: 18),
           const SizedBox(width: 10),
-          const Text('正在播放',
-              style: TextStyle(
-                  color: _bright, fontSize: 14, fontWeight: FontWeight.w700)),
-          const Spacer(),
+          const Expanded(
+            child: Text('正在播放',
+                style: TextStyle(
+                    color: _bright, fontSize: 15, fontWeight: FontWeight.w700)),
+          ),
+          if (widget.showingQueue case final selection?)
+            ValueListenableBuilder<bool>(
+              valueListenable: selection,
+              builder: (context, queue, _) => SegmentedButton<bool>(
+                key: const ValueKey('music-now-playing-tabs'),
+                showSelectedIcon: false,
+                style: ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: WidgetStateProperty.resolveWith((states) =>
+                      states.contains(WidgetState.selected) ? _accent : _quiet),
+                  backgroundColor: WidgetStateProperty.resolveWith((states) =>
+                      states.contains(WidgetState.selected)
+                          ? const Color(0xFF29384B)
+                          : const Color(0xFF1B2028)),
+                  side: const WidgetStatePropertyAll(BorderSide(color: _rule)),
+                ),
+                segments: const [
+                  ButtonSegment(value: false, label: Text('歌词')),
+                  ButtonSegment(value: true, label: Text('队列')),
+                ],
+                selected: {queue},
+                onSelectionChanged: (values) => selection.value = values.single,
+              ),
+            ),
+          const SizedBox(width: 6),
           IconButton(
-            tooltip: '关闭歌词',
-            icon: const Icon(Icons.close_rounded, color: _quiet),
+            tooltip: '关闭正在播放',
+            icon: const Icon(Icons.keyboard_arrow_down_rounded, color: _quiet),
             onPressed: () => Navigator.of(context).pop(),
           ),
         ]),
       );
+
+  Widget _detailPanel({required bool wide}) {
+    final lyrics = _lyricsPane(wide: wide);
+    final selection = widget.showingQueue;
+    final queue = widget.queue;
+    if (selection == null || queue == null) return lyrics;
+    return ValueListenableBuilder<bool>(
+      valueListenable: selection,
+      builder: (context, showingQueue, _) => IndexedStack(
+        sizing: StackFit.expand,
+        index: showingQueue ? 1 : 0,
+        children: [
+          lyrics,
+          Padding(
+            padding: EdgeInsets.fromLTRB(wide ? 31 : 16, 2, wide ? 30 : 16, 13),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(0, 10, 0, 9),
+                child: Text('播放队列 · ${widget.queueCount} 首',
+                    style: const TextStyle(
+                        color: _bright,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700)),
+              ),
+              const Divider(height: 1, color: _rule),
+              const SizedBox(height: 8),
+              Expanded(child: queue),
+            ]),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _cover(double side) => SizedBox.square(
         dimension: side,
@@ -176,7 +206,7 @@ class _MusicLyricsViewState extends State<MusicLyricsView> {
                 DecoratedBox(
                   decoration: const BoxDecoration(
                     gradient: LinearGradient(
-                      colors: [Color(0xFF7453AB), Color(0xFF30234D)],
+                      colors: [Color(0xFF405978), Color(0xFF233149)],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),
@@ -196,7 +226,7 @@ class _MusicLyricsViewState extends State<MusicLyricsView> {
       .join('  ·  ');
 
   Widget _recordPane(double height) {
-    final art = (height - 320).clamp(92.0, 220.0);
+    final art = (height - 185).clamp(144.0, 330.0);
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 2, 23, 12),
       child: Center(
@@ -222,9 +252,6 @@ class _MusicLyricsViewState extends State<MusicLyricsView> {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: _quiet, fontSize: 13)),
             ),
-          const SizedBox(height: 15),
-          if (widget.duration > Duration.zero) _progress(),
-          _transport(),
         ]),
       )),
     );
@@ -252,63 +279,7 @@ class _MusicLyricsViewState extends State<MusicLyricsView> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(color: _quiet, fontSize: 12)),
               ])),
-          _transport(compact: true),
         ]),
-      );
-
-  Widget _progress() {
-    final progress = (widget.position.inMilliseconds /
-            widget.duration.inMilliseconds.clamp(1, 1 << 52))
-        .clamp(0.0, 1.0);
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 220),
-      child: Column(children: [
-        LinearProgressIndicator(
-            value: progress,
-            minHeight: 3,
-            borderRadius: BorderRadius.circular(8),
-            color: _accent,
-            backgroundColor: _rule),
-        const SizedBox(height: 5),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(_time(widget.position),
-              style: const TextStyle(color: _quiet, fontSize: 11)),
-          Text(_time(widget.duration),
-              style: const TextStyle(color: _quiet, fontSize: 11)),
-        ]),
-      ]),
-    );
-  }
-
-  Widget _transport({bool compact = false}) => Row(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (!compact)
-            IconButton(
-              tooltip: '歌词页上一首',
-              onPressed: widget.previous,
-              icon: const Icon(Icons.skip_previous_rounded, color: _quiet),
-            ),
-          IconButton.filled(
-            tooltip: widget.playing ? '歌词页暂停' : '歌词页播放',
-            onPressed: widget.togglePlayback,
-            style: IconButton.styleFrom(
-              backgroundColor: _accent,
-              foregroundColor: const Color(0xFF251C39),
-              minimumSize: const Size.square(38),
-            ),
-            icon: Icon(widget.playing
-                ? Icons.pause_rounded
-                : Icons.play_arrow_rounded),
-          ),
-          if (!compact)
-            IconButton(
-              tooltip: '歌词页下一首',
-              onPressed: widget.next,
-              icon: const Icon(Icons.skip_next_rounded, color: _quiet),
-            ),
-        ],
       );
 
   Widget _lyricsPane({required bool wide}) =>
@@ -463,12 +434,12 @@ class _MusicLyricsViewState extends State<MusicLyricsView> {
                       ? _bright
                       : timed
                           ? _quiet
-                          : const Color(0xFFEEE6FA),
+                          : _bright,
                   fontSize: wide ? 28 : 22,
                   height: 1.34,
                   fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
                   shadows: selected
-                      ? const [Shadow(color: Color(0x556C46BE), blurRadius: 15)]
+                      ? const [Shadow(color: Color(0x55426692), blurRadius: 12)]
                       : const [],
                 ),
             child: Text(line.text),
@@ -497,7 +468,4 @@ class _MusicLyricsViewState extends State<MusicLyricsView> {
           if (action != null) action,
         ]),
       ));
-
-  String _time(Duration time) =>
-      "${time.inMinutes}:${time.inSeconds.remainder(60).toString().padLeft(2, '0')}";
 }

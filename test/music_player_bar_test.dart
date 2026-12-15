@@ -73,6 +73,52 @@ class _Music extends ChangeNotifier implements MusicControls {
 }
 
 void main() {
+  testWidgets('cover opens the music stage and queue selection keeps it open',
+      (tester) async {
+    final audio = _Music();
+    addTearDown(audio.dispose);
+    final key = GlobalKey<NavigatorState>();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(860, 560);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: key,
+      home: const Scaffold(body: Text('Library')),
+      builder: (context, child) => DesktopOverlay(
+        child: Material(
+            child: Column(children: [
+          Expanded(child: child!),
+          MusicPlayerBar(audio: audio, navigatorKey: key),
+        ])),
+      ),
+    ));
+    await tester.tap(find.byTooltip('打开正在播放'));
+    await tester.pumpAndSettle();
+    expect(find.text('正在播放'), findsOneWidget);
+    expect(find.text('Line one'), findsOneWidget);
+    final tabs = find.byKey(const ValueKey('music-now-playing-tabs'));
+    await tester.tap(find.descendant(of: tabs, matching: find.text('队列')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Track B'));
+    await tester.pumpAndSettle();
+    expect(audio.current?.id, 'b');
+    expect(find.text('播放队列 · 2 首'), findsOneWidget);
+    await tester.tap(find.byTooltip('暂停'));
+    await tester.pumpAndSettle();
+    expect(audio.playing, isFalse);
+    await tester.tap(find.descendant(of: tabs, matching: find.text('歌词')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Line two'));
+    await tester.pumpAndSettle();
+    expect(audio.position, const Duration(seconds: 10));
+    await tester.tap(find.byTooltip('收起正在播放'));
+    await tester.pumpAndSettle();
+    expect(find.text('Library'), findsOneWidget);
+    expect(audio.current?.id, 'b');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'desktop bar can hover, pause, switch and pick from queue above navigator',
       (tester) async {
@@ -122,7 +168,7 @@ void main() {
     await tester.tap(find.text('Line two'));
     await tester.pumpAndSettle();
     expect(audio.position, const Duration(seconds: 10));
-    await tester.tap(find.byTooltip('关闭歌词'));
+    await tester.tap(find.byTooltip('关闭正在播放'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('停止音乐'));
     await tester.pumpAndSettle();

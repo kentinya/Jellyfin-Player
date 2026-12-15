@@ -27,7 +27,6 @@ void main() {
             const ColoredBox(key: ValueKey('artwork'), color: Colors.purple),
         reload: () async => lyrics,
         position: const Duration(seconds: 9),
-        duration: const Duration(minutes: 3),
         seek: (value) => target = value,
       )),
     ));

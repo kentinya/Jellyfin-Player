@@ -58,7 +58,7 @@ class _DesktopOverlayState extends State<DesktopOverlay> {
   Widget build(BuildContext context) => Overlay(initialEntries: [_entry]);
 }
 
-class MusicPlayerBar extends StatelessWidget {
+class MusicPlayerBar extends StatefulWidget {
   const MusicPlayerBar({
     super.key,
     required this.audio,
@@ -68,7 +68,64 @@ class MusicPlayerBar extends StatelessWidget {
   final MusicControls audio;
   final GlobalKey<NavigatorState> navigatorKey;
 
+  @override
+  State<MusicPlayerBar> createState() => _MusicPlayerBarState();
+}
+
+class _MusicPlayerBarState extends State<MusicPlayerBar> {
+  final _showingQueue = ValueNotifier<bool>(false);
+  PageRoute<void>? _nowPlaying;
+  MusicControls get audio => widget.audio;
+  GlobalKey<NavigatorState> get navigatorKey => widget.navigatorKey;
+
+  @override
+  void dispose() {
+    _showingQueue.dispose();
+    super.dispose();
+  }
+
+  Widget _queueList(BuildContext context, {required bool dismissOnSelect}) =>
+      ListView.builder(
+        itemCount: audio.queue.length,
+        padding: const EdgeInsets.only(bottom: 8),
+        itemBuilder: (context, index) {
+          final item = audio.queue[index];
+          final active = index == audio.controller?.index ||
+              (audio.controller == null && item.id == audio.current?.id);
+          final colors = Theme.of(context).colorScheme;
+          return ListTile(
+            selected: active,
+            selectedTileColor: colors.primary.withValues(alpha: .12),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            leading: SizedBox(
+              width: 30,
+              child: active
+                  ? Icon(Icons.equalizer_rounded,
+                      color: colors.primary, size: 19)
+                  : Text('${index + 1}',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: colors.onSurfaceVariant)),
+            ),
+            title:
+                Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: item.subtitle.isEmpty
+                ? null
+                : Text(item.subtitle,
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
+            onTap: () {
+              if (dismissOnSelect) Navigator.of(context).pop();
+              audio.select(index);
+            },
+          );
+        },
+      );
+
   Future<void> _showQueue() async {
+    if (_nowPlaying != null) {
+      _showingQueue.value = true;
+      return;
+    }
     final navigator = navigatorKey.currentState;
     if (navigator == null) return;
     await showModalBottomSheet<void>(
@@ -79,76 +136,53 @@ class MusicPlayerBar extends StatelessWidget {
           height: MediaQuery.sizeOf(context).height * .65,
           child: ListenableBuilder(
             listenable: audio,
-            builder: (context, _) => Column(
-              children: [
-                const ListTile(title: Text('播放队列')),
-                Expanded(
-                  child: ListView.builder(
-                    itemCount: audio.queue.length,
-                    itemBuilder: (context, index) {
-                      final item = audio.queue[index];
-                      final active = audio.current?.id == item.id;
-                      return ListTile(
-                        selected: active,
-                        leading:
-                            Icon(active ? Icons.equalizer : Icons.music_note),
-                        title: Text(item.name),
-                        subtitle: Text(item.subtitle),
-                        onTap: () {
-                          Navigator.of(context).pop();
-                          audio.select(index);
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
+            builder: (context, _) => Column(children: [
+              const ListTile(title: Text('播放队列')),
+              Expanded(child: _queueList(context, dismissOnSelect: true)),
+            ]),
           ),
         ),
       ),
     );
   }
 
-  Future<void> _showLyrics() async {
+  Future<void> _showNowPlaying({bool toggle = false}) async {
     final navigator = navigatorKey.currentState;
     if (navigator == null) return;
-    await showGeneralDialog<void>(
-      context: navigator.context,
-      barrierDismissible: true,
-      barrierLabel: '关闭歌词',
-      barrierColor: const Color(0xC8080710),
-      transitionDuration: const Duration(milliseconds: 210),
-      transitionBuilder: (context, animation, secondary, child) =>
-          FadeTransition(
-        opacity: animation.drive(CurveTween(curve: Curves.easeOut)),
-        child: child,
-      ),
+    if (_nowPlaying case final route?) {
+      if (toggle && route.isCurrent) {
+        navigator.pop();
+      } else {
+        _showingQueue.value = false;
+      }
+      return;
+    }
+    _showingQueue.value = false;
+    final route = PageRouteBuilder<void>(
+      settings: const RouteSettings(name: '/music/now-playing'),
+      transitionDuration: const Duration(milliseconds: 180),
+      reverseTransitionDuration: const Duration(milliseconds: 150),
+      transitionsBuilder: (context, animation, secondary, child) =>
+          FadeTransition(opacity: animation, child: child),
       pageBuilder: (context, animation, secondary) => ListenableBuilder(
         listenable: audio,
         builder: (context, _) {
           final track = audio.current;
           if (track == null) {
-            return Center(
-                child: Material(
-              borderRadius: BorderRadius.circular(20),
-              child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text('没有正在播放的歌曲'),
-                      const SizedBox(width: 20),
-                      IconButton(
-                          tooltip: '关闭歌词',
-                          icon: const Icon(Icons.close_rounded),
-                          onPressed: () => Navigator.of(context).pop()),
-                    ],
-                  )),
-            ));
+            return Material(
+              color: const Color(0xFF121419),
+              child: Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Text('没有正在播放的歌曲',
+                      style: TextStyle(color: Colors.white70)),
+                  TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('返回音乐库')),
+                ]),
+              ),
+            );
           }
           final api = audio.currentApi;
-          final multi = audio.queue.length > 1;
           return MusicLyricsView(
             key: ValueKey((api, track.id)),
             title: track.name,
@@ -156,19 +190,25 @@ class MusicPlayerBar extends StatelessWidget {
             album: track.album,
             artwork: api == null
                 ? null
-                : MusicArtwork(api: api, item: track, width: 370, radius: 16),
+                : MusicArtwork(api: api, item: track, width: 640, radius: 12),
             reload: () => audio.fetchLyrics(track),
             position: audio.position,
-            duration: audio.duration,
-            playing: audio.playing,
-            togglePlayback: audio.loading ? null : audio.playPause,
-            previous: multi ? () => audio.previous() : null,
-            next: multi ? () => audio.next() : null,
             seek: audio.loading ? null : audio.seek,
+            showingQueue: _showingQueue,
+            queue: _queueList(context, dismissOnSelect: false),
+            queueCount: audio.queue.length,
           );
         },
       ),
     );
+    setState(() => _nowPlaying = route);
+    try {
+      await navigator.push(route);
+    } finally {
+      if (mounted && identical(_nowPlaying, route)) {
+        setState(() => _nowPlaying = null);
+      }
+    }
   }
 
   @override
@@ -220,22 +260,32 @@ class MusicPlayerBar extends StatelessWidget {
                       Expanded(
                           flex: 3,
                           child: Row(children: [
-                            SizedBox(
-                                width: 48,
-                                height: 48,
-                                child: api == null
-                                    ? DecoratedBox(
-                                        decoration: BoxDecoration(
-                                            color: colors.primaryContainer,
-                                            borderRadius:
-                                                BorderRadius.circular(10)),
-                                        child: Icon(Icons.graphic_eq_rounded,
-                                            color: colors.onPrimaryContainer))
-                                    : MusicArtwork(
-                                        api: api,
-                                        item: item,
-                                        width: 112,
-                                        radius: 10)),
+                            Tooltip(
+                              message:
+                                  _nowPlaying == null ? '打开正在播放' : '收起正在播放',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () => _showNowPlaying(toggle: true),
+                                child: SizedBox(
+                                    width: 48,
+                                    height: 48,
+                                    child: api == null
+                                        ? DecoratedBox(
+                                            decoration: BoxDecoration(
+                                                color: colors.primaryContainer,
+                                                borderRadius:
+                                                    BorderRadius.circular(10)),
+                                            child: Icon(
+                                                Icons.graphic_eq_rounded,
+                                                color:
+                                                    colors.onPrimaryContainer))
+                                        : MusicArtwork(
+                                            api: api,
+                                            item: item,
+                                            width: 112,
+                                            radius: 10)),
+                              ),
+                            ),
                             const SizedBox(width: 10),
                             Expanded(
                                 child: Column(
@@ -332,12 +382,16 @@ class MusicPlayerBar extends StatelessWidget {
                           child: Row(
                               mainAxisAlignment: MainAxisAlignment.end,
                               children: [
-                                action(
-                                    '歌词', Icons.lyrics_outlined, _showLyrics),
+                                action('歌词', Icons.lyrics_outlined,
+                                    () => _showNowPlaying()),
                                 action('播放队列', Icons.queue_music_rounded,
                                     _showQueue),
-                                action('停止音乐', Icons.stop_rounded,
-                                    () => audio.stop()),
+                                action('停止音乐', Icons.stop_rounded, () async {
+                                  if (_nowPlaying?.isCurrent == true) {
+                                    navigatorKey.currentState?.pop();
+                                  }
+                                  await audio.stop();
+                                }),
                               ])),
                     ],
                   ),

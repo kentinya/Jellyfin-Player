@@ -44,9 +44,10 @@ class PlaybackTimeline extends StatefulWidget {
   final ValueChanged<bool> onScrubbing;
   final ValueChanged<Duration> onSeek;
   final TrickplayPreviewSource? trickplay;
+  final Color? accent;
   const PlaybackTimeline({super.key, required this.position, required this.duration,
     this.offset = Duration.zero, required this.enabled, required this.format,
-    required this.onScrubbing, required this.onSeek, this.trickplay});
+    required this.onScrubbing, required this.onSeek, this.trickplay, this.accent});
 
   @override
   State<PlaybackTimeline> createState() => _PlaybackTimelineState();
@@ -102,6 +103,9 @@ class _PlaybackTimelineState extends State<PlaybackTimeline> {
             } : null,
             onExit: (_) => setState(() => hover = null),
             child: SliderTheme(data: SliderTheme.of(context).copyWith(
+        activeTrackColor: widget.accent,
+        inactiveTrackColor: widget.accent == null ? null : Colors.white24,
+        thumbColor: widget.accent,
         trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 14)),
         child: Slider(value: value, max: max,

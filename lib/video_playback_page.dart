@@ -1880,6 +1880,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       Positioned(top: 0, left: 0, right: 0, child: _controlOverlay('top',
         child: VideoPlaybackHeader(
           title: activeItem.name,
+          isAudio: activeItem.isAudio,
           subtitle: activeItem.subtitle,
           playMethod: ready && plan != null
               ? plan!.videoDelivery(serverPath: usingTranscode).label : null,

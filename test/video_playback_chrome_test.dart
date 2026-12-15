@@ -76,6 +76,29 @@ void main() {
     expect(tester.widget<IconButton>(_button('暂停 (Space)')).onPressed, isNull);
   });
 
+  testWidgets(
+      'video deck keeps controls reachable at desktop and narrow widths',
+      (tester) async {
+    final harness = _ControlsHarness();
+    addTearDown(harness.close);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    tester.view.physicalSize = const Size(860, 560);
+    await tester.pumpWidget(harness.bar());
+    expect(tester.getCenter(_button('播放 (Space)')).dx, closeTo(430, 2));
+    expect(tester.getCenter(_button('静音 (M)')).dx, lessThan(430));
+    expect(tester.getCenter(_button('字幕')).dx, greaterThan(430));
+    tester.view.physicalSize = const Size(560, 520);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('字幕'));
+    await tester.tap(find.byTooltip('音轨'));
+    await tester.tap(find.byTooltip('播放设置'));
+    expect(harness.actions, ['subtitles', 'audio', 'settings']);
+    expect(find.byType(Slider), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('dragging the extracted timeline holds controls and seeks once',
       (tester) async {
     final harness = _ControlsHarness();

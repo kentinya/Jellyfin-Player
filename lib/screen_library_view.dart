@@ -30,6 +30,7 @@ class ScreenLibraryView extends StatefulWidget {
     super.key,
     required this.libraries,
     this.selectedLibrary,
+    this.homeCache,
     required this.api,
     required this.refreshRevision,
     required this.resume,
@@ -43,6 +44,7 @@ class ScreenLibraryView extends StatefulWidget {
 
   final List<JellyfinLibrary> libraries;
   final JellyfinLibrary? selectedLibrary;
+  final ScreenLibraryHomeCache? homeCache;
   final JellyfinApi api;
   final int refreshRevision;
   final List<JellyfinItem> resume, upNext;
@@ -64,7 +66,8 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   List<JellyfinItem> genres = [];
   bool genreFailed = false;
 
-  final _recentById = <String, Future<List<JellyfinItem>>>{};
+  final _localHomeCache = ScreenLibraryHomeCache();
+  ScreenLibraryHomeCache get _homeCache => widget.homeCache ?? _localHomeCache;
   Future<List<JellyfinItem>>? _watching;
   List<JellyfinLibrary> get _videoLibraries =>
       widget.libraries.where((library) => !library.isMusic).toList();
@@ -90,6 +93,10 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
         old.selectedLibrary?.id != widget.selectedLibrary?.id ||
             old.selectedLibrary?.collectionType !=
                 widget.selectedLibrary?.collectionType;
+    if (!identical(old.api, widget.api) ||
+        old.refreshRevision != widget.refreshRevision) {
+      _localHomeCache.clear();
+    }
     if (selectionChanged ||
         !identical(old.libraries, widget.libraries) ||
         old.refreshRevision != widget.refreshRevision ||
@@ -108,7 +115,6 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   }
 
   void _loadTab() {
-    _recentById.clear();
     final library = widget.selectedLibrary;
     _watching = null;
     if (library == null) return;
@@ -130,7 +136,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   }
 
   Future<List<JellyfinItem>> _recent(JellyfinLibrary library) =>
-      _recentById.putIfAbsent(library.id, () async {
+      _homeCache.recent(library, () async {
         final kind = library.recentKind;
         final page = await widget.api.fetchVideoLibraryPage(
           kind: kind,
@@ -478,7 +484,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
               if (snapshot.hasError)
                 TextButton.icon(
                   onPressed: () =>
-                      setState(() => _recentById.remove(library.id)),
+                      setState(() => _homeCache.invalidate(library.id)),
                   icon: const Icon(Icons.refresh),
                   label: const Text('加载失败，重试'),
                 )

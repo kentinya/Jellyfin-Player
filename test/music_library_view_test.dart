@@ -53,6 +53,53 @@ http.Response _views() => _page([
     ], 4);
 
 void main() {
+  testWidgets('home reuses shelves across library and search, until refresh',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var recentRequests = 0;
+    final api = JellyfinApi(client: MockClient((request) async {
+      if (request.url.path.endsWith('/UserViews')) {
+        return _page([_library('one', '家庭影院', 'movies')], 1);
+      }
+      final q = request.url.queryParameters;
+      if (q['ParentId'] == 'one' && q['EnableTotalRecordCount'] == 'false') {
+        recentRequests++;
+        return _page([_item('m', 'Home cover', 'Movie')], 1);
+      }
+      return _page([], 0);
+    }));
+    await tester.pumpWidget(MaterialApp(
+      home: LibraryPage(
+        api: api,
+        sessionStore: _SavedLogin(),
+        openMediaDetails: (_, __) => const SizedBox.shrink(),
+        openVideo: (_, __) => const SizedBox.shrink(),
+        playMusic: (_, __, ___) {},
+        stopMusic: () async {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(recentRequests, 1);
+    expect(find.text('Home cover'), findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('library-one')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('library-home')));
+    await tester.pump();
+    expect(find.text('Home cover'), findsWidgets);
+    expect(recentRequests, 1);
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+    expect(find.text('Home cover'), findsWidgets);
+    expect(recentRequests, 1);
+    await tester.tap(find.byTooltip('刷新媒体库'));
+    await tester.pumpAndSettle();
+    expect(recentRequests, 2);
+  });
+
   testWidgets('top navigation switches movies and opens retained settings', (
     tester,
   ) async {
@@ -173,10 +220,17 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1280, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       var catalogRequests = 0;
+      var resumeRequests = 0;
+      var recentRequests = 0;
       final api = JellyfinApi(
         client: MockClient((request) async {
           if (request.url.path.endsWith('/Resume')) {
+            resumeRequests++;
             return _page([_item('movie-1', 'Resume Movie', 'Movie')], 1);
+          }
+          if (request.url.queryParameters['EnableTotalRecordCount'] ==
+              'false') {
+            recentRequests++;
           }
           if (request.url.path.endsWith('/UserViews')) {
             catalogRequests++;
@@ -210,9 +264,13 @@ void main() {
       expect(opened?.id, 'movie-1');
       expect(find.text('Video route'), findsOneWidget);
       expect(catalogRequests, 1);
+      expect(resumeRequests, 1);
+      final before = recentRequests;
       tester.state<NavigatorState>(find.byType(Navigator)).pop();
       await tester.pumpAndSettle();
-      expect(catalogRequests, 2);
+      expect(catalogRequests, 1);
+      expect(resumeRequests, 2);
+      expect(recentRequests, before);
     },
   );
 

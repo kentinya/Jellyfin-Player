@@ -12,6 +12,7 @@ import 'playback_preferences.dart';
 import 'quick_connect_dialog.dart';
 import 'session_store.dart';
 import 'screen_library_view.dart';
+import 'screen_library_data.dart';
 import 'video_playback_route.dart';
 
 typedef LibraryRoute = Widget Function(JellyfinApi api, JellyfinItem item);
@@ -52,6 +53,7 @@ class _LibraryPageState extends State<LibraryPage> {
   SessionStore get sessions => widget.sessionStore;
   int _musicRevision = 0;
   int _videoLibraryRevision = 0;
+  final _homeCache = ScreenLibraryHomeCache();
   bool rememberLogin = true;
   bool restoring = true;
   final server = TextEditingController(text: 'http://localhost:8096');
@@ -128,6 +130,7 @@ class _LibraryPageState extends State<LibraryPage> {
     api.logout();
     if (mounted) {
       setState(() {
+        _homeCache.clear();
         libraries = null;
         resumeItems = [];
         nextUpItems = [];
@@ -230,6 +233,7 @@ class _LibraryPageState extends State<LibraryPage> {
       if (mounted) {
         setState(() {
           busy = false;
+          _homeCache.clear();
           _videoLibraryRevision++;
           _musicRevision++;
         });
@@ -238,9 +242,10 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _loadDashboard() async {
+    final session = api.token;
     try {
       final results = await Future.wait([api.fetchResume(), api.fetchNextUp()]);
-      if (mounted) {
+      if (mounted && api.token == session) {
         setState(() {
           resumeItems = results[0];
           nextUpItems = results[1];
@@ -248,7 +253,9 @@ class _LibraryPageState extends State<LibraryPage> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => dashboardWarning = '部分首页推荐加载失败：$e');
+      if (mounted && api.token == session) {
+        setState(() => dashboardWarning = '部分首页推荐加载失败：$e');
+      }
     }
   }
 
@@ -343,7 +350,7 @@ class _LibraryPageState extends State<LibraryPage> {
             : widget.openMediaDetails(api, item),
       ),
     );
-    if (mounted && !_musicSelected) await refresh();
+    if (mounted && !_musicSelected) await _refreshAfterViewing();
   }
 
   @override
@@ -567,6 +574,7 @@ class _LibraryPageState extends State<LibraryPage> {
                           child: ScreenLibraryView(
                             libraries: libraries!,
                             selectedLibrary: _currentLibrary,
+                            homeCache: _homeCache,
                             api: api,
                             refreshRevision: _videoLibraryRevision,
                             resume: resumeItems,
@@ -1075,7 +1083,16 @@ class _LibraryPageState extends State<LibraryPage> {
     if (!item.playable || item.isAudio) return;
     await Navigator.of(context)
         .push(VideoPlaybackRoute(builder: (_) => widget.openVideo(api, item)));
-    if (mounted) await refresh();
+    if (mounted) await _refreshAfterViewing();
+  }
+
+  Future<void> _refreshAfterViewing() async {
+    if (_currentLibrary != null && !_musicSelected) {
+      setState(() => _videoLibraryRevision++);
+    }
+    // Resume and Next Up change as you watch; the server libraries and their
+    // recently added items do not need to be downloaded again on return.
+    await _loadDashboard();
   }
 
   void _selectLibrary(String? id) {

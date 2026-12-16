@@ -3,6 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/quick_connect_dialog.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_home.dart';
@@ -75,10 +76,11 @@ class _MobileAppState extends State<MobileApp> {
     }
   }
 
-  Future<void> _signIn() async {
+  Future<void> _signIn({BuildContext? quickConnectContext}) async {
     if (_busy) return;
     final username = _user.text.trim();
-    if (username.isEmpty || _password.text.isEmpty) {
+    if (quickConnectContext == null &&
+        (username.isEmpty || _password.text.isEmpty)) {
       setState(() => _error = '请输入 Jellyfin 账号和密码。');
       return;
     }
@@ -88,7 +90,18 @@ class _MobileAppState extends State<MobileApp> {
     });
     try {
       _api.setServer(mobileServer(_server.text).toString());
-      await _api.login(username, _password.text);
+      if (quickConnectContext == null) {
+        await _api.login(username, _password.text);
+      } else {
+        FocusManager.instance.primaryFocus?.unfocus();
+        final credentials = await showDialog<QuickConnectCredentials>(
+          context: quickConnectContext,
+          builder: (_) => QuickConnectDialog(api: _api),
+        );
+        if (!mounted || credentials == null) return;
+        _api.acceptQuickConnect(credentials);
+      }
+      if (!mounted) return;
       final saved = SavedSession(
         serverUrl: _api.baseUrl,
         token: _api.token!,
@@ -104,6 +117,7 @@ class _MobileAppState extends State<MobileApp> {
         }
       }
       if (!mounted) return;
+      _user.text = saved.username;
       _password.clear();
       _ready = true;
     } on FormatException catch (e) {
@@ -231,6 +245,16 @@ class _MobileAppState extends State<MobileApp> {
                     FilledButton(
                       onPressed: _busy ? null : _signIn,
                       child: Text(_busy ? '正在连接…' : '登录'),
+                    ),
+                    const SizedBox(height: 8),
+                    Builder(
+                      builder: (loginContext) => OutlinedButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => _signIn(quickConnectContext: loginContext),
+                        icon: const Icon(Icons.link_rounded),
+                        label: const Text('快速连接'),
+                      ),
                     ),
                   ],
                 ),

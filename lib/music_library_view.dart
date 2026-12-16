@@ -12,9 +12,11 @@ class MusicLibraryView extends StatefulWidget {
     required this.api,
     required this.onOpen,
     this.onPlay,
+    this.library,
   });
 
   final JellyfinApi api;
+  final JellyfinLibrary? library;
   final ValueChanged<JellyfinItem> onOpen;
   final PlayMusic? onPlay;
 
@@ -62,6 +64,7 @@ class _MusicLibraryViewState extends State<MusicLibraryView> {
     try {
       final page = await widget.api.fetchMusicPage(
         type: _type,
+        parentId: widget.library?.id,
         startIndex: _offset,
         limit: _pageSize,
       );
@@ -92,6 +95,17 @@ class _MusicLibraryViewState extends State<MusicLibraryView> {
   Widget build(BuildContext context) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.library case final library?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(28, 10, 28, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  library.name,
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(28, 8, 28, 12),
             child: Align(
@@ -122,17 +136,18 @@ class _MusicLibraryViewState extends State<MusicLibraryView> {
                           itemBuilder: (context, index) {
                             final track = _items[index];
                             return MusicTrackRow(
-                                api: widget.api,
-                                item: track,
-                                number: index + 1,
-                                onTap: () {
-                                  final play = widget.onPlay;
-                                  if (play == null) {
-                                    widget.onOpen(track);
-                                  } else {
-                                    play(track, List.unmodifiable(_items));
-                                  }
-                                });
+                              api: widget.api,
+                              item: track,
+                              number: index + 1,
+                              onTap: () {
+                                final play = widget.onPlay;
+                                if (play == null) {
+                                  widget.onOpen(track);
+                                } else {
+                                  play(track, List.unmodifiable(_items));
+                                }
+                              },
+                            );
                           },
                         )
                       : SliverGrid.builder(
@@ -170,7 +185,8 @@ class _MusicLibraryViewState extends State<MusicLibraryView> {
     }
     if (!_loading && _hasMore) {
       return Center(
-          child: TextButton(onPressed: _load, child: const Text('加载更多')));
+        child: TextButton(onPressed: _load, child: const Text('加载更多')),
+      );
     }
     if (!_loading && _items.isEmpty) {
       return Center(child: Text(_type == 'Audio' ? '没有可见的歌曲' : '没有可见的专辑'));
@@ -180,12 +196,13 @@ class _MusicLibraryViewState extends State<MusicLibraryView> {
 }
 
 class MusicArtwork extends StatelessWidget {
-  const MusicArtwork(
-      {super.key,
-      required this.api,
-      required this.item,
-      this.width = 360,
-      this.radius = 12});
+  const MusicArtwork({
+    super.key,
+    required this.api,
+    required this.item,
+    this.width = 360,
+    this.radius = 12,
+  });
   final JellyfinApi api;
   final JellyfinItem item;
   final int width;
@@ -196,15 +213,17 @@ class MusicArtwork extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final fallback = DecoratedBox(
       decoration: BoxDecoration(
-          gradient: LinearGradient(
-        colors: [colors.primaryContainer, colors.surfaceContainerHigh],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      )),
+        gradient: LinearGradient(
+          colors: [colors.primaryContainer, colors.surfaceContainerHigh],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
       child: Center(
         child: Icon(
-            item.isAudio ? Icons.music_note_rounded : Icons.album_rounded,
-            color: colors.onPrimaryContainer),
+          item.isAudio ? Icons.music_note_rounded : Icons.album_rounded,
+          color: colors.onPrimaryContainer,
+        ),
       ),
     );
     return ClipRRect(
@@ -225,8 +244,12 @@ class MusicArtwork extends StatelessWidget {
 }
 
 class MusicAlbumTile extends StatelessWidget {
-  const MusicAlbumTile(
-      {super.key, required this.api, required this.item, required this.onTap});
+  const MusicAlbumTile({
+    super.key,
+    required this.api,
+    required this.item,
+    required this.onTap,
+  });
   final JellyfinApi api;
   final JellyfinItem item;
   final VoidCallback onTap;
@@ -246,16 +269,23 @@ class MusicAlbumTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                  child: Center(child: MusicArtwork(api: api, item: item))),
+                child: Center(
+                  child: MusicArtwork(api: api, item: item),
+                ),
+              ),
               const SizedBox(height: 8),
-              Text(item.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall),
-              Text(item.artist ?? item.subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall),
+              Text(
+                item.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall,
+              ),
+              Text(
+                item.artist ?? item.subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
+              ),
             ],
           ),
         ),
@@ -265,12 +295,13 @@ class MusicAlbumTile extends StatelessWidget {
 }
 
 class MusicTrackRow extends StatelessWidget {
-  const MusicTrackRow(
-      {super.key,
-      required this.api,
-      required this.item,
-      required this.onTap,
-      this.number});
+  const MusicTrackRow({
+    super.key,
+    required this.api,
+    required this.item,
+    required this.onTap,
+    this.number,
+  });
   final JellyfinApi api;
   final JellyfinItem item;
   final VoidCallback onTap;
@@ -283,45 +314,53 @@ class MusicTrackRow extends StatelessWidget {
     return ListTile(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       leading: SizedBox(
-          width: number == null ? 46 : 75,
-          child: Row(
-            children: [
-              if (number != null)
-                SizedBox(
-                    width: 29,
-                    child: Text('$number', style: theme.textTheme.bodySmall)),
-              Expanded(
-                  child:
-                      MusicArtwork(api: api, item: item, width: 96, radius: 7)),
-            ],
-          )),
+        width: number == null ? 46 : 75,
+        child: Row(
+          children: [
+            if (number != null)
+              SizedBox(
+                width: 29,
+                child: Text('$number', style: theme.textTheme.bodySmall),
+              ),
+            Expanded(
+              child: MusicArtwork(api: api, item: item, width: 96, radius: 7),
+            ),
+          ],
+        ),
+      ),
       title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
         [
           if (item.artist?.isNotEmpty == true) item.artist!,
-          if (item.album?.isNotEmpty == true) item.album!
+          if (item.album?.isNotEmpty == true) item.album!,
         ].join(' · '),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
-      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (seconds > 0)
-          Text("${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}",
-              style: theme.textTheme.bodySmall),
-        const SizedBox(width: 12),
-        Icon(Icons.play_arrow_rounded, color: theme.colorScheme.primary),
-      ]),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (seconds > 0)
+            Text(
+              "${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}",
+              style: theme.textTheme.bodySmall,
+            ),
+          const SizedBox(width: 12),
+          Icon(Icons.play_arrow_rounded, color: theme.colorScheme.primary),
+        ],
+      ),
       onTap: onTap,
     );
   }
 }
 
 class MusicAlbumPage extends StatefulWidget {
-  const MusicAlbumPage(
-      {super.key,
-      required this.api,
-      required this.album,
-      required this.onPlay});
+  const MusicAlbumPage({
+    super.key,
+    required this.api,
+    required this.album,
+    required this.onPlay,
+  });
   final JellyfinApi api;
   final JellyfinItem album;
   final PlayMusic onPlay;
@@ -344,75 +383,94 @@ class _MusicAlbumPageState extends State<MusicAlbumPage> {
         builder: (context, snapshot) {
           final tracks =
               snapshot.data?.where((item) => item.isAudio).toList() ?? [];
-          return CustomScrollView(slivers: [
-            SliverToBoxAdapter(
-                child: Container(
-              padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                      colors: [colors.primaryContainer, colors.surface])),
-              child: Row(children: [
-                SizedBox(
-                    width: 136,
-                    child: MusicArtwork(api: widget.api, item: album)),
-                const SizedBox(width: 20),
-                Expanded(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                      Text(album.name,
-                          style: theme.textTheme.headlineSmall,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis),
-                      const SizedBox(height: 8),
-                      Text([
-                        album.artist,
-                        album.subtitle,
-                        if (tracks.isNotEmpty) '${tracks.length} 首'
-                      ]
-                          .whereType<String>()
-                          .where((value) => value.isNotEmpty)
-                          .join(' · ')),
-                      const SizedBox(height: 14),
-                      FilledButton.icon(
-                        onPressed: tracks.isEmpty
-                            ? null
-                            : () => widget.onPlay(tracks.first, tracks),
-                        icon: const Icon(Icons.play_arrow_rounded),
-                        label: const Text('播放专辑'),
-                      ),
-                    ])),
-              ]),
-            )),
-            if (snapshot.connectionState != ConnectionState.done)
-              const SliverToBoxAdapter(child: LinearProgressIndicator())
-            else if (snapshot.hasError)
+          return CustomScrollView(
+            slivers: [
               SliverToBoxAdapter(
-                  child: ListTile(
-                title: Text('曲目加载失败：${snapshot.error}'),
-                trailing: TextButton(
-                    onPressed: () =>
-                        setState(() => _tracks = widget.api.children(album)),
-                    child: const Text('重试')),
-              ))
-            else if (tracks.isEmpty)
-              const SliverToBoxAdapter(
-                  child: Padding(
-                      padding: EdgeInsets.all(24), child: Text('没有可见的曲目')))
-            else
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
-                sliver: SliverList.builder(
-                  itemCount: tracks.length,
-                  itemBuilder: (context, index) => MusicTrackRow(
-                    api: widget.api,
-                    item: tracks[index],
-                    number: index + 1,
-                    onTap: () => widget.onPlay(tracks[index], tracks),
+                child: Container(
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [colors.primaryContainer, colors.surface],
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 136,
+                        child: MusicArtwork(api: widget.api, item: album),
+                      ),
+                      const SizedBox(width: 20),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              album.name,
+                              style: theme.textTheme.headlineSmall,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              [
+                                album.artist,
+                                album.subtitle,
+                                if (tracks.isNotEmpty) '${tracks.length} 首',
+                              ]
+                                  .whereType<String>()
+                                  .where((value) => value.isNotEmpty)
+                                  .join(' · '),
+                            ),
+                            const SizedBox(height: 14),
+                            FilledButton.icon(
+                              onPressed: tracks.isEmpty
+                                  ? null
+                                  : () => widget.onPlay(tracks.first, tracks),
+                              icon: const Icon(Icons.play_arrow_rounded),
+                              label: const Text('播放专辑'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-          ]);
+              if (snapshot.connectionState != ConnectionState.done)
+                const SliverToBoxAdapter(child: LinearProgressIndicator())
+              else if (snapshot.hasError)
+                SliverToBoxAdapter(
+                  child: ListTile(
+                    title: Text('曲目加载失败：${snapshot.error}'),
+                    trailing: TextButton(
+                      onPressed: () =>
+                          setState(() => _tracks = widget.api.children(album)),
+                      child: const Text('重试'),
+                    ),
+                  ),
+                )
+              else if (tracks.isEmpty)
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('没有可见的曲目'),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+                  sliver: SliverList.builder(
+                    itemCount: tracks.length,
+                    itemBuilder: (context, index) => MusicTrackRow(
+                      api: widget.api,
+                      item: tracks[index],
+                      number: index + 1,
+                      onTap: () => widget.onPlay(tracks[index], tracks),
+                    ),
+                  ),
+                ),
+            ],
+          );
         },
       ),
     );

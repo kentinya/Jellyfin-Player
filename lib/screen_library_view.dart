@@ -28,7 +28,8 @@ const _movieOrders = {
 class ScreenLibraryView extends StatefulWidget {
   const ScreenLibraryView({
     super.key,
-    required this.tab,
+    required this.libraries,
+    this.selectedLibrary,
     required this.api,
     required this.refreshRevision,
     required this.resume,
@@ -40,12 +41,13 @@ class ScreenLibraryView extends StatefulWidget {
     this.heroHeaderInset = 0,
   });
 
-  final int tab;
+  final List<JellyfinLibrary> libraries;
+  final JellyfinLibrary? selectedLibrary;
   final JellyfinApi api;
   final int refreshRevision;
   final List<JellyfinItem> resume, upNext;
   final ValueChanged<JellyfinItem> onOpen, onPlay;
-  final ValueChanged<int> onNavigate;
+  final ValueChanged<String> onNavigate;
   final String? warning;
   final double heroHeaderInset;
 
@@ -62,8 +64,10 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   List<JellyfinItem> genres = [];
   bool genreFailed = false;
 
-  Future<List<JellyfinItem>>? recentMovies;
-  Future<List<JellyfinItem>>? recentEpisodes;
+  final _recentById = <String, Future<List<JellyfinItem>>>{};
+  Future<List<JellyfinItem>>? _watching;
+  List<JellyfinLibrary> get _videoLibraries =>
+      widget.libraries.where((library) => !library.isMusic).toList();
   List<JellyfinItem> catalog = [];
   int offset = 0;
   int? total;
@@ -82,9 +86,21 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   @override
   void didUpdateWidget(ScreenLibraryView old) {
     super.didUpdateWidget(old);
-    if (old.tab != widget.tab ||
+    final selectionChanged =
+        old.selectedLibrary?.id != widget.selectedLibrary?.id ||
+            old.selectedLibrary?.collectionType !=
+                widget.selectedLibrary?.collectionType;
+    if (selectionChanged ||
+        !identical(old.libraries, widget.libraries) ||
         old.refreshRevision != widget.refreshRevision ||
         !identical(old.api, widget.api)) {
+      if (selectionChanged) {
+        filter = MovieShelfFilter.all;
+        order = VideoLibraryOrder.added;
+        genre = null;
+        genres = [];
+        genreFailed = false;
+      }
       ++_generation;
       ++_genreGeneration;
       _loadTab();
@@ -92,48 +108,66 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   }
 
   void _loadTab() {
-    if (widget.tab == 0) {
-      recentMovies = _recent(VideoLibraryKind.movie);
-      recentEpisodes = _recent(VideoLibraryKind.episode);
-    } else {
-      unawaited(_loadCatalog(reset: true));
-      if (widget.tab == 1) unawaited(_loadGenres());
+    _recentById.clear();
+    final library = widget.selectedLibrary;
+    _watching = null;
+    if (library == null) return;
+    if (library.isSeries) _watching = _watchingIn(library.id);
+    unawaited(_loadCatalog(reset: true));
+    if (library.isMovies) unawaited(_loadGenres());
+  }
+
+  Future<List<JellyfinItem>> _watchingIn(String id) async {
+    try {
+      final result = await Future.wait([
+        widget.api.fetchResume(parentId: id),
+        widget.api.fetchNextUp(parentId: id),
+      ]);
+      return buildSeriesWatchShelf(result[0], result[1]);
+    } catch (_) {
+      return const [];
     }
   }
 
-  Future<List<JellyfinItem>> _recent(VideoLibraryKind kind) async {
-    final page = await widget.api.fetchVideoLibraryPage(
-      kind: kind,
-      order: VideoLibraryOrder.added,
-      limit: kind == VideoLibraryKind.movie ? 12 : 60,
-      count: false,
-    );
-    return kind == VideoLibraryKind.episode
-        ? groupRecentEpisodes(page.items).take(12).toList()
-        : page.items;
-  }
+  Future<List<JellyfinItem>> _recent(JellyfinLibrary library) =>
+      _recentById.putIfAbsent(library.id, () async {
+        final kind = library.recentKind;
+        final page = await widget.api.fetchVideoLibraryPage(
+          kind: kind,
+          parentId: library.id,
+          order: VideoLibraryOrder.added,
+          limit: library.isSeries ? 60 : 12,
+          count: false,
+        );
+        return library.isSeries
+            ? groupRecentEpisodes(page.items).take(12).toList()
+            : page.items;
+      });
 
   Future<void> _loadGenres() async {
+    final library = widget.selectedLibrary;
+    if (library == null || !library.isMovies) return;
     final version = ++_genreGeneration;
     try {
-      final result = await widget.api.fetchMovieGenres();
-      if (mounted && version == _genreGeneration && widget.tab == 1) {
+      final result = await widget.api.fetchMovieGenres(parentId: library.id);
+      if (mounted && version == _genreGeneration) {
         setState(() {
           genres = result;
           genreFailed = false;
         });
       }
     } catch (_) {
-      if (mounted && version == _genreGeneration && widget.tab == 1) {
+      if (mounted && version == _genreGeneration) {
         setState(() => genreFailed = true);
       }
     }
   }
 
   Future<void> _loadCatalog({required bool reset}) async {
-    if (widget.tab == 0 || (!reset && (loading || !more))) return;
+    final library = widget.selectedLibrary;
+    if (library == null || (!reset && (loading || !more))) return;
     final version = ++_generation;
-    final isMovie = widget.tab == 1;
+    final isMovie = library.isMovies;
     final start = reset ? 0 : offset;
     setState(() {
       if (reset) {
@@ -147,7 +181,8 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
     });
     try {
       final page = await widget.api.fetchVideoLibraryPage(
-        kind: isMovie ? VideoLibraryKind.movie : VideoLibraryKind.series,
+        kind: library.catalogKind,
+        parentId: library.id,
         order: isMovie ? order : VideoLibraryOrder.title,
         startIndex: start,
         limit: _pageSize,
@@ -189,11 +224,16 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
         .toList();
     final continueWatching = [...resumedMovies, ...watching].take(12).toList();
 
+    final library = widget.selectedLibrary;
+    final videoLibraries = _videoLibraries;
     return CustomScrollView(
-      key: PageStorageKey('screen-library-${widget.tab}'),
+      key: PageStorageKey(
+        library == null ? 'screen-home' : 'screen-library-${library.id}',
+      ),
       slivers: [
-        if (widget.tab == 0) ...[
-          _featuredBanner(continueWatching.firstOrNull),
+        if (library == null) ...[
+          _featuredBanner(continueWatching.firstOrNull, videoLibraries),
+          if (widget.libraries.isEmpty) _block(const _Empty('当前账号没有可见的媒体库')),
           if (widget.warning != null)
             _block(
               Text(
@@ -203,43 +243,59 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
             ),
           if (continueWatching.isNotEmpty)
             _row('继续观看', continueWatching, wide: true, canPlay: true),
-          _recentShelf(
-            '最近入库 · 电影',
-            recentMovies,
-            onAll: () => widget.onNavigate(1),
+          SliverList.builder(
+            itemCount: videoLibraries.length,
+            itemBuilder: (context, index) =>
+                _recentShelf(videoLibraries[index]),
           ),
-          _recentShelf(
-            '最近入库 · 剧集',
-            recentEpisodes,
-            wide: true,
-            onAll: () => widget.onNavigate(2),
-            newEpisodes: true,
-          ),
-        ] else if (widget.tab == 1) ...[
-          _block(const _ShelfTitle('电影库')),
-          _block(_movieOptions()),
-          ..._catalogSlivers(wide: false),
         ] else ...[
-          if (watching.isNotEmpty)
-            _row('接下来追', watching.take(12).toList(), wide: true, canPlay: true),
-          _block(_ShelfTitle('剧集目录', detail: _catalogCount)),
-          ..._catalogSlivers(wide: true),
+          if (_watching case final future?)
+            SliverToBoxAdapter(
+              child: FutureBuilder<List<JellyfinItem>>(
+                future: future,
+                builder: (context, snapshot) {
+                  final items = snapshot.data ?? const [];
+                  return items.isEmpty
+                      ? const SizedBox.shrink()
+                      : _shelf(
+                          '接下来追',
+                          items.take(12).toList(),
+                          wide: true,
+                          canPlay: true,
+                        );
+                },
+              ),
+            ),
+          _block(
+            _ShelfTitle(
+              library.name,
+              detail: library.isMovies ? null : _catalogCount,
+            ),
+          ),
+          if (library.isMovies) _block(_movieOptions()),
+          ..._catalogSlivers(wide: library.isSeries),
         ],
       ],
     );
   }
 
-  Widget _featuredBanner(JellyfinItem? resume) => SliverToBoxAdapter(
+  Widget _featuredBanner(
+    JellyfinItem? resume,
+    List<JellyfinLibrary> libraries,
+  ) =>
+      SliverToBoxAdapter(
         child: FutureBuilder<List<JellyfinItem>>(
-          future: recentMovies,
-          builder: (context, movies) => FutureBuilder<List<JellyfinItem>>(
-            future: recentEpisodes,
-            builder: (context, episodes) {
+          future: libraries.isEmpty ? null : _recent(libraries.first),
+          builder: (context, first) => FutureBuilder<List<JellyfinItem>>(
+            future: libraries.length < 2 ? null : _recent(libraries[1]),
+            builder: (context, second) {
               final seen = <String>{};
               final items = [
                 if (resume != null) resume,
-                ...(movies.data ?? const <JellyfinItem>[]).take(3),
-                ...(episodes.data ?? const <JellyfinItem>[]).take(2),
+                ...(first.data ?? const <JellyfinItem>[]).take(
+                  libraries.length < 2 ? 5 : 3,
+                ),
+                ...(second.data ?? const <JellyfinItem>[]).take(2),
               ]
                   .where(
                     (item) => seen.add(
@@ -383,7 +439,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
             ),
           )
         else if (catalog.isEmpty)
-          _block(_Empty(wide ? '剧集库暂无内容' : '没有符合条件的电影'))
+          _block(const _Empty('这个媒体库暂无可浏览的内容'))
         else if (more)
           _block(
             Center(
@@ -396,67 +452,46 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
           ),
       ];
 
-  Widget _recentShelf(
-    String title,
-    Future<List<JellyfinItem>>? future, {
-    required VoidCallback onAll,
-    bool wide = false,
-    bool newEpisodes = false,
-  }) =>
-      SliverToBoxAdapter(
-        child: FutureBuilder<List<JellyfinItem>>(
-          future: future,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.done &&
-                !snapshot.hasError) {
-              final items = snapshot.data ?? const [];
-              if (items.isEmpty) {
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _ShelfTitle(title, onAll: onAll),
-                      const SizedBox(height: 8),
-                      const _Empty('暂无最近入库内容'),
-                    ],
-                  ),
-                );
-              }
-              return _shelf(
-                title,
-                items,
-                onAll: onAll,
-                wide: wide,
-                newEpisodes: newEpisodes,
-              );
-            }
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _ShelfTitle(title, onAll: onAll),
-                  if (snapshot.hasError)
-                    TextButton.icon(
-                      onPressed: () => setState(() {
-                        if (newEpisodes) {
-                          recentEpisodes = _recent(VideoLibraryKind.episode);
-                        } else {
-                          recentMovies = _recent(VideoLibraryKind.movie);
-                        }
-                      }),
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('加载失败，重试'),
-                    )
-                  else
-                    const LinearProgressIndicator(minHeight: 2),
-                ],
-              ),
-            );
-          },
-        ),
-      );
+  Widget _recentShelf(JellyfinLibrary library) {
+    final title = '最近入库 · ${library.name}';
+    void open() => widget.onNavigate(library.id);
+    return FutureBuilder<List<JellyfinItem>>(
+      future: _recent(library),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.done &&
+            !snapshot.hasError &&
+            (snapshot.data?.isNotEmpty ?? false)) {
+          return _shelf(
+            title,
+            snapshot.data!,
+            onAll: open,
+            wide: library.isSeries,
+            newEpisodes: library.isSeries,
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(_left, 0, _left, 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _ShelfTitle(title, onAll: open),
+              if (snapshot.hasError)
+                TextButton.icon(
+                  onPressed: () =>
+                      setState(() => _recentById.remove(library.id)),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('加载失败，重试'),
+                )
+              else if (snapshot.connectionState == ConnectionState.done)
+                const _Empty('暂无最近入库内容')
+              else
+                const LinearProgressIndicator(minHeight: 2),
+            ],
+          ),
+        );
+      },
+    );
+  }
 
   Widget _row(
     String title,
@@ -487,13 +522,15 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
               builder: (context, size) {
                 final width = wide
                     ? (size.maxWidth * .45)
-                        .clamp(148.0, widget.tab == 0 ? 218.0 : 288.0)
+                        .clamp(148.0,
+                            widget.selectedLibrary == null ? 218.0 : 288.0)
                         .toDouble()
                     : 122.0;
                 return SizedBox(
                   height: width / (wide ? 16 / 9 : 2 / 3) + 50,
                   child: ListView.separated(
-                    key: PageStorageKey('shelf-${widget.tab}-$title'),
+                    key: PageStorageKey(
+                        'shelf-${widget.selectedLibrary?.id ?? 'home'}-$title'),
                     scrollDirection: Axis.horizontal,
                     itemCount: items.length,
                     separatorBuilder: (_, __) => const SizedBox(width: 14),

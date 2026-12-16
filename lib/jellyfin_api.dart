@@ -10,6 +10,28 @@ import 'video_segments.dart';
 import 'video_trickplay.dart';
 import 'package:http/http.dart' as http;
 
+/// A library returned for the authenticated user, in server order.
+class JellyfinLibrary {
+  const JellyfinLibrary({
+    required this.id,
+    required this.name,
+    this.collectionType = '',
+  });
+  final String id, name, collectionType;
+
+  bool get isMusic => collectionType == 'music';
+  bool get isSeries => collectionType == 'tvshows';
+  bool get isMovies => collectionType == 'movies';
+  VideoLibraryKind get catalogKind => isMovies
+      ? VideoLibraryKind.movie
+      : isSeries
+          ? VideoLibraryKind.series
+          : VideoLibraryKind.mixed;
+  VideoLibraryKind get recentKind =>
+      isSeries ? VideoLibraryKind.episode : catalogKind;
+  String get searchTypes => isMusic ? 'MusicAlbum,Audio' : catalogKind.apiName;
+}
+
 /// Typed models for Jellyfin's /Users/{id}/Items responses.
 class JellyfinItem {
   final String id, name, type;
@@ -367,10 +389,44 @@ class JellyfinApi {
         kind: JellyfinFailureKind.invalidResponse);
   }
 
+  Future<List<JellyfinLibrary>> fetchLibraries() async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final options = {'IncludeExternalContent': 'false', 'IncludeHidden': 'false'};
+    Map<String, dynamic> result;
+    try {
+      result = await _request('UserViews', query: {'UserId': id, ...options});
+    } on JellyfinApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+      result = await _request('Users/$id/Views', query: options);
+    }
+    final raw = result['Items'];
+    if (raw is! List) {
+      throw const JellyfinApiException('服务器未返回媒体库列表',
+          kind: JellyfinFailureKind.invalidResponse);
+    }
+    final seen = <String>{};
+    final libraries = <JellyfinLibrary>[];
+    for (final view in raw.whereType<Map<String, dynamic>>()) {
+      final id = view['Id'];
+      final name = view['Name'];
+      final type = (view['CollectionType'] ?? '').toString().trim().toLowerCase();
+      if (id is! String || id.isEmpty ||
+          name is! String || name.trim().isEmpty ||
+          view['IsFolder'] == false ||
+          const {'livetv', 'channels', 'playlists', 'boxsets'}.contains(type) ||
+          !seen.add(id)) {
+        continue;
+      }
+      libraries.add(JellyfinLibrary(id: id, name: name, collectionType: type));
+    }
+    return libraries;
+  }
+
   /// Server-side search so results are not limited to the initial 500 items.
   /// Returns an explicit page; the caller controls incremental loading.
   Future<SearchPage> searchItems(String term, {String types = 'Movie,Series,MusicAlbum,Audio',
-      int startIndex = 0, int limit = 48}) async {
+      int startIndex = 0, int limit = 48, String? parentId}) async {
     final id = userId;
     if (id == null || token == null) throw StateError('请先登录');
     final query = term.trim();
@@ -380,6 +436,7 @@ class JellyfinApi {
     }
     final result = await _request('Users/$id/Items', query: {
       'SearchTerm': query,
+      if (parentId != null) 'ParentId': parentId,
       'Recursive': 'true',
       'IncludeItemTypes': types,
       'StartIndex': '$startIndex',
@@ -417,6 +474,7 @@ class JellyfinApi {
   /// Scoped, server-sorted pages rather than filtering the first mixed 500 items.
   Future<SearchPage> fetchVideoLibraryPage({
     required VideoLibraryKind kind,
+    String? parentId,
     VideoLibraryOrder order = VideoLibraryOrder.title,
     int startIndex = 0,
     int limit = 48,
@@ -432,6 +490,7 @@ class JellyfinApi {
     final result = await _request('Users/$id/Items', query: {
       'Recursive': 'true',
       'IncludeItemTypes': kind.apiName,
+      if (parentId != null) 'ParentId': parentId,
       'SortBy': order.sortBy,
       'SortOrder': order.sortOrder,
       'StartIndex': '$startIndex',
@@ -453,18 +512,19 @@ class JellyfinApi {
     }
     return SearchPage(
       items: _itemsFromResponse(result)
-          .where((item) => item.type == kind.apiName).toList(),
+          .where((item) => kind.types.contains(item.type)).toList(),
       total: count ? (result['TotalRecordCount'] as num?)?.toInt() : null,
       receivedCount: raw.length,
     );
   }
 
-  Future<List<JellyfinItem>> fetchMovieGenres() async {
+  Future<List<JellyfinItem>> fetchMovieGenres({String? parentId}) async {
     final id = userId;
     if (id == null || token == null) throw StateError('请先登录');
     final result = await _request('Genres', query: {
       'UserId': id,
       'IncludeItemTypes': 'Movie',
+      if (parentId != null) 'ParentId': parentId,
       'SortBy': 'SortName',
       'SortOrder': 'Ascending',
       'EnableImages': 'false',
@@ -473,7 +533,7 @@ class JellyfinApi {
   }
 
   /// Browse music independently of the mixed, capped home listing.
-  Future<SearchPage> fetchMusicPage({required String type,
+  Future<SearchPage> fetchMusicPage({required String type, String? parentId,
       int startIndex = 0, int limit = 60}) async {
     final id = userId;
     if (id == null || token == null) throw StateError('请先登录');
@@ -484,6 +544,7 @@ class JellyfinApi {
     final data = await _request('Users/$id/Items', query: {
       'Recursive': 'true',
       'IncludeItemTypes': type,
+      if (parentId != null) 'ParentId': parentId,
       'SortBy': 'SortName',
       'SortOrder': 'Ascending',
       'StartIndex': '$startIndex',
@@ -512,23 +573,25 @@ class JellyfinApi {
 
   /// Resume list is server-side, so episodes absent from the initial library
   /// query can still appear on the dashboard.
-  Future<List<JellyfinItem>> fetchResume({int limit = 24}) async {
+  Future<List<JellyfinItem>> fetchResume({int limit = 24, String? parentId}) async {
     final id = userId;
     if (id == null || token == null) throw StateError('请先登录');
     final data = await _request('Users/$id/Items/Resume', query: {
       'Limit': '$limit', 'Recursive': 'true', 'IncludeItemTypes': 'Movie,Episode',
+      if (parentId != null) 'ParentId': parentId,
       'Fields': 'Overview,Genres,RunTimeTicks,ProductionYear',
     });
     return _itemsFromResponse(data);
   }
 
-  Future<List<JellyfinItem>> fetchNextUp({String? seriesId, int limit = 24}) async {
+  Future<List<JellyfinItem>> fetchNextUp({String? seriesId, String? parentId, int limit = 24}) async {
     final id = userId;
     if (id == null || token == null) throw StateError('请先登录');
     final data = await _request('Shows/NextUp', query: {
       'UserId': id, 'Limit': '$limit', 'EnableUserData': 'true',
       'Fields': 'Overview,Genres,RunTimeTicks,ProductionYear',
       if (seriesId != null) 'SeriesId': seriesId,
+      if (parentId != null) 'ParentId': parentId,
     });
     return _itemsFromResponse(data);
   }
@@ -1239,9 +1302,11 @@ class QuickConnectCredentials {
 }
 
 enum VideoLibraryKind {
-  movie('Movie'), series('Series'), episode('Episode');
+  movie('Movie'), series('Series'), episode('Episode'),
+  mixed('Movie,Series,MusicAlbum,Audio');
   const VideoLibraryKind(this.apiName);
   final String apiName;
+  List<String> get types => apiName.split(',');
 }
 
 enum VideoLibraryOrder {

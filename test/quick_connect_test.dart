@@ -10,18 +10,20 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/library_page.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
-http.Response json(Object body, {int status = 200}) =>
-    http.Response(jsonEncode(body), status,
-        headers: {'content-type': 'application/json; charset=utf-8'});
+http.Response json(Object body, {int status = 200}) => http.Response(
+      jsonEncode(body),
+      status,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
 
 const challengeBody = {
   'Code': '012345',
   'Secret': 'temporary-secret',
-  'Authenticated': false
+  'Authenticated': false,
 };
 const authBody = {
   'AccessToken': 'test-token',
-  'User': {'Id': 'test-id', 'Name': 'River'}
+  'User': {'Id': 'test-id', 'Name': 'River'},
 };
 
 class _Store implements SessionStore {
@@ -53,24 +55,29 @@ Widget screen(JellyfinApi api, SessionStore store) => MaterialApp(
     );
 
 Future<void> _openQuick(
-    WidgetTester tester, JellyfinApi api, _Store store) async {
+  WidgetTester tester,
+  JellyfinApi api,
+  _Store store,
+) async {
   await tester.binding.setSurfaceSize(const Size(1100, 840));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(screen(api, store));
   await tester.pumpAndSettle();
   await tester.enterText(
-      find.byType(TextField).first, 'https://example.test/jellyfin/');
+    find.byType(TextField).first,
+    'https://example.test/jellyfin/',
+  );
   await tester.tap(find.text('快速连接'));
   await tester.pumpAndSettle();
 }
 
 void main() {
   testWidgets(
-      'Quick Connect waits for approval, then saves the authorized account',
-      (tester) async {
-    int polls = 0, redemptions = 0;
-    final store = _Store();
-    final api = JellyfinApi(
+    'Quick Connect waits for approval, then saves the authorized account',
+    (tester) async {
+      int polls = 0, redemptions = 0;
+      final store = _Store();
+      final api = JellyfinApi(
         deviceId: 'desktop-test',
         client: MockClient((req) async {
           final path = req.url.path;
@@ -92,45 +99,52 @@ void main() {
             redemptions++;
             expect(req.method, 'POST');
             expect(
-                req.url.path, '/jellyfin/Users/AuthenticateWithQuickConnect');
+              req.url.path,
+              '/jellyfin/Users/AuthenticateWithQuickConnect',
+            );
             expect(jsonDecode(req.body), {'Secret': 'temporary-secret'});
             return json(authBody);
           }
           return json({'Items': [], 'TotalRecordCount': 0});
-        }));
-    await _openQuick(tester, api, store);
-    expect(find.text('012345'), findsOneWidget);
-    expect(find.text('temporary-secret'), findsNothing);
-    await tester.pump(const Duration(seconds: 2));
-    await tester.pumpAndSettle();
-    expect(polls, 1);
-    expect(store.saved, isNull);
-    await tester.pump(const Duration(seconds: 2));
-    await tester.pumpAndSettle();
-    expect(polls, 2);
-    expect(redemptions, 1);
-    expect(store.saved?.token, 'test-token');
-    expect(store.saved?.username, 'River');
-    expect(store.saved?.serverUrl, 'https://example.test/jellyfin');
-    expect(find.text('最近入库 · 电影'), findsOneWidget);
-  });
+        }),
+      );
+      await _openQuick(tester, api, store);
+      expect(find.text('012345'), findsOneWidget);
+      expect(find.text('temporary-secret'), findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(polls, 1);
+      expect(store.saved, isNull);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(polls, 2);
+      expect(redemptions, 1);
+      expect(store.saved?.token, 'test-token');
+      expect(store.saved?.username, 'River');
+      expect(store.saved?.serverUrl, 'https://example.test/jellyfin');
+      expect(find.byKey(const ValueKey('library-home')), findsOneWidget);
+    },
+  );
 
-  testWidgets('cancelling during approval never applies a late token',
-      (tester) async {
+  testWidgets('cancelling during approval never applies a late token', (
+    tester,
+  ) async {
     final store = _Store();
     final response = Completer<http.Response>();
     int redeem = 0;
-    final api = JellyfinApi(client: MockClient((req) async {
-      if (req.url.path.endsWith('/Initiate')) return json(challengeBody);
-      if (req.url.path.endsWith('/Connect')) {
-        return json({'Authenticated': true});
-      }
-      if (req.url.path.endsWith('/AuthenticateWithQuickConnect')) {
-        redeem++;
-        return response.future;
-      }
-      return json({'Items': []});
-    }));
+    final api = JellyfinApi(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/Initiate')) return json(challengeBody);
+        if (req.url.path.endsWith('/Connect')) {
+          return json({'Authenticated': true});
+        }
+        if (req.url.path.endsWith('/AuthenticateWithQuickConnect')) {
+          redeem++;
+          return response.future;
+        }
+        return json({'Items': []});
+      }),
+    );
     await _openQuick(tester, api, store);
     await tester.pump(const Duration(seconds: 2));
     await tester.pump();
@@ -144,16 +158,21 @@ void main() {
     expect(find.text('连接 Jellyfin'), findsOneWidget);
   });
 
-  testWidgets('expired code offers regeneration without password changes',
-      (tester) async {
+  testWidgets('expired code offers regeneration without password changes', (
+    tester,
+  ) async {
     int starts = 0;
-    final api = JellyfinApi(client: MockClient((req) async {
-      if (req.url.path.endsWith('/Initiate')) {
-        return json(
-            {...challengeBody, 'Code': ++starts == 1 ? '012345' : '654321'});
-      }
-      return http.Response('', 404);
-    }));
+    final api = JellyfinApi(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/Initiate')) {
+          return json({
+            ...challengeBody,
+            'Code': ++starts == 1 ? '012345' : '654321',
+          });
+        }
+        return http.Response('', 404);
+      }),
+    );
     await _openQuick(tester, api, _Store());
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
@@ -165,43 +184,58 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('disabled Quick Connect keeps ordinary login available',
-      (tester) async {
+  testWidgets('disabled Quick Connect keeps ordinary login available', (
+    tester,
+  ) async {
     final api = JellyfinApi(
-        client: MockClient(
-            (_) async => http.Response('Quick connect is disabled', 401)));
+      client: MockClient(
+        (_) async => http.Response('Quick connect is disabled', 401),
+      ),
+    );
     await _openQuick(tester, api, _Store());
     expect(find.text('服务器未启用快速连接，请使用账号密码登录'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(
-        tester
-            .widget<FilledButton>(
-                find.widgetWithText(FilledButton, '连接 Jellyfin'))
-            .onPressed,
-        isNotNull);
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, '连接 Jellyfin'),
+          )
+          .onPressed,
+      isNotNull,
+    );
   });
 
-  test('server redirects and address changes cannot move a challenge',
-      () async {
-    int hits = 0;
-    final api = JellyfinApi(client: MockClient((req) async {
-      hits++;
-      expect(req.followRedirects, isFalse);
-      if (hits == 1) {
-        return http.Response('', 302,
-            headers: {'location': 'https://another.test'});
-      }
-      return json(challengeBody);
-    }))
-      ..setServer('https://example.test');
-    addTearDown(api.dispose);
-    await expectLater(
-        api.beginQuickConnect(), throwsA(isA<JellyfinApiException>()));
-    final challenge = await api.beginQuickConnect();
-    api.setServer('https://another.test');
-    await expectLater(api.isQuickConnectApproved(challenge),
-        throwsA(isA<JellyfinApiException>()));
-    expect(hits, 2);
-  });
+  test(
+    'server redirects and address changes cannot move a challenge',
+    () async {
+      int hits = 0;
+      final api = JellyfinApi(
+        client: MockClient((req) async {
+          hits++;
+          expect(req.followRedirects, isFalse);
+          if (hits == 1) {
+            return http.Response(
+              '',
+              302,
+              headers: {'location': 'https://another.test'},
+            );
+          }
+          return json(challengeBody);
+        }),
+      )..setServer('https://example.test');
+      addTearDown(api.dispose);
+      await expectLater(
+        api.beginQuickConnect(),
+        throwsA(isA<JellyfinApiException>()),
+      );
+      final challenge = await api.beginQuickConnect();
+      api.setServer('https://another.test');
+      await expectLater(
+        api.isQuickConnectApproved(challenge),
+        throwsA(isA<JellyfinApiException>()),
+      );
+      expect(hits, 2);
+    },
+  );
 }

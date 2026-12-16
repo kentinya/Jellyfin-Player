@@ -6,6 +6,7 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_home.dart';
+import 'mobile_playback_exit.dart';
 import 'mobile_video.dart';
 
 const mobileSplitWidth = 720.0;
@@ -312,11 +313,14 @@ class _LibraryState extends State<_Library> {
   }
 
   Future<void> _play(JellyfinItem item) async {
-    await Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (context) =>
-          widget.playbackBuilder?.call(widget.api, item) ??
-          MobileVideoPage(api: widget.api, item: item),
-    ));
+    final exit = await Navigator.of(context).push<MobilePlaybackExitResult>(
+      MaterialPageRoute(
+        builder: (context) =>
+            widget.playbackBuilder?.call(widget.api, item) ??
+            MobileVideoPage(api: widget.api, item: item),
+      ),
+    );
+    if (exit != null) await exit.synchronized;
     if (mounted && _shelf == _Shelf.resume) _reload();
   }
 

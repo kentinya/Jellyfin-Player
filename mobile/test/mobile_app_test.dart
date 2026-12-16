@@ -1,8 +1,11 @@
 // ignore: deprecated_member_use
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_app.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video.dart';
+import 'package:jellyfin_cinema_mobile/mobile_playback_exit.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
@@ -31,6 +34,24 @@ class _Api extends JellyfinApi {
   @override
   Future<List<JellyfinItem>> fetchSeriesEpisodes(String seriesId) async =>
       [_episode];
+}
+
+class _ResumeApi extends _Api {
+  int reads = 0;
+  bool synchronized = false;
+  @override
+  Future<List<JellyfinItem>> fetchResume({int limit = 24}) async {
+    reads++;
+    return [
+      JellyfinItem(
+          id: 'm',
+          name: 'Movie sample',
+          type: 'Movie',
+          runTimeTicks: const Duration(minutes: 12).inMicroseconds * 10,
+          playbackPositionTicks:
+              Duration(minutes: synchronized ? 5 : 2).inMicroseconds * 10),
+    ];
+  }
 }
 
 class _ApiWithFeatured extends _Api {
@@ -115,6 +136,62 @@ void main() {
     expect(find.text('Playing m2'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final slow in [false, true]) {
+    testWidgets(
+        'return from playback reads the saved position (${slow ? 'slow stop' : 'prompt stop'})',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = _ResumeApi();
+      final save = Completer<void>();
+      int finalReports = 0;
+      await tester.pumpWidget(MobileApp(
+        api: api,
+        sessions: _Sessions(),
+        playbackBuilder: (_, item) => MobilePlaybackExit(
+          finish: () async {
+            finalReports++;
+            await save.future;
+            api.synchronized = true;
+          },
+          child: Scaffold(appBar: AppBar(title: const Text('Playing'))),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('剩 10 分钟'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('mobile-item-m')));
+      await tester.pumpAndSettle();
+      if (slow) {
+        await tester.binding.handlePopRoute();
+      } else {
+        await tester.tap(find.byType(BackButton));
+      }
+      await tester.pump();
+      expect(finalReports, 1);
+      expect(find.text('Playing'), findsOneWidget);
+      expect(api.reads, 1);
+      if (slow) {
+        // A second Back must not add another stop. A slow network does not
+        // keep the player route open past the grace period.
+        await tester.binding.handlePopRoute();
+        await tester.pump(MobilePlaybackExit.gracePeriod);
+        await tester.pumpAndSettle();
+        expect(find.text('Playing'), findsNothing);
+        expect(find.text('剩 10 分钟'), findsOneWidget);
+        expect(finalReports, 1);
+        expect(api.reads, 1);
+      }
+      save.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Playing'), findsNothing);
+      expect(find.text('剩 7 分钟'), findsOneWidget);
+      expect(api.reads, 2);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('tablet keeps the catalog and series detail visible together',
       (tester) async {

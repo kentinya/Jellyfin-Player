@@ -8,6 +8,8 @@ import 'package:jellyfin_universal_player/video_playback_reporting.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'mobile_playback_exit.dart';
+
 // A conservative, untranscoded baseline for the first Android preview.
 // Do not reuse the desktop profile's HDR, Dolby Vision, or passthrough claims.
 const mobileVideoProfile = <String, Object?>{
@@ -57,6 +59,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Timer? _heartbeat;
   bool _opened = false, _background = false;
   String? _error;
+  Future<void>? _exitReport;
+  bool get _leaving => _exitReport != null;
 
   @override
   void initState() {
@@ -70,6 +74,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     });
     _playing = _player.stream.playing.listen((playing) {
+      if (_leaving) return;
       if (playing && _background) unawaited(_player.pause());
       final plan = _plan;
       if (plan == null || !_opened) return;
@@ -98,7 +103,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         directPlayOnly: true,
         deviceProfile: mobileVideoProfile,
       );
-      if (!mounted) return;
+      if (!mounted || _leaving) return;
       final plan = plans.firstWhere(
         (p) => p.supportsDirectPlay && p.directUrl != null,
       );
@@ -111,10 +116,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         ),
         play: !_background,
       );
-      if (!mounted) return;
+      if (!mounted || _leaving) return;
       setState(() => _opened = true);
       if (_background) await _player.pause();
-      if (!mounted) return;
+      if (!mounted || _leaving) return;
       if (_player.state.playing && !_background) {
         _report.begin(plan,
             position: _position, paused: false, playMethod: 'DirectPlay');
@@ -140,43 +145,59 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
+  Future<void> _finish() {
+    final previous = _exitReport;
+    if (previous != null) return previous;
+    _heartbeat?.cancel();
+    final plan = _plan;
+    final finalPosition = _position;
+    return _exitReport = _opened && plan != null
+        ? _report.end(plan, position: finalPosition, saveOnExit: true)
+        : Future<void>.value();
+  }
+
+  Future<void> _leave() {
+    final report = _finish();
+    unawaited(_player.pause().catchError((Object _) {}));
+    return report;
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _heartbeat?.cancel();
     unawaited(_errors.cancel());
     unawaited(_playing.cancel());
-    final plan = _plan;
-    if (_opened && plan != null) {
-      unawaited(_report.end(plan, position: _position, saveOnExit: true));
-    }
+    unawaited(_finish());
     unawaited(_player.dispose());
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(
-            title: Text(widget.item.name,
-                maxLines: 1, overflow: TextOverflow.ellipsis)),
-        body: SafeArea(
-          child: Stack(fit: StackFit.expand, children: [
-            Video(controller: _video, fit: BoxFit.contain),
-            if (!_opened && _error == null)
-              const IgnorePointer(
-                child: Center(child: CircularProgressIndicator()),
-              ),
-            if (_error case final error?)
-              ColoredBox(
-                color: Colors.black87,
-                child: Center(
-                    child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Text(error, textAlign: TextAlign.center),
-                )),
-              ),
-          ]),
+  Widget build(BuildContext context) => MobilePlaybackExit(
+        finish: _leave,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+              title: Text(widget.item.name,
+                  maxLines: 1, overflow: TextOverflow.ellipsis)),
+          body: SafeArea(
+            child: Stack(fit: StackFit.expand, children: [
+              Video(controller: _video, fit: BoxFit.contain),
+              if (!_opened && _error == null)
+                const IgnorePointer(
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              if (_error case final error?)
+                ColoredBox(
+                  color: Colors.black87,
+                  child: Center(
+                      child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(error, textAlign: TextAlign.center),
+                  )),
+                ),
+            ]),
+          ),
         ),
       );
 }

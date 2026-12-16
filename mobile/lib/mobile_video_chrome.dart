@@ -455,17 +455,23 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
             children: [
               const SizedBox(width: 9),
               Expanded(
-                child: Text(
-                  '${mobilePlaybackClock(time)} / ${mobilePlaybackClock(_duration)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _muted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
+                child: LayoutBuilder(builder: (_, bounds) {
+                  final current = mobilePlaybackClock(time);
+                  final duration = mobilePlaybackClock(_duration);
+                  final compact = bounds.maxWidth < 104;
+                  return Text(
+                    compact ? '$current\n/ $duration' : '$current / $duration',
+                    maxLines: compact ? 2 : 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: _muted,
+                      fontSize: compact ? 10 : 12,
+                      height: 1.22,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  );
+                }),
               ),
               ...widget.tools,
               IconButton(

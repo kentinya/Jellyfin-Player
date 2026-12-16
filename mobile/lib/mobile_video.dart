@@ -335,7 +335,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         },
       );
 
-  Widget _trackButton() => MobileTrackButton(
+  Widget _trackButton(MobileTrackKind kind) => MobileTrackButton(
+        kind: kind,
         available: () => _player.state.tracks,
         selected: () => _player.state.track,
         selectAudio: (track) async {
@@ -388,7 +389,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                           icon: const Icon(Icons.playlist_play_rounded),
                           onPressed: () => unawaited(_chooseEpisode(surface)),
                         ),
-                      _trackButton(),
+                      _trackButton(MobileTrackKind.audio),
+                      _trackButton(MobileTrackKind.subtitle),
                       _optionsButton(),
                     ],
                   ),

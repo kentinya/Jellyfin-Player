@@ -45,7 +45,8 @@ Widget chrome(Player player, {bool fullscreen = false}) => MaterialApp(
           tools: [
             for (final (label, icon) in const [
               ('选集', Icons.playlist_play),
-              ('音轨与字幕', Icons.closed_caption),
+              ('音轨', Icons.graphic_eq),
+              ('字幕', Icons.closed_caption),
               ('播放设置', Icons.settings),
             ])
               IconButton(onPressed: () {}, icon: Icon(icon), tooltip: label),

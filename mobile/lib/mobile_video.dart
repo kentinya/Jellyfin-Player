@@ -9,6 +9,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'mobile_playback_exit.dart';
+import 'mobile_track_button.dart';
 
 // A conservative, untranscoded baseline for the first Android preview.
 // Do not reuse the desktop profile's HDR, Dolby Vision, or passthrough claims.
@@ -172,6 +173,17 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     super.dispose();
   }
 
+  Widget _trackButton() => MobileTrackButton(
+        available: () => _player.state.tracks,
+        selected: () => _player.state.track,
+        selectAudio: (track) async {
+          if (mounted && !_leaving) await _player.setAudioTrack(track);
+        },
+        selectSubtitle: (track) async {
+          if (mounted && !_leaving) await _player.setSubtitleTrack(track);
+        },
+      );
+
   @override
   Widget build(BuildContext context) => MobilePlaybackExit(
         finish: _leave,
@@ -179,10 +191,24 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           backgroundColor: Colors.black,
           appBar: AppBar(
               title: Text(widget.item.name,
-                  maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              actions: [if (_opened && _error == null) _trackButton()]),
           body: SafeArea(
             child: Stack(fit: StackFit.expand, children: [
-              Video(controller: _video, fit: BoxFit.contain),
+              MaterialVideoControlsTheme(
+                normal: const MaterialVideoControlsThemeData(),
+                fullscreen: MaterialVideoControlsThemeData(
+                  topButtonBar: [
+                    const Spacer(),
+                    if (_opened && _error == null) _trackButton(),
+                  ],
+                ),
+                child: Video(
+                  controller: _video,
+                  fit: BoxFit.contain,
+                  controls: MaterialVideoControls,
+                ),
+              ),
               if (!_opened && _error == null)
                 const IgnorePointer(
                   child: Center(child: CircularProgressIndicator()),

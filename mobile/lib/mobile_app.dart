@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
+import 'mobile_home.dart';
 import 'mobile_video.dart';
 
 const mobileSplitWidth = 720.0;
@@ -145,8 +146,20 @@ class _MobileAppState extends State<MobileApp> {
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xFFA8CDFF), brightness: Brightness.dark),
-          scaffoldBackgroundColor: const Color(0xFF11151C),
+              seedColor: cinemaAccent, brightness: Brightness.dark),
+          scaffoldBackgroundColor: cinemaBase,
+          appBarTheme: const AppBarTheme(
+            backgroundColor: cinemaBase,
+            surfaceTintColor: Colors.transparent,
+          ),
+          navigationBarTheme: const NavigationBarThemeData(
+            backgroundColor: Color(0xFF111823),
+            indicatorColor: Color(0xFF293B55),
+          ),
+          navigationRailTheme: const NavigationRailThemeData(
+            backgroundColor: cinemaBase,
+            indicatorColor: Color(0xFF293B55),
+          ),
           useMaterial3: true,
         ),
         home: _restoring
@@ -228,7 +241,7 @@ class _MobileAppState extends State<MobileApp> {
 }
 
 enum _Shelf {
-  resume('继续观看', Icons.play_circle_outline_rounded),
+  resume('首页', Icons.home_rounded),
   movies('电影', Icons.movie_outlined),
   series('电视剧', Icons.live_tv_rounded);
 
@@ -256,6 +269,16 @@ class _LibraryState extends State<_Library> {
   _Shelf _shelf = _Shelf.resume;
   JellyfinItem? _selected;
   late Future<List<JellyfinItem>> _items = _load();
+  late Future<List<JellyfinItem>> _homeMovies = _loadHomeMovies();
+
+  Future<List<JellyfinItem>> _loadHomeMovies() async {
+    try {
+      return await widget.api.fetchItems(types: 'Movie', limit: 12);
+    } catch (_) {
+      // Home can still show queued items if its secondary shelf is unavailable.
+      return const [];
+    }
+  }
 
   Future<List<JellyfinItem>> _load() => switch (_shelf) {
         _Shelf.resume => widget.api.fetchResume(),
@@ -263,7 +286,10 @@ class _LibraryState extends State<_Library> {
         _Shelf.series => widget.api.fetchItems(types: 'Series', limit: 60),
       };
 
-  void _reload() => setState(() => _items = _load());
+  void _reload() => setState(() {
+        _items = _load();
+        if (_shelf == _Shelf.resume) _homeMovies = _loadHomeMovies();
+      });
 
   void _change(int index) => setState(() {
         _shelf = _Shelf.values[index];
@@ -298,9 +324,23 @@ class _LibraryState extends State<_Library> {
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, size) {
         final split = size.maxWidth >= mobileSplitWidth;
         final content = _shelfBody(split);
+        final showDetails =
+            split && (_shelf != _Shelf.resume || _selected != null);
         return Scaffold(
           appBar: AppBar(
-            title: Text(_shelf.label),
+            title: _shelf == _Shelf.resume
+                ? const Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.play_circle_fill_rounded,
+                        color: cinemaAccent, size: 25),
+                    SizedBox(width: 9),
+                    Flexible(
+                        child: Text('Jellyfin Cinema',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 19, fontWeight: FontWeight.w700))),
+                  ])
+                : Text(_shelf.label,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
             actions: [
               IconButton(
                   tooltip: '刷新',
@@ -331,6 +371,7 @@ class _LibraryState extends State<_Library> {
           bottomNavigationBar: split
               ? null
               : NavigationBar(
+                  height: 65,
                   selectedIndex: _shelf.index,
                   onDestinationSelected: _change,
                   destinations: [
@@ -354,18 +395,20 @@ class _LibraryState extends State<_Library> {
                                 label: Text(shelf.label)),
                         ],
                       ),
-                      const VerticalDivider(width: 1),
+                      const VerticalDivider(width: 1, color: cinemaGlass),
                       Expanded(flex: 3, child: content),
-                      const VerticalDivider(width: 1),
-                      Expanded(
-                          flex: 2,
-                          child: _selected == null
-                              ? const Center(child: Text('点选海报查看详情'))
-                              : _Details(
-                                  key: ValueKey(_selected!.id),
-                                  api: widget.api,
-                                  item: _selected!,
-                                  play: _play)),
+                      if (showDetails)
+                        const VerticalDivider(width: 1, color: cinemaGlass),
+                      if (showDetails)
+                        Expanded(
+                            flex: 2,
+                            child: _selected == null
+                                ? const Center(child: Text('点选海报查看详情'))
+                                : _Details(
+                                    key: ValueKey(_selected!.id),
+                                    api: widget.api,
+                                    item: _selected!,
+                                    play: _play)),
                     ])
                   : content),
         );
@@ -380,11 +423,29 @@ class _LibraryState extends State<_Library> {
           }
           if (snapshot.hasError) return _problem(snapshot.error, _reload);
           final items = snapshot.data ?? const <JellyfinItem>[];
+          if (_shelf == _Shelf.resume) {
+            return FutureBuilder<List<JellyfinItem>>(
+              future: _homeMovies,
+              builder: (context, movies) {
+                if (items.isEmpty &&
+                    movies.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                return CinemaHome(
+                  api: widget.api,
+                  resume: items,
+                  movies: movies.data ?? const [],
+                  wide: split && _selected == null,
+                  play: _play,
+                  details: (item) => _open(item, split: split),
+                  openMovies: () => _change(_Shelf.movies.index),
+                  notice: widget.notice,
+                );
+              },
+            );
+          }
           if (items.isEmpty) {
-            return Center(
-                child: Text(_shelf == _Shelf.resume
-                    ? '没有待续播的影片，去电影或电视剧看看。'
-                    : '这个媒体库暂时没有内容。'));
+            return Center(child: Text('这个媒体库暂时没有内容。'));
           }
           return CustomScrollView(slivers: [
             if (widget.notice case final notice?)
@@ -410,7 +471,15 @@ class _LibraryState extends State<_Library> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(child: _Poster(api: widget.api, item: item)),
+                        Expanded(
+                            child: SizedBox(
+                                width: double.infinity,
+                                child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: CinemaArtwork(
+                                        api: widget.api,
+                                        item: item,
+                                        wide: false)))),
                         const SizedBox(height: 6),
                         Text(item.seriesName ?? item.name,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -452,8 +521,19 @@ class _DetailsState extends State<_Details> {
           child: Padding(
         padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(17),
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: CinemaArtwork(api: widget.api, item: item, wide: true),
+            ),
+          ),
+          const SizedBox(height: 16),
           Text(item.seriesName ?? item.name,
-              style: Theme.of(context).textTheme.headlineSmall),
+              style: Theme.of(context)
+                  .textTheme
+                  .headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.w700)),
           const SizedBox(height: 6),
           Text(item.subtitle),
           if (item.overview case final overview? when overview.isNotEmpty) ...[
@@ -504,35 +584,6 @@ class _DetailsState extends State<_Details> {
           },
         ),
     ]);
-  }
-}
-
-class _Poster extends StatelessWidget {
-  const _Poster({required this.api, required this.item});
-  final JellyfinApi api;
-  final JellyfinItem item;
-
-  @override
-  Widget build(BuildContext context) {
-    const placeholder = ColoredBox(
-      color: Color(0xFF263142),
-      child: Center(child: Icon(Icons.movie_outlined, size: 32)),
-    );
-    return SizedBox(
-      width: double.infinity,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: Image.network(
-          api.imageUrl(item.seriesId ?? item.id, width: 360).toString(),
-          headers: api.mediaHeaders,
-          excludeFromSemantics: true,
-          fit: BoxFit.cover,
-          frameBuilder: (_, image, frame, immediate) =>
-              immediate || frame != null ? image : placeholder,
-          errorBuilder: (_, __, ___) => placeholder,
-        ),
-      ),
-    );
   }
 }
 

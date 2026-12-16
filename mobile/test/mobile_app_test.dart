@@ -33,6 +33,20 @@ class _Api extends JellyfinApi {
       [_episode];
 }
 
+class _ApiWithFeatured extends _Api {
+  @override
+  Future<List<JellyfinItem>> fetchItems({
+    String types = 'Movie,Series,MusicAlbum',
+    int limit = 60,
+    String? search,
+    String? parentId,
+  }) async =>
+      const [
+        _movie,
+        JellyfinItem(id: 'm2', name: 'Another movie', type: 'Movie'),
+      ];
+}
+
 class _Sessions implements SessionStore {
   @override
   Future<SavedSession?> load() async => const SavedSession(
@@ -74,9 +88,31 @@ void main() {
     expect(find.byType(NavigationRail), findsNothing);
     await tester.tap(find.byKey(const ValueKey('mobile-item-m')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('播放'));
-    await tester.pumpAndSettle();
     expect(find.text('Playing m'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('home banner is manual, supports compact phones and can play',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 680);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MobileApp(
+      api: _ApiWithFeatured(),
+      sessions: _Sessions(),
+      playbackBuilder: (_, item) => Scaffold(body: Text('Playing ${item.id}')),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 8));
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.tap(find.byTooltip('下一张'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('mobile-hero-play')));
+    await tester.pumpAndSettle();
+    expect(find.text('Playing m2'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

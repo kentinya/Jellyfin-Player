@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/video_chapters.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 
+import 'mobile_player_panel.dart';
+
 const mobilePlaybackRates = <double>[.5, .75, 1, 1.25, 1.5, 1.75, 2];
 
 String mobilePlaybackClock(Duration value) {
@@ -34,21 +36,12 @@ class MobileVideoOptionsButton extends StatelessWidget {
   final Future<void> Function(BuildContext)? showSeekPreview;
 
   Future<T?> _sheet<T>(BuildContext context, List<Widget> children) =>
-      showModalBottomSheet<T>(
-        context: context,
-        useRootNavigator: true,
-        useSafeArea: true,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (_) => FractionallySizedBox(
-          heightFactor: .77,
-          child: SafeArea(
-            top: false,
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-              children: children,
-            ),
-          ),
+      showMobilePlayerPanel<T>(
+        context,
+        heightFactor: .77,
+        builder: (_) => ListView(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+          children: children,
         ),
       );
 

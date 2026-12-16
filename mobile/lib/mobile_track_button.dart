@@ -3,6 +3,8 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/track_labels.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'mobile_player_panel.dart';
+
 /// Shows tracks reported by the open media, never guessed from Jellyfin
 /// indices. Selection is local to this player and doesn't reopen the media.
 class MobileTrackButton extends StatelessWidget {
@@ -34,72 +36,62 @@ class MobileTrackButton extends StatelessWidget {
     final subtitles = _subtitles(tracks);
     final external = serverSubtitles?.call() ?? const [];
     final activeExternal = activeServerSubtitle?.call();
-    final result = await showModalBottomSheet<Object>(
-      context: context,
-      useRootNavigator: true,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheet) => FractionallySizedBox(
-        heightFactor: .76,
-        child: SafeArea(
-          top: false,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            children: [
-              const _Title('音轨'),
-              if (audio.isEmpty)
-                const ListTile(title: Text('没有检测到内封音轨'))
-              else ...[
-                _option(
-                    sheet, AudioTrack.auto(), '自动', current.audio.id == 'auto'),
-                for (final (index, track) in audio.indexed)
-                  _option(
-                    sheet,
-                    track,
-                    trackName(
-                        title: track.title,
-                        language: track.language,
-                        fallback: '音轨 ${index + 1}'),
-                    track.id == current.audio.id,
-                    details: trackDetails(
-                        codec: track.codec,
-                        channels: track.channels,
-                        isDefault: track.isDefault == true),
-                  ),
-              ],
-              const Divider(height: 24),
-              const _Title('字幕'),
-              _option(sheet, SubtitleTrack.no(), '关闭字幕',
-                  current.subtitle.id == 'no'),
-              if (subtitles.isEmpty)
-                const ListTile(title: Text('这部片没有可选的内封字幕'))
-              else ...[
-                _option(sheet, SubtitleTrack.auto(), '自动选择字幕',
-                    current.subtitle.id == 'auto'),
-                for (final (index, track) in subtitles.indexed)
-                  _option(
-                    sheet,
-                    track,
-                    trackName(
-                        title: track.title,
-                        language: track.language,
-                        fallback: '字幕 ${index + 1}'),
-                    track.id == current.subtitle.id,
-                    details: trackDetails(
-                        codec: track.codec, isDefault: track.isDefault == true),
-                  ),
-              ],
-              if (external.isNotEmpty && selectServerSubtitle != null) ...[
-                const Divider(height: 24),
-                const _Title('服务器外挂字幕'),
-                for (final subtitle in external)
-                  _option(sheet, subtitle, subtitle.label,
-                      subtitle.uri == activeExternal?.uri),
-              ],
-            ],
-          ),
-        ),
+    final result = await showMobilePlayerPanel<Object>(
+      context,
+      heightFactor: .76,
+      builder: (sheet) => ListView(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        children: [
+          const _Title('音轨'),
+          if (audio.isEmpty)
+            const ListTile(title: Text('没有检测到内封音轨'))
+          else ...[
+            _option(sheet, AudioTrack.auto(), '自动', current.audio.id == 'auto'),
+            for (final (index, track) in audio.indexed)
+              _option(
+                sheet,
+                track,
+                trackName(
+                    title: track.title,
+                    language: track.language,
+                    fallback: '音轨 ${index + 1}'),
+                track.id == current.audio.id,
+                details: trackDetails(
+                    codec: track.codec,
+                    channels: track.channels,
+                    isDefault: track.isDefault == true),
+              ),
+          ],
+          const Divider(height: 24),
+          const _Title('字幕'),
+          _option(
+              sheet, SubtitleTrack.no(), '关闭字幕', current.subtitle.id == 'no'),
+          if (subtitles.isEmpty)
+            const ListTile(title: Text('这部片没有可选的内封字幕'))
+          else ...[
+            _option(sheet, SubtitleTrack.auto(), '自动选择字幕',
+                current.subtitle.id == 'auto'),
+            for (final (index, track) in subtitles.indexed)
+              _option(
+                sheet,
+                track,
+                trackName(
+                    title: track.title,
+                    language: track.language,
+                    fallback: '字幕 ${index + 1}'),
+                track.id == current.subtitle.id,
+                details: trackDetails(
+                    codec: track.codec, isDefault: track.isDefault == true),
+              ),
+          ],
+          if (external.isNotEmpty && selectServerSubtitle != null) ...[
+            const Divider(height: 24),
+            const _Title('服务器外挂字幕'),
+            for (final subtitle in external)
+              _option(sheet, subtitle, subtitle.label,
+                  subtitle.uri == activeExternal?.uri),
+          ],
+        ],
       ),
     );
     if (!root.mounted || result == null) return;

@@ -1,0 +1,142 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_cinema_mobile/mobile_player_panel.dart';
+import 'package:jellyfin_cinema_mobile/mobile_video_chrome.dart';
+import 'package:media_kit/media_kit.dart';
+
+class _Engine extends PlatformPlayer {
+  _Engine() : super(configuration: const PlayerConfiguration()) {
+    state = const PlayerState(
+      playing: true,
+      position: Duration(minutes: 2),
+      duration: Duration(minutes: 40),
+      videoParams: VideoParams(dw: 1920, dh: 1080),
+    );
+  }
+  final seeks = <Duration>[];
+  @override
+  Future<void> seek(Duration duration) async => seeks.add(duration);
+  void playing(bool value) => playingController.add(value);
+}
+
+const surface = ValueKey('video-chrome-surface');
+const timeline = ValueKey('video-chrome-seek');
+const title = ValueKey('video-chrome-title');
+const preview = ValueKey('video-chrome-preview');
+const panel = ValueKey('mobile-player-side-panel');
+
+void viewport(WidgetTester t, Size size) {
+  t.view.devicePixelRatio = 1;
+  t.view.physicalSize = size;
+  addTearDown(t.view.resetPhysicalSize);
+  addTearDown(t.view.resetDevicePixelRatio);
+}
+
+Widget chrome(Player player, {bool fullscreen = false}) => MaterialApp(
+      home: Scaffold(
+        body: MobileVideoChrome(
+          player: player,
+          title: '海边车站',
+          eyebrow: '潮汐来信 · 第 1 集',
+          ready: true,
+          fullscreen: fullscreen,
+          back: () {},
+          toggleFullscreen: () {},
+          tools: [
+            for (final (label, icon) in const [
+              ('选集', Icons.playlist_play),
+              ('音轨与字幕', Icons.closed_caption),
+              ('播放设置', Icons.settings),
+            ])
+              IconButton(onPressed: () {}, icon: Icon(icon), tooltip: label),
+          ],
+          activeSegment: () => null,
+        ),
+      ),
+    );
+
+void main() {
+  testWidgets(
+      'phone controls follow 16:9 video and dragging shows time before one seek',
+      (t) async {
+    viewport(t, const Size(390, 844));
+    final engine = _Engine();
+    await t.pumpWidget(chrome(Player(platformPlayer: engine)));
+    final top = t.getCenter(find.byKey(title)).dy;
+    final rail = t.getCenter(find.byKey(timeline)).dy;
+    final frameBottom = (844 + 390 * 9 / 16) / 2;
+    expect(top, greaterThan(230));
+    expect((rail - frameBottom).abs(), lessThan(44));
+    expect(t.takeException(), isNull);
+
+    final slider = t.getRect(find.byKey(timeline));
+    final gesture = await t.startGesture(
+      Offset(slider.left + slider.width * .15, slider.center.dy),
+    );
+    await t.pump();
+    await gesture
+        .moveTo(Offset(slider.left + slider.width * .63, slider.center.dy));
+    await t.pump();
+    expect(find.byKey(preview), findsOneWidget);
+    expect(engine.seeks, isEmpty);
+    await gesture.up();
+    await t.pump();
+    expect(engine.seeks, hasLength(1));
+    expect(engine.seeks.single.inMinutes, inInclusiveRange(23, 28));
+    expect(find.byKey(preview), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  testWidgets('wide controls hide while playing and reveal on one tap',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine();
+    await t
+        .pumpWidget(chrome(Player(platformPlayer: engine), fullscreen: true));
+    expect(t.getCenter(find.byKey(timeline)).dy, greaterThan(300));
+    await t.pump(const Duration(seconds: 4));
+    await t.pump(const Duration(milliseconds: 180));
+    expect(find.byTooltip('播放设置').hitTestable(), findsNothing);
+    await t.tapAt(const Offset(200, 125));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('播放设置').hitTestable(), findsOneWidget);
+    engine.playing(false);
+    await t.pump();
+    await t.pump(const Duration(seconds: 5));
+    expect(find.byTooltip('播放设置').hitTestable(), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  for (final wide in [false, true]) {
+    testWidgets('tools use a ${wide ? 'side' : 'bottom'} panel', (t) async {
+      viewport(t, wide ? const Size(940, 420) : const Size(390, 844));
+      String? picked;
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Builder(
+                builder: (context) => TextButton(
+                      onPressed: () async {
+                        picked = await showMobilePlayerPanel<String>(
+                          context,
+                          builder: (sheet) => ListView(children: [
+                            ListTile(
+                                title: const Text('简体中文'),
+                                onTap: () => Navigator.pop(sheet, 'zh')),
+                          ]),
+                        );
+                      },
+                      child: const Text('音轨与字幕'),
+                    ))),
+      ));
+      await t.tap(find.text('音轨与字幕'));
+      await t.pumpAndSettle();
+      expect(find.byKey(panel), wide ? findsOneWidget : findsNothing);
+      expect(find.byType(BottomSheet), wide ? findsNothing : findsOneWidget);
+      await t.tap(find.text('简体中文'));
+      await t.pumpAndSettle();
+      expect(picked, 'zh');
+    });
+  }
+}

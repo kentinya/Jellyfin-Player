@@ -7,6 +7,7 @@ import 'package:jellyfin_universal_player/playback_reporter.dart';
 import 'package:jellyfin_universal_player/video_playback_reporting.dart';
 import 'package:jellyfin_universal_player/video_chapters.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
+import 'package:jellyfin_universal_player/video_trickplay.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -17,6 +18,7 @@ import 'mobile_subtitle_selection.dart';
 import 'mobile_trickplay.dart';
 import 'mobile_track_button.dart';
 import 'mobile_video_options.dart';
+import 'mobile_video_chrome.dart';
 
 // Keep the conservative/default profile available to the Android baseline test.
 final mobileVideoProfile = androidSourceProfile(MobileSourceMode.originalOnly);
@@ -55,6 +57,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   PlaybackPlan? get _plan => _source?.plan;
   String get _reportMethod => _source?.reportMethod ?? 'DirectPlay';
   List<VideoSegment> _segments = const [];
+  Future<TrickplayPreviewSource?>? _trickplay;
 
   // Only the direct file timeline can safely reuse original chapter/segment times.
   bool get _originalTimeline => _source?.canUseOriginalTimelineFeatures == true;
@@ -184,7 +187,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _loadSegments(PlaybackPlan plan) async {
     final segments = await widget.api.fetchVideoSegments(plan.item.id);
-    if (_canUseTools && identical(_plan, plan)) _segments = segments;
+    if (_canUseTools && identical(_plan, plan)) {
+      setState(() => _segments = segments);
+    }
   }
 
   VideoSegment? _activeSegment() => _canUseTools && _originalTimeline
@@ -250,15 +255,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     };
   }
 
-  Future<void> _chooseEpisode() async {
+  Future<void> _chooseEpisode(BuildContext surface) async {
     final id = widget.item.seriesId;
     if (!_canUseTools || id == null || id.isEmpty) return;
+    final fullscreen = isFullscreen(surface);
     final next = await showMobileEpisodes(
-      context,
+      surface,
       episodes: widget.api.fetchSeriesEpisodes(id),
       activeId: widget.item.id,
     );
     if (next == null || !_canUseTools || next.id == widget.item.id) return;
+    if (fullscreen && surface.mounted) await exitFullscreen(surface);
+    if (!_canUseTools) return;
     final settled = _leave();
     await settled.timeout(MobilePlaybackExit.gracePeriod, onTimeout: () {});
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
@@ -279,12 +287,22 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       surface,
       position: _player.state.position,
       duration: duration,
-      loadSource: () =>
-          widget.api.fetchTrickplay(current.item.id, current.mediaSourceId),
+      loadSource: _loadTrickplay,
     );
     if (next != null && _canUseTools && identical(current, _plan)) {
       await _player.seek(next);
     }
+  }
+
+  Future<TrickplayPreviewSource?> _loadTrickplay() {
+    final current = _plan;
+    if (!_canUseTools || !_originalTimeline || current == null) {
+      return Future.value();
+    }
+    return _trickplay ??= widget.api.fetchTrickplay(
+      current.item.id,
+      current.mediaSourceId,
+    );
   }
 
   List<ExternalSubtitle> _externalSubtitles() {
@@ -335,38 +353,45 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         finish: _leave,
         child: Scaffold(
           backgroundColor: Colors.black,
-          appBar: AppBar(
-              title: Text(widget.item.name,
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
-              actions: [
-                if (_opened && _error == null) ...[
-                  if (widget.item.seriesId?.isNotEmpty == true)
-                    IconButton(
-                      tooltip: '选集',
-                      icon: const Icon(Icons.playlist_play_rounded),
-                      onPressed: _chooseEpisode,
-                    ),
-                  _trackButton(),
-                  _optionsButton(),
-                ]
-              ]),
-          body: SafeArea(
-            child: Stack(fit: StackFit.expand, children: [
-              MaterialVideoControlsTheme(
-                normal: const MaterialVideoControlsThemeData(),
-                fullscreen: MaterialVideoControlsThemeData(
-                  topButtonBar: [
-                    const Spacer(),
-                    if (_opened && _error == null) ...[
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              Video(
+                controller: _video,
+                fit: BoxFit.contain,
+                controls: (_) => Builder(
+                  builder: (surface) => MobileVideoChrome(
+                    player: _player,
+                    title: widget.item.name,
+                    eyebrow: widget.item.type == 'Episode'
+                        ? [widget.item.seriesName, widget.item.subtitle]
+                            .whereType<String>()
+                            .join('  ·  ')
+                        : widget.item.subtitle,
+                    ready: _canUseTools,
+                    fullscreen: isFullscreen(surface),
+                    back: () {
+                      if (isFullscreen(surface)) {
+                        unawaited(exitFullscreen(surface));
+                      } else {
+                        unawaited(Navigator.of(surface).maybePop());
+                      }
+                    },
+                    toggleFullscreen: () =>
+                        unawaited(toggleFullscreen(surface)),
+                    activeSegment: _activeSegment,
+                    loadPreview: _originalTimeline ? _loadTrickplay : null,
+                    tools: [
+                      if (widget.item.seriesId?.isNotEmpty == true)
+                        IconButton(
+                          tooltip: '选集',
+                          icon: const Icon(Icons.playlist_play_rounded),
+                          onPressed: () => unawaited(_chooseEpisode(surface)),
+                        ),
                       _trackButton(),
-                      _optionsButton()
+                      _optionsButton(),
                     ],
-                  ],
-                ),
-                child: Video(
-                  controller: _video,
-                  fit: BoxFit.contain,
-                  controls: MaterialVideoControls,
+                  ),
                 ),
               ),
               if (!_opened && _error == null)
@@ -374,15 +399,20 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                   child: Center(child: CircularProgressIndicator()),
                 ),
               if (_error case final error?)
-                ColoredBox(
-                  color: Colors.black87,
+                IgnorePointer(
                   child: Center(
-                      child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(error, textAlign: TextAlign.center),
-                  )),
+                    child: Container(
+                      margin: const EdgeInsets.all(24),
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: Colors.black87,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(error, textAlign: TextAlign.center),
+                    ),
+                  ),
                 ),
-            ]),
+            ],
           ),
         ),
       );

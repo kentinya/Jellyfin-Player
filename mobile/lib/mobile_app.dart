@@ -8,6 +8,7 @@ import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_home.dart';
 import 'mobile_playback_exit.dart';
+import 'mobile_search.dart';
 import 'mobile_video.dart';
 
 const mobileSplitWidth = 720.0;
@@ -336,6 +337,16 @@ class _LibraryState extends State<_Library> {
     }
   }
 
+  void _openSearch() {
+    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => MobileSearchPage(
+        api: widget.api,
+        splitWidth: mobileSplitWidth,
+        details: (item) => _Details(api: widget.api, item: item, play: _play),
+      ),
+    )));
+  }
+
   Future<void> _play(JellyfinItem item) async {
     final exit = await Navigator.of(context).push<MobilePlaybackExitResult>(
       MaterialPageRoute(
@@ -370,6 +381,10 @@ class _LibraryState extends State<_Library> {
                 : Text(_shelf.label,
                     style: const TextStyle(fontWeight: FontWeight.w700)),
             actions: [
+              IconButton(
+                  tooltip: '搜索',
+                  icon: const Icon(Icons.search_rounded),
+                  onPressed: _openSearch),
               IconButton(
                   tooltip: '刷新',
                   icon: const Icon(Icons.refresh),

@@ -61,6 +61,7 @@ class CinemaHome extends StatefulWidget {
     required this.play,
     required this.details,
     required this.openMovies,
+    required this.movieShelfActionLabel,
     this.notice,
   });
 
@@ -69,6 +70,7 @@ class CinemaHome extends StatefulWidget {
   final bool wide;
   final ValueChanged<JellyfinItem> play, details;
   final VoidCallback openMovies;
+  final String movieShelfActionLabel;
   final String? notice;
 
   @override
@@ -131,7 +133,11 @@ class _CinemaHomeState extends State<CinemaHome> {
         ],
         if (movies.isNotEmpty) ...[
           const SizedBox(height: 16),
-          _ShelfTitle(title: '电影库', onMore: widget.openMovies),
+          _ShelfTitle(
+            title: '电影库',
+            onMore: widget.openMovies,
+            actionLabel: widget.movieShelfActionLabel,
+          ),
           const SizedBox(height: 10),
           SizedBox(
             height: widget.wide ? 230 : 190,
@@ -154,9 +160,14 @@ class _CinemaHomeState extends State<CinemaHome> {
 }
 
 class _ShelfTitle extends StatelessWidget {
-  const _ShelfTitle({required this.title, this.onMore});
+  const _ShelfTitle({
+    required this.title,
+    this.onMore,
+    this.actionLabel = '查看全部',
+  });
   final String title;
   final VoidCallback? onMore;
+  final String actionLabel;
 
   @override
   Widget build(BuildContext context) => Row(
@@ -178,9 +189,9 @@ class _ShelfTitle extends StatelessWidget {
           if (onMore != null)
             TextButton(
               onPressed: onMore,
-              child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                Text('查看全部'),
-                Icon(Icons.chevron_right_rounded, size: 17),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Text(actionLabel),
+                const Icon(Icons.chevron_right_rounded, size: 17),
               ]),
             ),
         ],

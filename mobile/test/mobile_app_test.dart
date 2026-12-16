@@ -19,10 +19,20 @@ const _episode = JellyfinItem(
     indexNumber: 2);
 
 class _Api extends JellyfinApi {
+  _Api({this.secondMovieLibrary = false});
+
+  final bool secondMovieLibrary;
+  final videoParents = <String?>[];
+
   @override
-  Future<List<JellyfinLibrary>> fetchLibraries() async => const [
-        JellyfinLibrary(id: 'movies', name: '电影', collectionType: 'movies'),
-        JellyfinLibrary(id: 'shows', name: '电视剧', collectionType: 'tvshows'),
+  Future<List<JellyfinLibrary>> fetchLibraries() async => [
+        const JellyfinLibrary(
+            id: 'movies', name: '电影', collectionType: 'movies'),
+        const JellyfinLibrary(
+            id: 'shows', name: '电视剧', collectionType: 'tvshows'),
+        if (secondMovieLibrary)
+          const JellyfinLibrary(
+              id: 'children', name: '儿童电影', collectionType: 'movies'),
       ];
 
   @override
@@ -35,8 +45,11 @@ class _Api extends JellyfinApi {
     bool? played,
     String? genreId,
     bool count = true,
-  }) async =>
-      SearchPage(items: parentId == 'shows' ? [_series] : [_movie], total: 1);
+  }) async {
+    videoParents.add(parentId);
+    return SearchPage(
+        items: parentId == 'shows' ? [_series] : [_movie], total: 1);
+  }
 
   @override
   Future<List<JellyfinItem>> fetchResume({int limit = 24}) async => [_movie];
@@ -131,6 +144,36 @@ void main() {
     expect(find.text('Playing m'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final multiple in [false, true]) {
+    testWidgets('home movie shortcut honors actual library scope ($multiple)',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = _Api(secondMovieLibrary: multiple);
+      await tester.pumpWidget(MobileApp(api: api, sessions: _Sessions()));
+      await tester.pumpAndSettle();
+
+      final action = find.text(multiple ? '选择电影库' : '查看全部');
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      if (multiple) {
+        expect(api.videoParents, isEmpty);
+        expect(find.byKey(const ValueKey('mobile-library-more-movies')),
+            findsOneWidget);
+        expect(find.byKey(const ValueKey('mobile-library-more-shows')),
+            findsNothing);
+        await tester
+            .tap(find.byKey(const ValueKey('mobile-library-more-children')));
+        await tester.pumpAndSettle();
+      }
+      expect(api.videoParents.toSet(), {multiple ? 'children' : 'movies'});
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('home banner is manual, supports compact phones and can play',
       (tester) async {

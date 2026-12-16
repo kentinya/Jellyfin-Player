@@ -380,16 +380,20 @@ class _LibraryState extends State<_Library> {
     });
   }
 
+  List<JellyfinLibrary> get _movieLibraries =>
+      _libraries.where((view) => view.isMovies).toList();
+
   void _openMovies() {
-    final library = _libraries.where((view) => view.isMovies).firstOrNull;
-    if (library != null) {
-      _change(library);
+    final libraries = _movieLibraries;
+    if (libraries.length == 1) {
+      _change(libraries.single);
     } else {
-      unawaited(_chooseLibrary());
+      unawaited(_chooseLibrary(moviesOnly: libraries.isNotEmpty));
     }
   }
 
-  Future<void> _chooseLibrary() async {
+  Future<void> _chooseLibrary({bool moviesOnly = false}) async {
+    final libraries = moviesOnly ? _movieLibraries : _libraries;
     final result = await showModalBottomSheet<JellyfinLibrary>(
       context: context,
       showDragHandle: true,
@@ -399,7 +403,7 @@ class _LibraryState extends State<_Library> {
           shrinkWrap: true,
           padding: const EdgeInsets.only(bottom: 12),
           children: [
-            const ListTile(title: Text('媒体库')),
+            ListTile(title: Text(moviesOnly ? '选择电影库' : '媒体库')),
             if (_viewsBusy && _libraries.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(16),
@@ -416,7 +420,7 @@ class _LibraryState extends State<_Library> {
               )
             else if (_libraries.isEmpty)
               const ListTile(title: Text('当前账号没有可浏览的媒体库。')),
-            for (final view in _libraries)
+            for (final view in libraries)
               ListTile(
                 key: ValueKey('mobile-library-more-${view.id}'),
                 leading: Icon(mobileLibraryIcon(view)),
@@ -675,6 +679,11 @@ class _LibraryState extends State<_Library> {
               play: _play,
               details: (item) => _open(item, split: split),
               openMovies: _openMovies,
+              movieShelfActionLabel: switch (_movieLibraries.length) {
+                0 => '浏览媒体库',
+                1 => '查看全部',
+                _ => '选择电影库',
+              },
               notice: widget.notice ?? _viewsError,
             );
           },

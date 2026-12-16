@@ -6,8 +6,12 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/quick_connect_dialog.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
+import 'mobile_catalog.dart';
 import 'mobile_home.dart';
+import 'mobile_music_page.dart';
 import 'mobile_playback_exit.dart';
+import 'mobile_playback_preferences.dart';
+import 'mobile_source_policy.dart';
 import 'mobile_search.dart';
 import 'mobile_video.dart';
 
@@ -266,16 +270,6 @@ class _MobileAppState extends State<MobileApp> {
       );
 }
 
-enum _Shelf {
-  resume('首页', Icons.home_rounded),
-  movies('电影', Icons.movie_outlined),
-  series('电视剧', Icons.live_tv_rounded);
-
-  const _Shelf(this.label, this.icon);
-  final String label;
-  final IconData icon;
-}
-
 class _Library extends StatefulWidget {
   const _Library(
       {required this.api,
@@ -292,10 +286,67 @@ class _Library extends StatefulWidget {
 }
 
 class _LibraryState extends State<_Library> {
-  _Shelf _shelf = _Shelf.resume;
+  JellyfinLibrary? _library;
   JellyfinItem? _selected;
-  late Future<List<JellyfinItem>> _items = _load();
-  late Future<List<JellyfinItem>> _homeMovies = _loadHomeMovies();
+  List<JellyfinLibrary> _libraries = const [];
+  bool _viewsBusy = true;
+  String? _viewsError;
+  int _viewsGeneration = 0;
+  int _catalogRevision = 0;
+  late final Future<MobileSourceMode> _savedMode =
+      MobilePlaybackPreferences.load();
+  MobileSourceMode? _sourceMode;
+
+  Future<void> _showPlaybackPreferences() async {
+    final current = _sourceMode ?? await _savedMode;
+    if (!mounted) return;
+    final chosen = await MobilePlaybackPreferences.choose(context, current);
+    if (!mounted || chosen == null || chosen == current) return;
+    _sourceMode = chosen;
+    final saved = await MobilePlaybackPreferences.save(chosen);
+    if (mounted && !saved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前会话已采用新策略，未能保存到设备。')),
+      );
+    }
+  }
+
+  Future<List<JellyfinItem>>? _resume;
+  Future<List<JellyfinItem>>? _homeMovies;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadLibraries());
+  }
+
+  Future<void> _loadLibraries() async {
+    final generation = ++_viewsGeneration;
+    setState(() {
+      _viewsBusy = true;
+      _viewsError = null;
+    });
+    try {
+      final views = await widget.api.fetchLibraries();
+      if (!mounted || generation != _viewsGeneration) return;
+      setState(() {
+        _libraries = views;
+        final id = _library?.id;
+        if (id != null) {
+          _library = views.where((view) => view.id == id).firstOrNull;
+          if (_library == null) _selected = null;
+        }
+      });
+    } catch (_) {
+      if (mounted && generation == _viewsGeneration) {
+        setState(() => _viewsError = '暂时无法读取媒体库。');
+      }
+    } finally {
+      if (mounted && generation == _viewsGeneration) {
+        setState(() => _viewsBusy = false);
+      }
+    }
+  }
 
   Future<List<JellyfinItem>> _loadHomeMovies() async {
     try {
@@ -306,22 +357,79 @@ class _LibraryState extends State<_Library> {
     }
   }
 
-  Future<List<JellyfinItem>> _load() => switch (_shelf) {
-        _Shelf.resume => widget.api.fetchResume(),
-        _Shelf.movies => widget.api.fetchItems(types: 'Movie', limit: 60),
-        _Shelf.series => widget.api.fetchItems(types: 'Series', limit: 60),
-      };
+  void _reload() {
+    setState(() {
+      _resume = null;
+      _homeMovies = null;
+      _catalogRevision++;
+    });
+    unawaited(_loadLibraries());
+  }
 
-  void _reload() => setState(() {
-        _items = _load();
-        if (_shelf == _Shelf.resume) _homeMovies = _loadHomeMovies();
-      });
+  void _change(JellyfinLibrary? library) {
+    if (library?.isMusic == true) {
+      unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => MobileMusicPage(
+            api: widget.api, libraryId: library!.id, title: library.name),
+      )));
+      return;
+    }
+    setState(() {
+      _library = library;
+      _selected = null;
+    });
+  }
 
-  void _change(int index) => setState(() {
-        _shelf = _Shelf.values[index];
-        _selected = null;
-        _items = _load();
-      });
+  void _openMovies() {
+    final library = _libraries.where((view) => view.isMovies).firstOrNull;
+    if (library != null) {
+      _change(library);
+    } else {
+      unawaited(_chooseLibrary());
+    }
+  }
+
+  Future<void> _chooseLibrary() async {
+    final result = await showModalBottomSheet<JellyfinLibrary>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.only(bottom: 12),
+          children: [
+            const ListTile(title: Text('媒体库')),
+            if (_viewsBusy && _libraries.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_viewsError != null && _libraries.isEmpty)
+              ListTile(
+                title: Text(_viewsError!),
+                trailing: const Icon(Icons.refresh),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(_loadLibraries());
+                },
+              )
+            else if (_libraries.isEmpty)
+              const ListTile(title: Text('当前账号没有可浏览的媒体库。')),
+            for (final view in _libraries)
+              ListTile(
+                key: ValueKey('mobile-library-more-${view.id}'),
+                leading: Icon(mobileLibraryIcon(view)),
+                title: Text(view.name),
+                selected: view.id == _library?.id,
+                onTap: () => Navigator.pop(sheet, view),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && result != null) _change(result);
+  }
 
   void _open(JellyfinItem item, {required bool split}) {
     if (split) {
@@ -342,32 +450,67 @@ class _LibraryState extends State<_Library> {
       builder: (_) => MobileSearchPage(
         api: widget.api,
         splitWidth: mobileSplitWidth,
+        library: _library,
         details: (item) => _Details(api: widget.api, item: item, play: _play),
       ),
     )));
   }
 
   Future<void> _play(JellyfinItem item) async {
-    final exit = await Navigator.of(context).push<MobilePlaybackExitResult>(
-      MaterialPageRoute(
-        builder: (context) =>
-            widget.playbackBuilder?.call(widget.api, item) ??
-            MobileVideoPage(api: widget.api, item: item),
-      ),
-    );
-    if (exit != null) await exit.synchronized;
-    if (mounted && _shelf == _Shelf.resume) _reload();
+    final custom = widget.playbackBuilder;
+    final mode = custom == null
+        ? (_sourceMode ?? await _savedMode)
+        : MobileSourceMode.originalOnly;
+    if (!mounted) return;
+    final navigator = Navigator.of(context);
+    var target = item;
+    while (mounted && navigator.mounted) {
+      final playing = target;
+      final exit = await navigator.push<MobilePlaybackExitResult>(
+        MaterialPageRoute(
+          builder: (context) =>
+              custom?.call(widget.api, playing) ??
+              MobileVideoPage(api: widget.api, item: playing, sourceMode: mode),
+        ),
+      );
+      final next = exit?.next;
+      if (next != null && next.id != playing.id) {
+        target = next;
+        continue;
+      }
+      if (exit != null) await exit.synchronized;
+      if (mounted) setState(() => _resume = null);
+      return;
+    }
   }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, size) {
         final split = size.maxWidth >= mobileSplitWidth;
         final content = _shelfBody(split);
-        final showDetails =
-            split && (_shelf != _Shelf.resume || _selected != null);
+        final showDetails = split && (_library != null || _selected != null);
+        final limit = split ? 8 : 2;
+        final direct = _libraries.take(limit).toList();
+        final hasMore = _libraries.length > direct.length || direct.isEmpty;
+        final selected = direct.indexWhere((view) => view.id == _library?.id);
+        final navIndex = _library == null
+            ? 0
+            : selected >= 0
+                ? selected + 1
+                : direct.length + 1;
+        void selectDestination(int index) {
+          if (index == 0) {
+            _change(null);
+          } else if (index <= direct.length) {
+            _change(direct[index - 1]);
+          } else {
+            unawaited(_chooseLibrary());
+          }
+        }
+
         return Scaffold(
           appBar: AppBar(
-            title: _shelf == _Shelf.resume
+            title: _library == null
                 ? const Row(mainAxisSize: MainAxisSize.min, children: [
                     Icon(Icons.play_circle_fill_rounded,
                         color: cinemaAccent, size: 25),
@@ -378,7 +521,9 @@ class _LibraryState extends State<_Library> {
                             style: TextStyle(
                                 fontSize: 19, fontWeight: FontWeight.w700))),
                   ])
-                : Text(_shelf.label,
+                : Text(_library!.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w700)),
             actions: [
               IconButton(
@@ -389,38 +534,58 @@ class _LibraryState extends State<_Library> {
                   tooltip: '刷新',
                   icon: const Icon(Icons.refresh),
                   onPressed: _reload),
-              IconButton(
-                  tooltip: '退出登录',
-                  icon: const Icon(Icons.logout),
-                  onPressed: () async {
-                    final should = await showDialog<bool>(
-                      context: context,
-                      builder: (context) => AlertDialog(
-                        title: const Text('退出 Jellyfin？'),
-                        actions: [
-                          TextButton(
-                              onPressed: () => Navigator.pop(context, false),
-                              child: const Text('取消')),
-                          FilledButton(
-                              onPressed: () => Navigator.pop(context, true),
-                              child: const Text('退出')),
-                        ],
-                      ),
-                    );
-                    if (mounted && should == true) widget.signOut();
-                  }),
+              PopupMenuButton<String>(
+                tooltip: '更多操作',
+                onSelected: (choice) async {
+                  if (choice == 'strategy') {
+                    await _showPlaybackPreferences();
+                    return;
+                  }
+                  final should = await showDialog<bool>(
+                    context: context,
+                    builder: (dialog) => AlertDialog(
+                      title: const Text('退出 Jellyfin？'),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(dialog, false),
+                            child: const Text('取消')),
+                        FilledButton(
+                            onPressed: () => Navigator.pop(dialog, true),
+                            child: const Text('退出')),
+                      ],
+                    ),
+                  );
+                  if (mounted && should == true) widget.signOut();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'strategy', child: Text('播放策略')),
+                  PopupMenuItem(value: 'sign-out', child: Text('退出登录')),
+                ],
+              ),
             ],
           ),
           bottomNavigationBar: split
               ? null
               : NavigationBar(
                   height: 65,
-                  selectedIndex: _shelf.index,
-                  onDestinationSelected: _change,
+                  selectedIndex: navIndex,
+                  onDestinationSelected: selectDestination,
                   destinations: [
-                    for (final shelf in _Shelf.values)
+                    const NavigationDestination(
+                        icon: Icon(Icons.home_rounded), label: '首页'),
+                    for (final view in direct)
                       NavigationDestination(
-                          icon: Icon(shelf.icon), label: shelf.label),
+                        key: ValueKey('mobile-library-${view.id}'),
+                        icon: Icon(mobileLibraryIcon(view)),
+                        tooltip: view.name,
+                        label: view.name,
+                      ),
+                    if (hasMore)
+                      const NavigationDestination(
+                        key: ValueKey('mobile-library-more'),
+                        icon: Icon(Icons.video_library_outlined),
+                        label: '媒体库',
+                      ),
                   ],
                 ),
           body: SafeArea(
@@ -428,14 +593,33 @@ class _LibraryState extends State<_Library> {
               child: split
                   ? Row(children: [
                       NavigationRail(
-                        selectedIndex: _shelf.index,
-                        onDestinationSelected: _change,
+                        selectedIndex: navIndex,
+                        scrollable: true,
+                        onDestinationSelected: selectDestination,
                         labelType: NavigationRailLabelType.all,
                         destinations: [
-                          for (final shelf in _Shelf.values)
+                          const NavigationRailDestination(
+                              icon: Icon(Icons.home_rounded),
+                              label: Text('首页')),
+                          for (final view in direct)
                             NavigationRailDestination(
-                                icon: Icon(shelf.icon),
-                                label: Text(shelf.label)),
+                              icon: Icon(mobileLibraryIcon(view)),
+                              label: Tooltip(
+                                message: view.name,
+                                child: SizedBox(
+                                  width: 66,
+                                  child: Text(view.name,
+                                      textAlign: TextAlign.center,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis),
+                                ),
+                              ),
+                            ),
+                          if (hasMore)
+                            const NavigationRailDestination(
+                              icon: Icon(Icons.video_library_outlined),
+                              label: Text('媒体库'),
+                            ),
                         ],
                       ),
                       const VerticalDivider(width: 1, color: cinemaGlass),
@@ -457,88 +641,47 @@ class _LibraryState extends State<_Library> {
         );
       });
 
-  Widget _shelfBody(bool split) => FutureBuilder<List<JellyfinItem>>(
-        key: ValueKey(_shelf),
-        future: _items,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (snapshot.hasError) return _problem(snapshot.error, _reload);
-          final items = snapshot.data ?? const <JellyfinItem>[];
-          if (_shelf == _Shelf.resume) {
-            return FutureBuilder<List<JellyfinItem>>(
-              future: _homeMovies,
-              builder: (context, movies) {
-                if (items.isEmpty &&
-                    movies.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                return CinemaHome(
-                  api: widget.api,
-                  resume: items,
-                  movies: movies.data ?? const [],
-                  wide: split && _selected == null,
-                  play: _play,
-                  details: (item) => _open(item, split: split),
-                  openMovies: () => _change(_Shelf.movies.index),
-                  notice: widget.notice,
-                );
-              },
-            );
-          }
-          if (items.isEmpty) {
-            return Center(child: Text('这个媒体库暂时没有内容。'));
-          }
-          return CustomScrollView(slivers: [
-            if (widget.notice case final notice?)
-              SliverToBoxAdapter(
-                  child: Padding(
-                      padding: const EdgeInsets.all(12), child: Text(notice))),
-            SliverPadding(
-              padding: const EdgeInsets.all(14),
-              sliver: SliverGrid.builder(
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 185,
-                  childAspectRatio: .63,
-                  mainAxisSpacing: 14,
-                  crossAxisSpacing: 12,
-                ),
-                itemCount: items.length,
-                itemBuilder: (context, index) {
-                  final item = items[index];
-                  return InkWell(
-                    key: ValueKey('mobile-item-${item.id}'),
-                    onTap: () => _open(item, split: split),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                            child: SizedBox(
-                                width: double.infinity,
-                                child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: CinemaArtwork(
-                                        api: widget.api,
-                                        item: item,
-                                        wide: false)))),
-                        const SizedBox(height: 6),
-                        Text(item.seriesName ?? item.name,
-                            maxLines: 1, overflow: TextOverflow.ellipsis),
-                        Text(item.subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelSmall),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-          ]);
-        },
+  Widget _shelfBody(bool split) {
+    final library = _library;
+    if (library != null) {
+      return MobileCatalog(
+        key: ValueKey((library.id, _catalogRevision)),
+        api: widget.api,
+        library: library,
+        onOpen: (item) => _open(item, split: split),
       );
+    }
+    return FutureBuilder<List<JellyfinItem>>(
+      future: _resume ??= widget.api.fetchResume(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done &&
+            !snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) return _problem(snapshot.error, _reload);
+        final items = snapshot.data ?? const <JellyfinItem>[];
+        return FutureBuilder<List<JellyfinItem>>(
+          future: _homeMovies ??= _loadHomeMovies(),
+          builder: (context, movies) {
+            if (items.isEmpty &&
+                movies.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            return CinemaHome(
+              api: widget.api,
+              resume: items,
+              movies: movies.data ?? const [],
+              wide: split && _selected == null,
+              play: _play,
+              details: (item) => _open(item, split: split),
+              openMovies: _openMovies,
+              notice: widget.notice ?? _viewsError,
+            );
+          },
+        );
+      },
+    );
+  }
 }
 
 class _Details extends StatefulWidget {

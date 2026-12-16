@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/track_labels.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -11,18 +12,28 @@ class MobileTrackButton extends StatelessWidget {
     required this.selected,
     required this.selectAudio,
     required this.selectSubtitle,
+    this.serverSubtitles,
+    this.activeServerSubtitle,
+    this.selectServerSubtitle,
   });
 
   final Tracks Function() available;
   final Track Function() selected;
   final Future<void> Function(AudioTrack) selectAudio;
   final Future<void> Function(SubtitleTrack) selectSubtitle;
+  final List<ExternalSubtitle> Function()? serverSubtitles;
+  final ExternalSubtitle? Function()? activeServerSubtitle;
+  final Future<void> Function(ExternalSubtitle)? selectServerSubtitle;
 
   Future<void> _choose(BuildContext context) async {
+    final root = Navigator.of(context, rootNavigator: true);
+    final notifications = ScaffoldMessenger.maybeOf(context);
     final tracks = available();
     final current = selected();
     final audio = _audio(tracks);
     final subtitles = _subtitles(tracks);
+    final external = serverSubtitles?.call() ?? const [];
+    final activeExternal = activeServerSubtitle?.call();
     final result = await showModalBottomSheet<Object>(
       context: context,
       useRootNavigator: true,
@@ -79,12 +90,19 @@ class MobileTrackButton extends StatelessWidget {
                         codec: track.codec, isDefault: track.isDefault == true),
                   ),
               ],
+              if (external.isNotEmpty && selectServerSubtitle != null) ...[
+                const Divider(height: 24),
+                const _Title('服务器外挂字幕'),
+                for (final subtitle in external)
+                  _option(sheet, subtitle, subtitle.label,
+                      subtitle.uri == activeExternal?.uri),
+              ],
             ],
           ),
         ),
       ),
     );
-    if (!context.mounted || result == null) return;
+    if (!root.mounted || result == null) return;
     try {
       if (result is AudioTrack &&
           (result.id == 'auto' || _audio(available()).contains(result))) {
@@ -93,10 +111,13 @@ class MobileTrackButton extends StatelessWidget {
           (!isRealTrack(result.id) ||
               _subtitles(available()).contains(result))) {
         await selectSubtitle(result);
+      } else if (result is ExternalSubtitle &&
+          (serverSubtitles?.call().any((s) => s.uri == result.uri) ?? false)) {
+        await selectServerSubtitle?.call(result);
       }
     } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      if (notifications?.mounted == true) {
+        notifications!.showSnackBar(
           const SnackBar(content: Text('未能切换轨道，请重试。')),
         );
       }

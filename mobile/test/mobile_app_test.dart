@@ -20,6 +20,25 @@ const _episode = JellyfinItem(
 
 class _Api extends JellyfinApi {
   @override
+  Future<List<JellyfinLibrary>> fetchLibraries() async => const [
+        JellyfinLibrary(id: 'movies', name: '电影', collectionType: 'movies'),
+        JellyfinLibrary(id: 'shows', name: '电视剧', collectionType: 'tvshows'),
+      ];
+
+  @override
+  Future<SearchPage> fetchVideoLibraryPage({
+    required VideoLibraryKind kind,
+    String? parentId,
+    VideoLibraryOrder order = VideoLibraryOrder.title,
+    int startIndex = 0,
+    int limit = 48,
+    bool? played,
+    String? genreId,
+    bool count = true,
+  }) async =>
+      SearchPage(items: parentId == 'shows' ? [_series] : [_movie], total: 1);
+
+  @override
   Future<List<JellyfinItem>> fetchResume({int limit = 24}) async => [_movie];
 
   @override

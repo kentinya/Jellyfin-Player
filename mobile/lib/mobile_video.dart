@@ -5,41 +5,32 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/playback_reporter.dart';
 import 'package:jellyfin_universal_player/video_playback_reporting.dart';
+import 'package:jellyfin_universal_player/video_chapters.dart';
+import 'package:jellyfin_universal_player/video_segments.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'mobile_episode_picker.dart';
 import 'mobile_playback_exit.dart';
+import 'mobile_source_policy.dart';
+import 'mobile_subtitle_selection.dart';
+import 'mobile_trickplay.dart';
 import 'mobile_track_button.dart';
+import 'mobile_video_options.dart';
 
-// A conservative, untranscoded baseline for the first Android preview.
-// Do not reuse the desktop profile's HDR, Dolby Vision, or passthrough claims.
-const mobileVideoProfile = <String, Object?>{
-  'Name': 'Jellyfin Cinema Android · SDR preview',
-  'DirectPlayProfiles': [
-    {
-      'Type': 'Video',
-      'Container': 'mp4,m4v',
-      'VideoCodec': 'h264',
-      'AudioCodec': 'aac'
-    },
-  ],
-  'CodecProfiles': [
-    {
-      'Type': 'Video',
-      'Codec': 'h264',
-      'Conditions': [
-        {'Condition': 'Equals', 'Property': 'VideoRangeType', 'Value': 'SDR'},
-      ]
-    },
-  ],
-  'TranscodingProfiles': <Object>[],
-  'SubtitleProfiles': <Object>[],
-};
+// Keep the conservative/default profile available to the Android baseline test.
+final mobileVideoProfile = androidSourceProfile(MobileSourceMode.originalOnly);
 
 class MobileVideoPage extends StatefulWidget {
-  const MobileVideoPage({super.key, required this.api, required this.item});
+  const MobileVideoPage({
+    super.key,
+    required this.api,
+    required this.item,
+    this.sourceMode = MobileSourceMode.originalOnly,
+  });
   final JellyfinApi api;
   final JellyfinItem item;
+  final MobileSourceMode sourceMode;
 
   @override
   State<MobileVideoPage> createState() => _MobileVideoPageState();
@@ -49,6 +40,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     with WidgetsBindingObserver {
   late final _player = Player();
   late final _video = VideoController(_player);
+  late final _subtitles = MobileSubtitleSelection(
+    apply: _player.setSubtitleTrack,
+    isCurrent: () => _canUseTools,
+  );
   late final _report = VideoPlaybackReporting(
     PlaybackReporter(widget.api),
     onSyncStatus: (_) {},
@@ -56,7 +51,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   );
   late final StreamSubscription<String> _errors;
   late final StreamSubscription<bool> _playing;
-  PlaybackPlan? _plan;
+  MobileVideoSource? _source;
+  PlaybackPlan? get _plan => _source?.plan;
+  String get _reportMethod => _source?.reportMethod ?? 'DirectPlay';
+  List<VideoSegment> _segments = const [];
+
+  // Only the direct file timeline can safely reuse original chapter/segment times.
+  bool get _originalTimeline => _source?.canUseOriginalTimelineFeatures == true;
+  String get _deliveryLabel => _source?.delivery.label ?? '未确认';
   Timer? _heartbeat;
   bool _opened = false, _background = false;
   String? _error;
@@ -70,8 +72,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     // Create the Android video output before loading any media.
     final _ = _video;
     _errors = _player.stream.error.listen((_) {
-      if (mounted) {
-        setState(() => _error = '无法播放。请先试一段 H.264 / AAC 的 MP4 原片。');
+      if (mounted && !_leaving) {
+        setState(() => _error = '无法播放当前片源，请尝试其他影片或播放策略。');
       }
     });
     _playing = _player.stream.playing.listen((playing) {
@@ -81,7 +83,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (plan == null || !_opened) return;
       if (playing && !_background) {
         _report.begin(plan,
-            position: _position, paused: false, playMethod: 'DirectPlay');
+            position: _position, paused: false, playMethod: _reportMethod);
       }
       _report.progress(position: _position, paused: !playing || _background);
     });
@@ -92,45 +94,50 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final position = _player.state.position;
     // The engine may initially report zero while the resume seek is loading.
     if (_player.state.duration <= Duration.zero && position == Duration.zero) {
-      return _plan?.item.resumeAt ?? Duration.zero;
+      return _source?.resume ?? Duration.zero;
     }
-    return position;
+    return _source?.reportPosition(position) ?? position;
   }
 
   Future<void> _open() async {
     try {
-      final plans = await widget.api.negotiateSources(
+      final source = await negotiateMobileSource(
+        widget.api,
         widget.item,
-        directPlayOnly: true,
-        deviceProfile: mobileVideoProfile,
+        mode: widget.sourceMode,
       );
       if (!mounted || _leaving) return;
-      final plan = plans.firstWhere(
-        (p) => p.supportsDirectPlay && p.directUrl != null,
-      );
-      _plan = plan;
+      _source = source;
+      final plan = source.plan;
       await _player.open(
         Media(
-          plan.directUrl.toString(),
-          start: plan.item.resumeAt,
+          source.url.toString(),
+          start: source.engineStart,
           httpHeaders: widget.api.mediaHeaders,
         ),
         play: !_background,
       );
       if (!mounted || _leaving) return;
       setState(() => _opened = true);
+      if (_originalTimeline &&
+          source.sourceCount == 1 &&
+          VideoSegment.sameItem(widget.item.id, plan.mediaSourceId)) {
+        unawaited(_loadSegments(plan));
+      }
       if (_background) await _player.pause();
       if (!mounted || _leaving) return;
       if (_player.state.playing && !_background) {
         _report.begin(plan,
-            position: _position, paused: false, playMethod: 'DirectPlay');
+            position: _position, paused: false, playMethod: _reportMethod);
       }
       _heartbeat = PlaybackReporter.heartbeat(() async {
         _report.progress(position: _position, paused: !_player.state.playing);
       });
+    } on JellyfinApiException catch (e) {
+      if (mounted && !_leaving) setState(() => _error = e.message);
     } catch (_) {
-      if (mounted) {
-        setState(() => _error = '此版本暂时只能直放 SDR 的 H.264 / AAC MP4，请换个片源试试。');
+      if (mounted && !_leaving) {
+        setState(() => _error = '无法打开当前片源，请确认服务器连接和播放策略。');
       }
     }
   }
@@ -173,15 +180,154 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     super.dispose();
   }
 
+  bool get _canUseTools => mounted && _opened && !_leaving && _error == null;
+
+  Future<void> _loadSegments(PlaybackPlan plan) async {
+    final segments = await widget.api.fetchVideoSegments(plan.item.id);
+    if (_canUseTools && identical(_plan, plan)) _segments = segments;
+  }
+
+  VideoSegment? _activeSegment() => _canUseTools && _originalTimeline
+      ? VideoSegment.at(
+          _segments, _player.state.position, _player.state.duration)
+      : null;
+
+  Future<List<VideoChapter>> _readChapters() async {
+    final media = _plan;
+    final platform = _player.platform;
+    bool current() =>
+        _canUseTools && _originalTimeline && identical(media, _plan);
+    if (!current() || platform is! NativePlayer) return const [];
+    return VideoChapter.read(
+      (key) => platform.getProperty(key, waitForInitialization: false),
+      duration: _player.state.duration,
+      isCurrent: current,
+    );
+  }
+
+  Future<Map<String, String>> _readDiagnostics() async {
+    final state = _player.state;
+    final video = state.videoParams;
+    final engine = _player.platform;
+    const unknown = '未报告';
+    Future<String?> property(String key) async {
+      if (!_canUseTools || engine is! NativePlayer) return null;
+      try {
+        final value = (await engine
+                .getProperty(key, waitForInitialization: false)
+                .timeout(const Duration(milliseconds: 500)))
+            .trim();
+        return value.isEmpty ? null : value;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final properties = await Future.wait([
+      property('hwdec-current'),
+      property('current-vo'),
+      property('frame-drop-count'),
+      property('demuxer-cache-duration'),
+    ]);
+    final drops = int.tryParse(properties[2] ?? '');
+    final cache = double.tryParse(properties[3] ?? '');
+    final w = video.w;
+    final h = video.h;
+    return {
+      '协商的送流方式': _deliveryLabel,
+      if (_source case final source? when source.deliveryReasons.isNotEmpty)
+        '服务器请求的原因': source.deliveryReasons.join(' · '),
+      '内核解码尺寸': w != null && w > 0 && h != null && h > 0 ? '$w × $h' : unknown,
+      '视频编码': state.track.video.codec?.toUpperCase() ?? unknown,
+      '音频编码': state.track.audio.codec?.toUpperCase() ?? unknown,
+      '当前硬解': properties[0] == 'no' ? '未使用' : properties[0] ?? unknown,
+      '当前渲染器': properties[1] ?? unknown,
+      '渲染丢帧': drops != null && drops >= 0 ? '$drops' : unknown,
+      '前向缓存': cache != null && cache.isFinite && cache >= 0
+          ? '${cache.toStringAsFixed(1)} 秒'
+          : unknown,
+      '播放速度': '${state.rate}×',
+    };
+  }
+
+  Future<void> _chooseEpisode() async {
+    final id = widget.item.seriesId;
+    if (!_canUseTools || id == null || id.isEmpty) return;
+    final next = await showMobileEpisodes(
+      context,
+      episodes: widget.api.fetchSeriesEpisodes(id),
+      activeId: widget.item.id,
+    );
+    if (next == null || !_canUseTools || next.id == widget.item.id) return;
+    final settled = _leave();
+    await settled.timeout(MobilePlaybackExit.gracePeriod, onTimeout: () {});
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop(MobilePlaybackExitResult(settled, next: next));
+    }
+  }
+
+  Future<void> _seekPreview(BuildContext surface) async {
+    final current = _plan;
+    final duration = _player.state.duration;
+    if (!_canUseTools ||
+        !_originalTimeline ||
+        current == null ||
+        duration <= Duration.zero) {
+      return;
+    }
+    final next = await showMobileSeekPreview(
+      surface,
+      position: _player.state.position,
+      duration: duration,
+      loadSource: () =>
+          widget.api.fetchTrickplay(current.item.id, current.mediaSourceId),
+    );
+    if (next != null && _canUseTools && identical(current, _plan)) {
+      await _player.seek(next);
+    }
+  }
+
+  List<ExternalSubtitle> _externalSubtitles() {
+    if (!_canUseTools || !_originalTimeline) return const [];
+    return _plan?.externalSubtitles
+            .where((subtitle) =>
+                RegExp(r'\.(srt|ass|ssa|vtt|webvtt)$', caseSensitive: false)
+                    .hasMatch(subtitle.uri.path))
+            .toList() ??
+        const [];
+  }
+
+  Widget _optionsButton() => MobileVideoOptionsButton(
+        readRate: () => _player.state.rate,
+        setRate: (rate) async {
+          if (_canUseTools) await _player.setRate(rate);
+        },
+        readChapters: _readChapters,
+        readDiagnostics: _readDiagnostics,
+        currentPosition: () => _player.state.position,
+        readSegment: _activeSegment,
+        showSeekPreview: _originalTimeline ? _seekPreview : null,
+        seekTo: (target) async {
+          if (_canUseTools &&
+              _originalTimeline &&
+              target >= Duration.zero &&
+              target <= _player.state.duration) {
+            await _player.seek(target);
+          }
+        },
+      );
+
   Widget _trackButton() => MobileTrackButton(
         available: () => _player.state.tracks,
         selected: () => _player.state.track,
         selectAudio: (track) async {
           if (mounted && !_leaving) await _player.setAudioTrack(track);
         },
-        selectSubtitle: (track) async {
-          if (mounted && !_leaving) await _player.setSubtitleTrack(track);
-        },
+        selectSubtitle: _subtitles.useEmbedded,
+        serverSubtitles: _externalSubtitles,
+        activeServerSubtitle: () => _subtitles.external,
+        selectServerSubtitle: (subtitle) =>
+            _subtitles.useServer(subtitle, widget.api.downloadSubtitle),
       );
 
   @override
@@ -192,7 +338,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           appBar: AppBar(
               title: Text(widget.item.name,
                   maxLines: 1, overflow: TextOverflow.ellipsis),
-              actions: [if (_opened && _error == null) _trackButton()]),
+              actions: [
+                if (_opened && _error == null) ...[
+                  if (widget.item.seriesId?.isNotEmpty == true)
+                    IconButton(
+                      tooltip: '选集',
+                      icon: const Icon(Icons.playlist_play_rounded),
+                      onPressed: _chooseEpisode,
+                    ),
+                  _trackButton(),
+                  _optionsButton(),
+                ]
+              ]),
           body: SafeArea(
             child: Stack(fit: StackFit.expand, children: [
               MaterialVideoControlsTheme(
@@ -200,7 +357,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                 fullscreen: MaterialVideoControlsThemeData(
                   topButtonBar: [
                     const Spacer(),
-                    if (_opened && _error == null) _trackButton(),
+                    if (_opened && _error == null) ...[
+                      _trackButton(),
+                      _optionsButton()
+                    ],
                   ],
                 ),
                 child: Video(

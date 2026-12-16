@@ -11,11 +11,13 @@ class MobileSearchPage extends StatefulWidget {
     required this.api,
     required this.details,
     required this.splitWidth,
+    this.library,
   });
 
   final JellyfinApi api;
   final Widget Function(JellyfinItem) details;
   final double splitWidth;
+  final JellyfinLibrary? library;
 
   @override
   State<MobileSearchPage> createState() => _MobileSearchPageState();
@@ -70,7 +72,12 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
     try {
       final result = await widget.api.searchItems(
         _term,
-        types: 'Movie,Series,Episode',
+        parentId: widget.library?.id,
+        types: widget.library?.isMovies == true
+            ? 'Movie'
+            : widget.library?.isSeries == true
+                ? 'Series,Episode'
+                : 'Movie,Series,Episode',
         startIndex: start,
         limit: _limit,
       );
@@ -133,8 +140,10 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
             textInputAction: TextInputAction.search,
             onChanged: _change,
             onSubmitted: _submit,
-            decoration: const InputDecoration(
-              hintText: '搜索电影、电视剧或单集',
+            decoration: InputDecoration(
+              hintText: widget.library == null
+                  ? '搜索电影、电视剧或单集'
+                  : '搜索 ${widget.library!.name}',
               hintMaxLines: 1,
               border: InputBorder.none,
             ),

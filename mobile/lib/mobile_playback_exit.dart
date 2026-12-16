@@ -1,13 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 class MobilePlaybackExitResult {
-  const MobilePlaybackExitResult(this.synchronized);
+  const MobilePlaybackExitResult(this.synchronized, {this.next});
 
   /// Completes when the final report attempt has settled, not proof the
   /// server accepted it. The library can then safely re-read its data.
   final Future<void> synchronized;
+  final JellyfinItem? next;
 }
 
 /// Route-level back handling shared by Android's system Back and app bar Back.

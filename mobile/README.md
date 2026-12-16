@@ -1,11 +1,19 @@
-# Jellyfin Cinema · Android 开发预览
+# Jellyfin Cinema · Android 0.2 预览
 
-与 Windows 版共享 Dart 的 Jellyfin API、会话存储与播放上报，不复用 Windows 窗口和控件。Android 预览不会改变 Windows 正式版。
+与 Windows 版共用 Jellyfin API、播放上报与 libmpv，不改 Windows 主线。一个 ARM64 APK 同时支持手机和平板。窗口达到 720 dp 时，片库和搜索使用双栏；缩窄会回到手机布局。
 
-- 手机用底部导航，点海报打开详情；可用内容宽度达到 720 dp 后，改用侧栏与片库／详情双栏。平板分屏变窄时也会切回单栏。
-- 预览覆盖 HTTPS 账号密码登录和快速连接、记住会话、继续观看、电影、剧集、服务器搜索与点播。当前目录每类最多展示 60 部。
-- 首版播放器只请求直放，验收基线为 SDR H.264 / AAC MP4；不承诺 HDR、杜比视界、转码、音乐页和外挂字幕。可在播放中切换片源内封音轨和字幕。后台暂停，返回前台不会自动继续。
-- GitHub Actions 生成 ARM64 调试 APK。它不是 Play 商店版，也未做发布签名、真实 Jellyfin 联调、设备兼容或 HDR 验收。
+| 功能 | Android 预览 |
+| --- | --- |
+| 登录和片库 | HTTPS 账号密码、快速连接、保留会话；按账号可见的 Jellyfin 媒体库名称和 ID 分开浏览，支持分页 |
+| 找片 | 电影排序、已看／未看和类型筛选；服务器搜索，首页查全库，片库内只查当前库；剧集可选季集条目 |
+| 视频播放 | 续播、0.5–2×、播放内选集、内封音轨和字幕；原片可选服务器提供的文本外挂字幕 |
+| 播放工具 | 章节、播放诊断、原片进度缩略图，以及服务器提供且可确定时间线的手动跳过片头／片尾 |
+| 播放策略 | 默认强制原画，可切换原画优先或约 12 Mbps 的流畅优先；兼容流由 Jellyfin 协商，遵守服务器权限 |
+| 音乐 | 音乐库、专辑、曲目、播放队列、上下曲、随机／循环、服务器歌词及有时间标记时的歌词跳转 |
+
+**当前边界：** 建议以 SDR H.264/AAC MP4 做首次真机验证。没有宣称支持 Android HDR、杜比视界、Windows WASAPI、HDMI 直通、双字幕、离线下载或后台音乐。章节、进度图及跳过片段还取决于片源和服务器支持。当前 UI/API 测试使用模拟服务，实际设备解码和服务器转码仍待验证。
+
+GitHub Actions 生成 ARM64 调试包，不是商店版或正式签名包。调试签名可能与旧预览不同，无法直接覆盖；不要为了试装贸然卸载已有版本。
 
 在本目录用配有 Android SDK 的 Flutter 开发环境运行：
 
@@ -16,4 +24,4 @@ flutter test
 flutter run
 ```
 
-Android 播放依赖 [media_kit Android 原生库](https://pub.dev/packages/media_kit_libs_android_video/versions/1.3.8)。对外分发正式包前，应核对 Android 原生库及其组件的许可证和分发要求。
+Android 播放依赖 [media_kit Android 原生库](https://pub.dev/packages/media_kit_libs_android_video/versions/1.3.8)。正式对外分发前需核对原生库及其组件的许可证和分发要求。

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
+import 'package:jellyfin_cinema_mobile/mobile_device_video.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_delivery.dart';
 
@@ -27,19 +28,77 @@ PlaybackPlan _plan(
   String? serverPath,
   String? protocol,
   List<MediaTrackInfo> tracks = const [],
-}) => PlaybackPlan(
-  item: _movie,
-  mediaSourceId: id,
-  supportsDirectPlay: directPlay,
-  supportsDirectStream: directStream,
-  directUrl: directPlay || directStream ? _direct : null,
-  bitrate: bitrate,
-  tracks: tracks,
-  transcodeProtocol: protocol,
-  transcodeUrl: serverPath == null
-      ? null
-      : Uri.parse('https://example.test/Videos/movie/$serverPath'),
-);
+}) =>
+    PlaybackPlan(
+      item: _movie,
+      mediaSourceId: id,
+      supportsDirectPlay: directPlay,
+      supportsDirectStream: directStream,
+      directUrl: directPlay || directStream ? _direct : null,
+      bitrate: bitrate,
+      tracks: tracks,
+      transcodeProtocol: protocol,
+      transcodeUrl: serverPath == null
+          ? null
+          : Uri.parse('https://example.test/Videos/movie/$serverPath'),
+    );
+
+class _Caps implements MobileVideoCapabilities {
+  _Caps(this.profiles);
+  final Set<String> profiles;
+  final checked = <MediaTrackInfo>[];
+
+  @override
+  Future<Set<String>> hevcProfiles() async => profiles;
+
+  @override
+  Future<bool> supportsHevc(MediaTrackInfo video) async {
+    checked.add(video);
+    return (video.width ?? 0) <= 1920;
+  }
+}
+
+JellyfinApi _negotiator(
+  List<Map<String, dynamic>> requests,
+  List<Map<String, Object?>> Function(Map<String, dynamic>) reply,
+) =>
+    JellyfinApi(
+      client: MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        requests.add(body);
+        return http.Response(
+          jsonEncode({'MediaSources': reply(body)}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    )..restoreSession(
+        serverUrl: 'https://example.test/jf',
+        savedToken: 'token',
+        savedUserId: 'viewer',
+        savedUsername: 'viewer',
+      );
+
+Map<String, Object?> _hevc(String id, int width,
+        {String profile = 'Main 10'}) =>
+    {
+      'Id': id,
+      'SupportsDirectPlay': true,
+      'MediaStreams': [
+        {
+          'Type': 'Video',
+          'Codec': 'hevc',
+          'Profile': profile,
+          'Width': width,
+          'Height': width == 3840 ? 2160 : 1080,
+          'AverageFrameRate': 30,
+          'VideoRangeType': 'SDR',
+        }
+      ],
+    };
+
+String _advertisedVideo(Map<String, dynamic> req) =>
+    req['DeviceProfile']['DirectPlayProfiles'][0]['VideoCodec'] as String;
 
 void main() {
   test('strict originality will not open a static DirectStream or encode', () {
@@ -91,8 +150,7 @@ void main() {
       _plan(
         'remux',
         directStream: true,
-        serverPath:
-            'master.m3u8?VideoCodec=copy&AudioCodec=copy'
+        serverPath: 'master.m3u8?VideoCodec=copy&AudioCodec=copy'
             '&StartTimeTicks=900000000&starttimeticks=900000000&foo=a&foo=b',
       ),
     ], mode: MobileSourceMode.originalPreferred);
@@ -122,8 +180,7 @@ void main() {
         _plan(
           'audio-transcode',
           protocol: 'http',
-          serverPath:
-              'stream.mp4?VideoCodec=copy&AudioCodec=aac'
+          serverPath: 'stream.mp4?VideoCodec=copy&AudioCodec=aac'
               '&AllowAudioStreamCopy=false&starttimeticks=12'
               '&TranscodeReasons=AudioCodecNotSupported',
         ),
@@ -168,38 +225,107 @@ void main() {
     },
   );
 
+  test('claims HEVC only on reporting devices and checks the real edition',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final capable = _Caps({'main 10'});
+    final api = _negotiator(
+        requests,
+        (_) => [
+              _hevc('4k', 3840),
+              _hevc('1080p', 1920),
+            ]);
+    addTearDown(api.dispose);
+    final source =
+        await negotiateMobileSource(api, _movie, capabilities: capable);
+    expect(_advertisedVideo(requests.single), 'h264,hevc');
+    expect(
+        requests.single['DeviceProfile']['CodecProfiles'][1]['Conditions'][1]
+            ['Value'],
+        'main 10');
+    expect(capable.checked.map((v) => v.width), [3840, 1920]);
+    expect(capable.checked.last.frameRate, 30);
+    expect(source.plan.mediaSourceId, '1080p');
+    expect(source.delivery, VideoDelivery.directPlay);
+  });
+
+  test(
+      'does not claim HEVC on unverified devices or silently transcode in strict mode',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final unverified = _Caps({});
+    final api = _negotiator(requests, (_) => [_hevc('unexpected', 1920)]);
+    addTearDown(api.dispose);
+    await expectLater(
+      negotiateMobileSource(api, _movie, capabilities: unverified),
+      throwsA(isA<JellyfinApiException>()),
+    );
+    expect(_advertisedVideo(requests.single), 'h264');
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(unverified.checked, isEmpty);
+  });
+
+  test('allowed fallback requests encode rather than copying unsupported HEVC',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(
+        requests,
+        (request) => request['EnableDirectPlay'] == true
+            ? [
+                {
+                  ..._hevc('4k', 3840),
+                  'TranscodingUrl':
+                      '/Videos/movie/master.m3u8?VideoCodec=copy&AudioCodec=copy'
+                },
+              ]
+            : [
+                {
+                  ..._hevc('4k', 3840),
+                  'TranscodingUrl':
+                      '/Videos/movie/master.m3u8?VideoCodec=h264&AllowVideoStreamCopy=false'
+                },
+              ]);
+    addTearDown(api.dispose);
+    final source = await negotiateMobileSource(api, _movie,
+        capabilities: _Caps({'main 10'}),
+        mode: MobileSourceMode.originalPreferred);
+    expect(requests, hasLength(2));
+    expect(requests.last['AllowVideoStreamCopy'], isFalse);
+    expect(source.delivery, VideoDelivery.videoTranscode);
+  });
+
   test(
     'negotiation keeps strict default and sends cap only for smooth',
     () async {
       final requests = <http.Request>[];
-      final api =
-          JellyfinApi(
-            client: MockClient((request) async {
-              requests.add(request);
-              return http.Response(
-                jsonEncode({
-                  'PlaySessionId': 'session',
-                  'MediaSources': [
-                    {
-                      'Id': 'sd',
-                      'SupportsDirectPlay': true,
-                      'Bitrate': 2000000,
-                    },
-                  ],
-                }),
-                200,
-                headers: {'content-type': 'application/json; charset=utf-8'},
-              );
+      final api = JellyfinApi(
+        client: MockClient((request) async {
+          requests.add(request);
+          return http.Response(
+            jsonEncode({
+              'PlaySessionId': 'session',
+              'MediaSources': [
+                {
+                  'Id': 'sd',
+                  'SupportsDirectPlay': true,
+                  'Bitrate': 2000000,
+                },
+              ],
             }),
-          )..restoreSession(
-            serverUrl: 'https://example.test/jf',
-            savedToken: 'token',
-            savedUserId: 'viewer',
-            savedUsername: 'viewer',
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
           );
+        }),
+      )..restoreSession(
+          serverUrl: 'https://example.test/jf',
+          savedToken: 'token',
+          savedUserId: 'viewer',
+          savedUsername: 'viewer',
+        );
       addTearDown(api.dispose);
-      await negotiateMobileSource(api, _movie);
-      await negotiateMobileSource(api, _movie, mode: MobileSourceMode.smooth);
+      await negotiateMobileSource(api, _movie, capabilities: _Caps({}));
+      await negotiateMobileSource(api, _movie,
+          mode: MobileSourceMode.smooth, capabilities: _Caps({}));
       final strict = jsonDecode(requests.first.body) as Map<String, dynamic>;
       final smooth = jsonDecode(requests.last.body) as Map<String, dynamic>;
       expect(strict['EnableTranscoding'], isFalse);

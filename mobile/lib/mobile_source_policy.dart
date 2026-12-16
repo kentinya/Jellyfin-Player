@@ -1,6 +1,8 @@
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_delivery.dart';
 
+import 'mobile_device_video.dart';
+
 /// A choice for the next opening only. Never modifies Jellyfin configuration.
 enum MobileSourceMode {
   originalOnly('强制原画', '仅播放服务器确认可以直放的原片'),
@@ -14,35 +16,46 @@ enum MobileSourceMode {
   int? get maxStreamingBitrate => this == smooth ? 12000000 : null;
 }
 
-/// Android intentionally does not reuse Windows' broad HDR/passthrough profile.
-/// This declares the SDR H.264/AAC baseline plus MKV/MOV parsing by libmpv;
-/// it is not a promise of hardware decoding or display output.
-Map<String, Object?> androidSourceProfile(MobileSourceMode mode) => {
+/// The bundled player parses these containers and decodes AAC. HEVC is
+/// added only for SDR profiles detected on this Android device.
+Map<String, Object?> androidSourceProfile(
+  MobileSourceMode mode, {
+  Set<String> hevcProfiles = const {},
+}) =>
+    {
       'Name': 'Jellyfin Cinema Android · SDR',
       if (mode.maxStreamingBitrate case final cap?) ...{
         'MaxStreamingBitrate': cap,
         'MaxStaticBitrate': cap,
       },
-      'DirectPlayProfiles': const [
+      'DirectPlayProfiles': [
         {
           'Type': 'Video',
           'Container': 'mp4,m4v,mkv,mov',
-          'VideoCodec': 'h264',
+          'VideoCodec': hevcProfiles.isEmpty ? 'h264' : 'h264,hevc',
           'AudioCodec': 'aac',
         },
       ],
-      'CodecProfiles': const [
+      'CodecProfiles': [
         {
           'Type': 'Video',
           'Codec': 'h264',
-          'Conditions': [
-            {
-              'Condition': 'Equals',
-              'Property': 'VideoRangeType',
-              'Value': 'SDR'
-            },
-          ],
+          'Conditions': const [_sdrCondition],
         },
+        if (hevcProfiles.isNotEmpty)
+          {
+            'Type': 'Video',
+            'Codec': 'hevc',
+            'Conditions': [
+              _sdrCondition,
+              {
+                'Condition': 'EqualsAny',
+                'Property': 'VideoProfile',
+                'Value': hevcProfiles.join('|'),
+                'IsRequired': true,
+              },
+            ],
+          },
       ],
       'TranscodingProfiles': mode.directPlayOnly
           ? const <Object>[]
@@ -69,6 +82,12 @@ Map<String, Object?> androidSourceProfile(MobileSourceMode mode) => {
         {'Format': 'ssa', 'Method': 'Embed'},
       ],
     };
+
+const _sdrCondition = {
+  'Condition': 'Equals',
+  'Property': 'VideoRangeType',
+  'Value': 'SDR',
+};
 
 class MobileVideoSource {
   const MobileVideoSource._({
@@ -109,14 +128,59 @@ Future<MobileVideoSource> negotiateMobileSource(
   JellyfinApi api,
   JellyfinItem item, {
   MobileSourceMode mode = MobileSourceMode.originalOnly,
+  MobileVideoCapabilities capabilities = const AndroidVideoCapabilities(),
 }) async {
+  final profiles = await capabilities.hevcProfiles();
   final plans = await api.negotiateSources(
     item,
     directPlayOnly: mode.directPlayOnly,
     maxStreamingBitrate: mode.maxStreamingBitrate,
+    deviceProfile: androidSourceProfile(mode, hevcProfiles: profiles),
+  );
+
+  // A codec family in PlaybackInfo is not proof that the device can decode
+  // this edition's profile, dimensions and frame rate.
+  final unsupported = <String>{};
+  for (final plan in plans) {
+    for (final track in plan.tracks.where(isHevcTrack)) {
+      if (!profiles.contains(hevcProfile(track)) ||
+          !await capabilities.supportsHevc(track)) {
+        unsupported.add(plan.mediaSourceId);
+        break;
+      }
+    }
+  }
+
+  try {
+    return selectMobileSource(
+      plans,
+      mode: mode,
+      resumeAt: item.resumeAt,
+      unsupportedVideoSources: unsupported,
+    );
+  } on JellyfinApiException {
+    if (unsupported.isEmpty) rethrow;
+    if (mode.directPlayOnly) {
+      throw const JellyfinApiException(
+        '强制原画：本机未确认支持该 HEVC 片源的规格。可换一个版本，或选择原画优先尝试兼容流。',
+      );
+    }
+  }
+
+  // Only when no candidate works and the user allows video transcoding.
+  // Ask for H.264 instead of accepting an incompatible HEVC video copy.
+  final fallback = await api.negotiateSources(
+    item,
+    forceVideoTranscode: true,
+    maxStreamingBitrate: mode.maxStreamingBitrate,
     deviceProfile: androidSourceProfile(mode),
   );
-  return selectMobileSource(plans, mode: mode, resumeAt: item.resumeAt);
+  return selectMobileSource(
+    fallback,
+    mode: mode,
+    resumeAt: item.resumeAt,
+    unsupportedVideoSources: fallback.map((plan) => plan.mediaSourceId).toSet(),
+  );
 }
 
 /// Prefer the highest-fidelity server-confirmed path across all editions.
@@ -126,6 +190,7 @@ MobileVideoSource selectMobileSource(
   Iterable<PlaybackPlan> plans, {
   required MobileSourceMode mode,
   Duration? resumeAt,
+  Set<String> unsupportedVideoSources = const {},
 }) {
   MobileVideoSource? best;
   var bestRank = 99;
@@ -138,7 +203,10 @@ MobileVideoSource selectMobileSource(
     final canUseStatic =
         cap == null || (bitrate != null && bitrate > 0 && bitrate <= cap);
     final direct = plan.directUrl;
-    if (canUseStatic &&
+    final videoUnsupported =
+        unsupportedVideoSources.contains(plan.mediaSourceId);
+    if (!videoUnsupported &&
+        canUseStatic &&
         plan.supportsDirectPlay &&
         direct != null &&
         !plan.isHdr) {
@@ -172,7 +240,10 @@ MobileVideoSource selectMobileSource(
     final delivery = plan.videoDelivery(serverPath: true);
     // Never knowingly copy HDR into the SDR Android profile. If Jellyfin
     // cannot confirm that this path re-encodes HDR, do not claim compatibility.
-    if (plan.isHdr && delivery != VideoDelivery.videoTranscode) continue;
+    if ((plan.isHdr || videoUnsupported) &&
+        delivery != VideoDelivery.videoTranscode) {
+      continue;
+    }
     final rank = switch (delivery) {
       VideoDelivery.remux => 1,
       VideoDelivery.audioTranscode => 2,

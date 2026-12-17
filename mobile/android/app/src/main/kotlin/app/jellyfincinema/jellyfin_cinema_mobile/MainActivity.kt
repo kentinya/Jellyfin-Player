@@ -2,6 +2,7 @@ package app.jellyfincinema.jellyfin_cinema_mobile
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.res.Configuration
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -15,6 +16,23 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var videoPip: VideoPictureInPicture? = null
+
+    override fun onPictureInPictureModeChanged(active: Boolean, configuration: Configuration) {
+        super.onPictureInPictureModeChanged(active, configuration)
+        videoPip?.modeChanged(active)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        videoPip?.activityStarted()
+    }
+
+    override fun onStop() {
+        videoPip?.activityStopped()
+        super.onStop()
+    }
+
     private val hardwareDecoders by lazy {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             // Older releases do not expose whether a codec is hardware accelerated.
@@ -108,6 +126,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        videoPip = VideoPictureInPicture(this, flutterEngine.dartExecutor.binaryMessenger)
         MusicSystemBridge.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "app.jellyfincinema/hdr_native_surface",
@@ -192,6 +211,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        videoPip?.dispose()
+        videoPip = null
         MusicSystemBridge.unbind(flutterEngine.dartExecutor.binaryMessenger)
         super.cleanUpFlutterEngine(flutterEngine)
     }

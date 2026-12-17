@@ -32,7 +32,9 @@ void viewport(WidgetTester t, Size size) {
   addTearDown(t.view.resetDevicePixelRatio);
 }
 
-Widget chrome(Player player, {bool fullscreen = false}) => MaterialApp(
+Widget chrome(Player player,
+        {bool fullscreen = false, bool small = false, VoidCallback? enter}) =>
+    MaterialApp(
       home: Scaffold(
         body: MobileVideoChrome(
           player: player,
@@ -40,6 +42,8 @@ Widget chrome(Player player, {bool fullscreen = false}) => MaterialApp(
           eyebrow: '潮汐来信 · 第 1 集',
           ready: true,
           fullscreen: fullscreen,
+          pictureInPicture: small,
+          enterPictureInPicture: enter,
           back: () {},
           toggleFullscreen: () {},
           tools: [
@@ -57,6 +61,26 @@ Widget chrome(Player player, {bool fullscreen = false}) => MaterialApp(
     );
 
 void main() {
+  testWidgets('PiP entry is explicit and small window hides player controls',
+      (t) async {
+    viewport(t, const Size(390, 844));
+    final engine = _Engine();
+    final player = Player(platformPlayer: engine);
+    var requests = 0;
+    await t.pumpWidget(chrome(player, enter: () => requests++));
+    await t.tap(find.byTooltip('画中画'));
+    expect(requests, 1);
+    t.view.physicalSize = const Size(192, 108);
+    await t.pumpWidget(chrome(player, small: true));
+    expect(find.byTooltip('画中画'), findsNothing);
+    expect(find.byKey(timeline), findsNothing);
+    expect(find.byKey(title), findsNothing);
+    expect(engine.seeks, isEmpty);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
   testWidgets(
       'phone controls follow 16:9 video and dragging shows time before one seek',
       (t) async {

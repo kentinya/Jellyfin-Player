@@ -27,6 +27,8 @@ class MobileVideoChrome extends StatefulWidget {
     required this.tools,
     required this.activeSegment,
     this.eyebrow,
+    this.pictureInPicture = false,
+    this.enterPictureInPicture,
     this.loadPreview,
     this.secondaryText,
     this.hideAfter = const Duration(seconds: 4),
@@ -35,7 +37,8 @@ class MobileVideoChrome extends StatefulWidget {
   final Player player;
   final String title;
   final String? eyebrow;
-  final bool ready, fullscreen;
+  final bool ready, fullscreen, pictureInPicture;
+  final VoidCallback? enterPictureInPicture;
   final VoidCallback back, toggleFullscreen;
   final List<Widget> tools;
   final VideoSegment? Function() activeSegment;
@@ -95,6 +98,11 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
     if (widget.ready != oldWidget.ready) {
       _shown = true;
       if (!widget.ready) _scrub = null;
+      _arm();
+    }
+    if (widget.pictureInPicture != oldWidget.pictureInPicture) {
+      _scrub = null;
+      _shown = !widget.pictureInPicture;
       _arm();
     }
   }
@@ -199,6 +207,37 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
               ? math.min(height / 2, (height - padding.bottom) * .52)
               : (padding.top + height - padding.bottom) / 2;
 
+          if (widget.pictureInPicture) {
+            return Stack(fit: StackFit.expand, children: [
+              IgnorePointer(
+                child: _PrimaryCaption(
+                  player: widget.player,
+                  textScale: (width / 800).clamp(.20, .55).toDouble(),
+                  padding: const EdgeInsets.all(4),
+                ),
+              ),
+              if (widget.secondaryText case final cue?)
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: ValueListenableBuilder<String>(
+                    valueListenable: cue,
+                    builder: (_, text, __) => text.isEmpty
+                        ? const SizedBox.shrink()
+                        : Text(
+                            text,
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white,
+                              backgroundColor: Colors.black54,
+                              fontSize: (width / 27).clamp(7, 13).toDouble(),
+                            ),
+                          ),
+                  ),
+                ),
+            ]);
+          }
           return Stack(
             clipBehavior: Clip.none,
             children: [
@@ -375,6 +414,13 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
               ],
             ),
           ),
+          if (widget.enterPictureInPicture case final enter?)
+            _roundButton(
+              tooltip: '画中画',
+              icon: Icons.picture_in_picture_alt_rounded,
+              action: enter,
+              size: 44,
+            ),
         ],
       );
 
@@ -603,7 +649,9 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
 /// Keep the default primary subtitle appearance, but only draw slot zero.
 /// MediaKit's default SubtitleView would also append the second slot below.
 class _PrimaryCaption extends StatelessWidget {
-  const _PrimaryCaption({required this.player, required this.textScale});
+  const _PrimaryCaption(
+      {required this.player, required this.textScale, this.padding});
+  final EdgeInsets? padding;
   final Player player;
   final double textScale;
   static const _defaults = SubtitleViewConfiguration();
@@ -618,7 +666,7 @@ class _PrimaryCaption extends StatelessWidget {
           return Align(
             alignment: Alignment.bottomCenter,
             child: Padding(
-              padding: _defaults.padding,
+              padding: padding ?? _defaults.padding,
               child: Text(
                 main,
                 key: const ValueKey('mobile-primary-cue'),

@@ -31,7 +31,7 @@ void main() {
             VideoChapter('开场', Duration.zero),
             VideoChapter('正片', Duration(minutes: 1)),
           ],
-          readDiagnostics: () async => {'实际解码尺寸': '1280 × 720'},
+          readDiagnostics: () async => {'内核解码尺寸': '1280 × 720'},
           currentPosition: () => const Duration(seconds: 12),
           readSegment: () => segment,
           seekTo: (position) async => seeks.add(position),

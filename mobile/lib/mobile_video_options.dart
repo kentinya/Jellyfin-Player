@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/video_chapters.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 
+import 'mobile_diagnostics_panel.dart';
 import 'mobile_player_panel.dart';
 import 'mobile_playback_smoothness.dart';
 
@@ -161,28 +162,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
                 ),
               );
             } else if (choice == 'diagnostics') {
-              final data = readDiagnostics();
-              await _sheet<void>(surface, [
-                const _OptionsTitle('播放诊断'),
-                FutureBuilder<Map<String, String>>(
-                  future: data,
-                  builder: (_, snapshot) {
-                    if (snapshot.connectionState != ConnectionState.done) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    return Column(
-                      children: [
-                        for (final entry
-                            in (snapshot.data ?? const <String, String>{})
-                                .entries)
-                          ListTile(
-                              title: Text(entry.key),
-                              subtitle: Text(entry.value)),
-                      ],
-                    );
-                  },
-                ),
-              ]);
+              await showMobileDiagnostics(surface, read: readDiagnostics);
             }
           } catch (_) {
             if (surface.mounted) {

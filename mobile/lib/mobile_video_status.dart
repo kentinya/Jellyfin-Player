@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 class MobileVideoStatus extends StatelessWidget {
   const MobileVideoStatus({
     super.key,
-    required this.hidePicture,
     required this.error,
     required this.loading,
     required this.hasSource,
@@ -14,7 +13,7 @@ class MobileVideoStatus extends StatelessWidget {
     required this.connectionTakingLong,
   });
 
-  final bool hidePicture, loading, hasSource, recovering, reconnecting;
+  final bool loading, hasSource, recovering, reconnecting;
   final bool connectionTakingLong;
   final String? error;
 
@@ -36,7 +35,6 @@ class MobileVideoStatus extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (hidePicture) const ColoredBox(color: Colors.black),
           if (problem != null)
             Center(
               child: Container(

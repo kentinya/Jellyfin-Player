@@ -51,6 +51,7 @@ import 'mobile_video_pip.dart';
 import 'mobile_video_audio_focus.dart';
 import 'mobile_video_gestures.dart';
 import 'mobile_video_status.dart';
+import 'mobile_player_panel.dart';
 
 // Keep the conservative/default profile available to the Android baseline test.
 final mobileVideoProfile = androidSourceProfile(MobileSourceMode.originalOnly);
@@ -1873,7 +1874,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
-  Future<void> _chooseEpisode(BuildContext surface) async {
+  Future<void> _chooseEpisode(BuildContext surface, MobilePlayerAnchor? anchor) async {
     final id = widget.item.seriesId;
     if (!_canUseTools || id == null || id.isEmpty) return;
     _cancelAutoplay();
@@ -1881,6 +1882,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       surface,
       episodes: widget.api.fetchSeriesEpisodes(id),
       activeId: widget.item.id,
+      anchor: anchor,
     );
     if (next == null || !surface.mounted || !_canUseTools) return;
     await _advanceEpisode(surface, next);
@@ -2061,6 +2063,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Widget _playbackControls(BuildContext surface) {
     _playbackSurface = surface;
     Widget controls(bool compact) => Stack(fit: StackFit.expand, children: [
+          if (_sdrPending) const ColoredBox(color: Colors.black),
           MobileVideoChrome(
             player: _player,
             title: widget.item.name,
@@ -2073,6 +2076,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                     : widget.item.subtitle,
             ready: _canUseTools,
             fullscreen: _videoFullscreen,
+            playbackStatus: _playbackStatus(),
             pictureInPicture: compact,
             gestureLevels: _gestureLevels,
             gestureCurrent: _gestureLevels == null
@@ -2091,11 +2095,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             tools: [
               if (!widget.hdr10Trial &&
                   widget.item.seriesId?.isNotEmpty == true)
-                IconButton(
+                Builder(builder: (button) => IconButton(
                   tooltip: '选集',
                   icon: const Icon(Icons.playlist_play_rounded),
-                  onPressed: () => unawaited(_chooseEpisode(surface)),
-                ),
+                  onPressed: () => unawaited(_chooseEpisode(
+                    surface, MobilePlayerAnchor.capture(button))),
+                )),
               _trackButton(MobileTrackKind.audio),
               _trackButton(MobileTrackKind.subtitle),
               _optionsButton(),
@@ -2118,22 +2123,19 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           );
   }
 
-  Widget _playbackOverlays() {
-    Widget labels() => MobileVideoStatus(
-          hidePicture: _sdrPending,
-          error: _error,
-          loading: !_opened || _awaitingFirstFrame || _sdrPending,
-          hasSource: _source != null,
-          recovering: _retrying || _startupRecovery.pending,
-          reconnecting: (_waitingForConnection || _media3Recovering) &&
-              _player.state.buffering,
-          connectionTakingLong: _connectionTakingLong,
-        );
-    final compact = _pip?.compact;
-    if (compact == null) return labels();
-    return ValueListenableBuilder<bool>(
-      valueListenable: compact,
-      builder: (_, small, __) => small ? const SizedBox.shrink() : labels(),
+  Widget? _playbackStatus() {
+    final loading = !_opened || _awaitingFirstFrame || _sdrPending;
+    final recovering = _retrying || _startupRecovery.pending;
+    final reconnecting = (_waitingForConnection || _media3Recovering) &&
+        _player.state.buffering;
+    if (_error == null && !loading && !recovering && !reconnecting) return null;
+    return MobileVideoStatus(
+      error: _error,
+      loading: loading,
+      hasSource: _source != null,
+      recovering: recovering,
+      reconnecting: reconnecting,
+      connectionTakingLong: _connectionTakingLong,
     );
   }
 
@@ -2172,7 +2174,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                 )
               else
                 Builder(builder: _playbackControls),
-              _playbackOverlays(),
             ],
           ),
         ),

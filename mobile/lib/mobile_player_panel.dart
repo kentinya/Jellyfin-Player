@@ -1,6 +1,74 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
+
+/// Snapshot the actual tapped control before opening a route. The controls
+/// can auto-hide while the panel is open, so do not look up their context then.
+class MobilePlayerAnchor {
+  const MobilePlayerAnchor._(this.rect, this.viewport);
+
+  final Rect rect;
+  final Size viewport;
+
+  static MobilePlayerAnchor? capture(BuildContext context) {
+    final button = context.findRenderObject();
+    final overlay = Navigator.of(context, rootNavigator: true)
+        .overlay?.context.findRenderObject();
+    if (button is! RenderBox ||
+        overlay is! RenderBox ||
+        !button.attached ||
+        !overlay.attached ||
+        !button.hasSize ||
+        !overlay.hasSize ||
+        overlay.size.isEmpty) {
+      return null;
+    }
+    return MobilePlayerAnchor._(
+      Rect.fromPoints(
+        overlay.globalToLocal(button.localToGlobal(Offset.zero)),
+        overlay.globalToLocal(
+            button.localToGlobal(button.size.bottomRight(Offset.zero))),
+      ),
+      overlay.size,
+    );
+  }
+
+  Widget place(BuildContext context, BoxConstraints constraints, Widget child,
+      {required double maxWidth, required double maxHeight}) {
+    final size = constraints.biggest;
+    final safe = MediaQuery.viewPaddingOf(context);
+    final xMin = safe.left + 12;
+    final xMax = math.max(xMin, size.width - safe.right - 12);
+    final yMin = safe.top + 10;
+    final yMax = math.max(yMin, size.height - safe.bottom - 10);
+    final width = math.min(maxWidth, xMax - xMin);
+    final right = rect.right * size.width / viewport.width;
+    final top = rect.top * size.height / viewport.height;
+    final bottom = rect.bottom * size.height / viewport.height;
+    // Reserve space for the seek bar just above the button row.
+    final above = (top - 38).clamp(yMin, yMax);
+    final below = (bottom + 8).clamp(yMin, yMax);
+    final aboveRoom = above - yMin;
+    final belowRoom = yMax - below;
+    final openAbove = aboveRoom >= math.min(maxHeight, 176) ||
+        aboveRoom >= belowRoom;
+    return Stack(children: [
+      Positioned(
+        left: (right + 8 - width).clamp(xMin, xMax - width),
+        top: openAbove ? null : below,
+        bottom: openAbove ? size.height - above : null,
+        width: width,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: math.min(maxHeight, openAbove ? aboveRoom : belowRoom),
+          ),
+          child: child,
+        ),
+      ),
+    ]);
+  }
+}
 
 /// Uses a bounded, undimmed overlay so controls never become a full-screen menu.
 Future<T?> showMobilePlayerOverlay<T>(
@@ -8,6 +76,7 @@ Future<T?> showMobilePlayerOverlay<T>(
   required WidgetBuilder builder,
   double heightFactor = .83,
   double sideWidth = 334,
+  MobilePlayerAnchor? anchor,
 }) =>
     showGeneralDialog<T>(
       context: context,
@@ -20,6 +89,13 @@ Future<T?> showMobilePlayerOverlay<T>(
       pageBuilder: (route, _, __) {
         final size = MediaQuery.sizeOf(route);
         final side = size.width >= 720 || size.width > size.height;
+        if (side && anchor != null) {
+          return LayoutBuilder(builder: (context, constraints) => anchor.place(
+                context, constraints, Builder(builder: builder),
+                maxWidth: sideWidth,
+                maxHeight: constraints.maxHeight * heightFactor,
+              ));
+        }
         return SafeArea(
           minimum: const EdgeInsets.all(14),
           child: Padding(
@@ -88,10 +164,12 @@ Future<T?> showMobilePlayerPanel<T>(
   required IconData icon,
   required WidgetBuilder builder,
   double heightFactor = .83,
+  MobilePlayerAnchor? anchor,
 }) =>
     showMobilePlayerOverlay<T>(
       context,
       heightFactor: heightFactor,
+      anchor: anchor,
       builder: (sheet) {
         final size = MediaQuery.sizeOf(sheet);
         final side = size.width >= 720 || size.width > size.height;

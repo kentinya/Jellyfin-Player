@@ -68,6 +68,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
         tooltip: '播放设置',
         icon: const Icon(Icons.settings_outlined),
         onPressed: () async {
+          final anchor = MobilePlayerAnchor.capture(context);
           final nav = Navigator.of(context, rootNavigator: true);
           // Keep the navigator when fullscreen's control timer hides the gear.
           final surface = nav.context;
@@ -75,6 +76,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
           final rate = readRate();
           final choice = await showMobilePlayerPanel<String>(
             surface,
+            anchor: anchor,
             title: '播放设置',
             icon: Icons.settings_outlined,
             builder: (sheet) => ListView(
@@ -107,6 +109,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
             if (choice == 'rate') {
               final chosen = await showMobilePlayerPanel<double>(
                 surface,
+                anchor: anchor,
                 title: '播放速度',
                 icon: Icons.speed_rounded,
                 builder: (sheet) => SingleChildScrollView(
@@ -130,6 +133,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
               final chapters = readChapters();
               final result = await showMobilePlayerPanel<Duration>(
                 surface,
+                anchor: anchor,
                 title: '影片章节',
                 icon: Icons.bookmarks_outlined,
                 builder: (sheet) => FutureBuilder<List<VideoChapter>>(
@@ -184,6 +188,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
             } else if (choice == 'smoothness' && readSmoothness != null) {
               await showMobilePlayerPanel<void>(
                 surface,
+                anchor: anchor,
                 title: '播放流畅度',
                 icon: Icons.monitor_heart_outlined,
                 builder: (_) => MobileSmoothnessPanel(
@@ -194,6 +199,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
             } else if (choice == 'picture') {
               await showMobilePlayerPanel<void>(
                 surface,
+                anchor: anchor,
                 title: '画质',
                 icon: Icons.tune_rounded,
                 builder: (_) =>

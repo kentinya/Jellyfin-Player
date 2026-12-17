@@ -7,10 +7,12 @@ Future<JellyfinItem?> showMobileEpisodes(
   BuildContext context, {
   required Future<List<JellyfinItem>> episodes,
   required String activeId,
+  MobilePlayerAnchor? anchor,
 }) =>
     showMobilePlayerPanel<JellyfinItem>(
       context,
       title: '选择剧集',
+      anchor: anchor,
       icon: Icons.playlist_play_rounded,
       builder: (sheet) => FutureBuilder<List<JellyfinItem>>(
         future: episodes,

@@ -109,7 +109,7 @@ void main() {
     expect(find.text('自动选择字幕'), findsNothing);
   });
 
-  for (final size in [const Size(320, 640), const Size(780, 360)]) {
+  for (final size in [const Size(320, 640), const Size(780, 360), const Size(1280, 800), const Size(800, 1280)]) {
     testWidgets('short track menus fit the viewport at $size', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;

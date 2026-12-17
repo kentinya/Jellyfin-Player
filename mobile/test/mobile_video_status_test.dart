@@ -13,8 +13,7 @@ void main() {
     MaterialApp(
       home: Scaffold(
         body: MobileVideoStatus(
-          hidePicture: false,
-          error: error,
+            error: error,
           loading: loading,
           hasSource: true,
           recovering: recovering,

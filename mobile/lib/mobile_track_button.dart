@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -7,6 +6,7 @@ import 'package:jellyfin_universal_player/track_labels.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'mobile_secondary_subtitle.dart';
+import 'mobile_player_panel.dart';
 
 enum MobileTrackKind { audio, subtitle }
 
@@ -56,9 +56,11 @@ class MobileTrackButton extends StatelessWidget {
     final activeExternal = activeServerSubtitle?.call();
     final local = activeLocalSubtitle?.call();
     final subtitleExternalActive = activeExternal != null || local != null;
+    final anchor = MobilePlayerAnchor.capture(context);
     final result = await _showCompactMenu<Object>(
       context,
       title: _label,
+      anchor: anchor,
       entries: (sheet) => _audioMenu
           ? [
               if (audio.isEmpty)
@@ -124,7 +126,7 @@ class MobileTrackButton extends StatelessWidget {
     if (!root.mounted || result == null) return;
     try {
       if (result == _secondMenu && context.mounted) {
-        await _chooseSecondary(context);
+        await _chooseSecondary(context, anchor);
       } else if (!_audioMenu && result == _localPicker) {
         await pickLocalSubtitle?.call();
       } else if (_audioMenu &&
@@ -150,7 +152,7 @@ class MobileTrackButton extends StatelessWidget {
     }
   }
 
-  Future<void> _chooseSecondary(BuildContext context) async {
+  Future<void> _chooseSecondary(BuildContext context, MobilePlayerAnchor? anchor) async {
     final controller = secondary;
     if (controller == null) return;
     final options = await controller.options();
@@ -164,6 +166,7 @@ class MobileTrackButton extends StatelessWidget {
     final choice = await _showCompactMenu<Object>(
       context,
       title: '第二条字幕',
+      anchor: anchor,
       entries: (sheet) => [
         _option(
             sheet,
@@ -258,9 +261,9 @@ class MobileTrackButton extends StatelessWidget {
 Future<T?> _showCompactMenu<T>(
   BuildContext context, {
   required String title,
+  required MobilePlayerAnchor? anchor,
   required List<Widget> Function(BuildContext) entries,
 }) {
-  final overlay = Navigator.of(context, rootNavigator: true).overlay;
   Widget content(BuildContext sheet) => Column(
         key: const ValueKey('mobile-compact-track-menu'),
         mainAxisSize: MainAxisSize.min,
@@ -331,44 +334,22 @@ Future<T?> _showCompactMenu<T>(
     pageBuilder: (sheet, _, __) => LayoutBuilder(
       builder: (sheet, constraints) {
         final size = constraints.biggest;
-        final padding = MediaQuery.viewPaddingOf(sheet);
-        final target = context.mounted ? context.findRenderObject() : null;
-        final overlayBox = overlay?.context.findRenderObject();
-        final rect = target is RenderBox && target.attached && target.hasSize
-            ? target.localToGlobal(Offset.zero, ancestor: overlayBox) &
-                target.size
-            : Rect.fromCenter(
-                center: size.center(Offset.zero), width: 0, height: 0);
-        final xMin = padding.left + 12;
-        final xMax = math.max(xMin, size.width - padding.right - 12);
-        final yMin = padding.top + 10;
-        final yMax = math.max(yMin, size.height - padding.bottom - 10);
-        final width = math.min(
-          size.width >= 720 || size.width > size.height ? 270.0 : 242.0,
-          xMax - xMin,
-        );
-        final left = (rect.right + 8 - width).clamp(xMin, xMax - width);
-        // Keep clear of the progress slider directly above the toolbar row.
-        final above = (rect.top - 38).clamp(yMin, yMax);
-        final below = (rect.bottom + 8).clamp(yMin, yMax);
-        final aboveRoom = above - yMin;
-        final belowRoom = yMax - below;
-        final openAbove = aboveRoom >= 176 || aboveRoom >= belowRoom;
-        return Stack(
-          children: [
-            Positioned(
-              left: left,
-              top: openAbove ? null : below,
-              bottom: openAbove ? size.height - above : null,
-              width: width,
+        final child = glass(sheet, BorderRadius.circular(16), content(sheet));
+        if (anchor == null) {
+          return SafeArea(
+            minimum: const EdgeInsets.all(12),
+            child: Align(
+              alignment: Alignment.bottomRight,
               child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: math.min(232.0, openAbove ? aboveRoom : belowRoom),
-                ),
-                child: glass(sheet, BorderRadius.circular(16), content(sheet)),
+                constraints: const BoxConstraints(maxWidth: 242, maxHeight: 232),
+                child: child,
               ),
             ),
-          ],
+          );
+        }
+        return anchor.place(sheet, constraints, child,
+          maxWidth: size.width >= 720 || size.width > size.height ? 270 : 242,
+          maxHeight: 232,
         );
       },
     ),

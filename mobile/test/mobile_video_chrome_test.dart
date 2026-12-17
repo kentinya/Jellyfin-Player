@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_player_panel.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_chrome.dart';
+import 'package:jellyfin_cinema_mobile/mobile_video_options.dart';
+import 'package:jellyfin_cinema_mobile/mobile_video_status.dart';
 import 'package:media_kit/media_kit.dart';
 
 class _Engine extends PlatformPlayer {
@@ -33,7 +35,7 @@ void viewport(WidgetTester t, Size size) {
 }
 
 Widget chrome(Player player,
-        {bool fullscreen = false, bool small = false, VoidCallback? enter}) =>
+        {bool fullscreen = false, bool small = false, VoidCallback? enter, Widget? status}) =>
     MaterialApp(
       home: Scaffold(
         body: MobileVideoChrome(
@@ -43,6 +45,7 @@ Widget chrome(Player player,
           ready: true,
           fullscreen: fullscreen,
           pictureInPicture: small,
+          playbackStatus: status,
           enterPictureInPicture: enter,
           back: () {},
           toggleFullscreen: () {},
@@ -133,6 +136,65 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
     await engine.dispose();
   });
+
+  testWidgets('tablet reconnect status replaces middle controls, not the seek bar',
+      (t) async {
+    viewport(t, const Size(1280, 800));
+    final engine = _Engine();
+    final player = Player(platformPlayer: engine);
+    await t.pumpWidget(chrome(player,
+        status: const MobileVideoStatus(
+          error: null, loading: true, hasSource: true,
+          recovering: false, reconnecting: true, connectionTakingLong: false,
+        )));
+    final message = find.text('连接恢复中…');
+    expect(message, findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byTooltip('暂停'), findsNothing);
+    expect(find.byKey(timeline).hitTestable(), findsOneWidget);
+    expect(find.byTooltip('返回').hitTestable(), findsOneWidget);
+    expect(t.getRect(message).bottom, lessThan(t.getRect(find.byKey(timeline)).top));
+    await t.pumpWidget(chrome(player));
+    expect(message, findsNothing);
+    expect(find.byTooltip('暂停'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  for (final screen in [const Size(1280, 800), const Size(800, 1280)]) {
+    testWidgets('tablet playback settings and rate stay above the tapped control at $screen',
+        (t) async {
+      viewport(t, screen);
+      await t.pumpWidget(MaterialApp(home: Scaffold(
+        body: Stack(children: [
+          Positioned(right: 170, bottom: 20, child: MobileVideoOptionsButton(
+            readRate: () => 1,
+            setRate: (_) async {},
+            readChapters: () async => [],
+            readDiagnostics: () async => {},
+            currentPosition: () => Duration.zero,
+            readSegment: () => null,
+            seekTo: (_) async {},
+          )),
+        ]),
+      )));
+      final gear = find.byTooltip('播放设置');
+      final trigger = t.getRect(gear);
+      await t.tap(gear);
+      await t.pumpAndSettle();
+      void expectAnchored() {
+        final bounds = t.getRect(find.byKey(panel));
+        expect(trigger.top - bounds.bottom, closeTo(38, 6));
+        expect(bounds.right - trigger.right, closeTo(8, 6));
+        expect(bounds.contains(trigger.center), isFalse);
+      }
+      expectAnchored();
+      await t.tap(find.text('播放速度'));
+      await t.pumpAndSettle();
+      expectAnchored();
+      expect(t.takeException(), isNull);
+    });
+  }
 
   for (final wide in [false, true]) {
     testWidgets('tools use a ${wide ? 'side' : 'bottom'} panel', (t) async {

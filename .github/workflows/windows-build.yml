@@ -13,7 +13,7 @@ on:
         type: string
         required: true
   push:
-    branches: [main, fix/jellyfin-modern-auth-header, "refactor/rc9-playback-reporting", "verify/windows-runtime"]
+    branches: [main, fix/jellyfin-modern-auth-header, "refactor/rc9-playback-reporting", "verify/windows-runtime", "verify/windows-angle"]
   pull_request:
     branches: [main]
 permissions:
@@ -98,6 +98,14 @@ jobs:
         run: |
           $env:Path += ';C:\Program Files\7-Zip'
           python tool/validate_windows_runtime.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: A/B full and reduced ANGLE runtime in disposable Windows app copies
+        if: github.ref == 'refs/heads/verify/windows-angle'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $env:Path += ';C:\Program Files\7-Zip'
+          python tool/validate_windows_runtime.py --minimal-angle
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Validate against the exact released-preview artifact, not a rebuild with new dependencies.
       # Only on the 1.0 validation branch; replace the baseline before its artifact expires.

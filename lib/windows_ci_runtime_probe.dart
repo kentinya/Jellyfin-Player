@@ -97,6 +97,10 @@ Future<void> runWindowsCiRuntimeProbe() async {
         }),
         flush: true);
   } finally {
+    if (env['CINEMA_CI_PROBE_SNAPSHOT'] == '1') {
+      // Keep native modules mapped for the external evidence collector.
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
     await hdr?.detach();
     await player?.dispose();
   }

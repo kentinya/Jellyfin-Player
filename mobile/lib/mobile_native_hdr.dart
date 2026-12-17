@@ -28,7 +28,8 @@ bool canTryNativeHdr({
           ? isHdr10TrialTrack(video.single)
           : !route.usesMedia3 &&
               hdrSourceKind(video.single) == route.source &&
-              hdrOutputOrder(route.source).contains(route.output)) &&
+              hdrOutputOrder(route.source, codec: mobileHdrCodec(video.single))
+                  .contains(route.output)) &&
       tracks.where((item) => item.type == 'Subtitle').every((track) {
         return const {
           'srt',
@@ -91,6 +92,7 @@ class MobileNativeHdrSession {
     required this.current,
     required this.decodedFrame,
     required this.onLost,
+    this.codec = 'hevc',
     this.acquireLimit = const Duration(milliseconds: 2200),
     this.verifyLimit = const Duration(seconds: 6),
     this.poll = const Duration(milliseconds: 90),
@@ -102,6 +104,7 @@ class MobileNativeHdrSession {
   final Future<void> Function() stop;
   final bool Function() current, decodedFrame;
   final VoidCallback onLost;
+  final String codec;
   final Duration acquireLimit, verifyLimit, poll;
 
   bool _leased = false, _lost = false, _closing = false;
@@ -129,9 +132,13 @@ class MobileNativeHdrSession {
         }
         await Future<void>.delayed(poll);
       }
-      if (!_live || surface == null) return false;
+      if (!_live ||
+          surface == null ||
+          !const {'hevc', 'av1', 'vp9'}.contains(codec)) {
+        return false;
+      }
 
-      for (final (key, value) in nativeHdrOptions(surface)) {
+      for (final (key, value) in nativeHdrOptions(surface, codec: codec)) {
         if (!_live) return false;
         await write(key, value);
       }

@@ -30,10 +30,15 @@ Map<String, Object?> androidSourceProfile(
   bool preserveHevcForAudioFallback = false,
   bool allowHdr10 = false,
   Set<String> extendedHdrRanges = const {},
+  Set<String> av1HdrRanges = const {},
+  Set<String> vp9HdrRanges = const {},
   Set<String> legacyCodecs = const {},
 }) =>
     {
-      'Name': allowHdr10 || extendedHdrRanges.isNotEmpty
+      'Name': allowHdr10 ||
+              extendedHdrRanges.isNotEmpty ||
+              av1HdrRanges.isNotEmpty ||
+              vp9HdrRanges.isNotEmpty
           ? 'Jellyfin Cinema Android · HDR10'
           : 'Jellyfin Cinema Android · SDR',
       if (mode.maxStreamingBitrate case final cap?) ...{
@@ -117,7 +122,7 @@ Map<String, Object?> androidSourceProfile(
             'Type': 'Video',
             'Codec': 'vp9',
             'Conditions': [
-              _sdrCondition,
+              _rangeCondition(vp9HdrRanges),
               {
                 'Condition': 'EqualsAny',
                 'Property': 'VideoProfile',
@@ -137,7 +142,7 @@ Map<String, Object?> androidSourceProfile(
             'Type': 'Video',
             'Codec': 'av1',
             'Conditions': [
-              _sdrCondition,
+              _rangeCondition(av1HdrRanges),
               {
                 'Condition': 'Equals',
                 'Property': 'VideoProfile',
@@ -195,6 +200,15 @@ List<String> _av1Modes(Set<String> modes) => [
       if (modes.contains('av1-8')) '8',
       if (modes.contains('av1-10')) '10',
     ];
+
+Map<String, Object> _rangeCondition(Set<String> extra) => extra.isEmpty
+    ? _sdrCondition
+    : {
+        'Condition': 'EqualsAny',
+        'Property': 'VideoRangeType',
+        'Value': ['SDR', ...extra].join('|'),
+        'IsRequired': true,
+      };
 
 const _sdrCondition = {
   'Condition': 'Equals',
@@ -371,11 +385,30 @@ Future<MobileVideoSource> negotiateMobileSource(
   final softwareSources = <String>{};
   // Do not change the low-bandwidth preset. An HDR bitstream requiring
   // conversion stays on the established compatibility profile.
-  final canProbeHdr =
-      mode != MobileSourceMode.smooth && profiles.contains('main 10');
-  final (advertiseHdr10, displays) = canProbeHdr
-      ? await (hdr10.displaySupportsHdr10(), extendedHdr.displayTypes()).wait
-      : (false, const <int>{});
+  final canProbeHevc = mode != MobileSourceMode.smooth && profiles.isNotEmpty;
+  final canProbeHdr10 = canProbeHevc && profiles.contains('main 10');
+  final canProbeAv1 = mode != MobileSourceMode.smooth &&
+      extraModes.any((value) => const {
+            'av1-10',
+            'av1-hdr10',
+            'av1-hdr10plus',
+            'av1-hlg'
+          }.contains(value));
+  final canProbeVp9 = mode != MobileSourceMode.smooth &&
+      extraModes.any(
+          (value) => const {'vp9-10', 'vp9-hdr10', 'vp9-hlg'}.contains(value));
+  final (advertiseHdr10, displays) = await (
+    canProbeHdr10 ? hdr10.displaySupportsHdr10() : Future.value(false),
+    canProbeHevc || canProbeAv1 || canProbeVp9
+        ? extendedHdr.displayTypes()
+        : Future.value(const <int>{}),
+  ).wait;
+  final av1HdrRanges = canProbeAv1
+      ? extraCodecHdrRanges(displays, codec: 'av1')
+      : const <String>{};
+  final vp9HdrRanges = canProbeVp9
+      ? extraCodecHdrRanges(displays, codec: 'vp9')
+      : const <String>{};
 
   final hdrRoutes = <String, MobileHdrRoute>{};
   Future<bool> unsupportedVideo(PlaybackPlan plan,
@@ -425,19 +458,29 @@ Future<MobileVideoSource> negotiateMobileSource(
     deviceProfile: androidSourceProfile(
       mode,
       hevcProfiles: {...profiles, ...local.hevcProfiles},
-      extraVideoModes: {...extraModes, ...local.extraModes},
+      extraVideoModes: {
+        ...extraModes,
+        ...local.extraModes,
+        if (av1HdrRanges.isNotEmpty) 'av1-10',
+        if (vp9HdrRanges.isNotEmpty) 'vp9-10',
+      },
       audio: audio,
       legacyCodecs: {
         ...local.legacy,
         ...extraModes.intersection(const {'mpeg2video', 'mpeg4'})
       },
       allowHdr10: advertiseHdr10,
-      extendedHdrRanges: jellyfinExtendedHdrRanges(displays,
-          allowNativeDolby: allowNativeDolby),
+      extendedHdrRanges: canProbeHevc
+          ? jellyfinExtendedHdrRanges(displays,
+              allowNativeDolby: allowNativeDolby, allowSdrBase: true)
+          : const {},
+      av1HdrRanges: av1HdrRanges,
+      vp9HdrRanges: vp9HdrRanges,
     ),
   );
 
-  if (advertiseHdr10 || displays.isNotEmpty) {
+  if (canProbeHevc || canProbeAv1 || canProbeVp9) {
+    final staticHevc = <String>{};
     for (final plan in plans) {
       final videos =
           plan.tracks.where((track) => track.type == 'Video').toList();
@@ -445,14 +488,23 @@ Future<MobileVideoSource> negotiateMobileSource(
       if (!plan.isHdr ||
           !plan.supportsDirectPlay ||
           plan.directUrl == null ||
-          !const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container) ||
           videos.length != 1) {
         continue;
       }
       final video = videos.single;
+      final codec = mobileHdrCodec(video);
+      final allowedContainer = switch (codec) {
+        'hevc' => canProbeHevc &&
+            const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container),
+        'av1' => canProbeAv1 &&
+            const {'mkv', 'webm', 'mp4', 'm4v'}.contains(container),
+        'vp9' => canProbeVp9 && const {'mkv', 'webm'}.contains(container),
+        _ => false,
+      };
+      if (!allowedContainer) continue;
       final kind = hdrSourceKind(video);
       if (kind == null) continue;
-      for (final output in hdrOutputOrder(kind)) {
+      for (final output in hdrOutputOrder(kind, codec: codec)) {
         final usesDolby = output.dolbyProfile != null;
         if (usesDolby &&
             (!allowNativeDolby ||
@@ -460,29 +512,32 @@ Future<MobileVideoSource> negotiateMobileSource(
                 plan.directUrl?.scheme != 'https')) {
           continue;
         }
-        final allowed = kind == MobileHdrSourceKind.hdr10
+        final allowed = codec == 'hevc' && kind == MobileHdrSourceKind.hdr10
             ? advertiseHdr10 && await hdr10.supportsHdr10Video(video)
-            : displays.contains(output.displayType) &&
+            : (output == MobileHdrFormat.sdrBase ||
+                    displays.contains(output.displayType)) &&
                 await extendedHdr.supports(output, video);
         if (allowed) {
           hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(kind, output);
+          if (codec == 'hevc' && kind == MobileHdrSourceKind.hdr10) {
+            staticHevc.add(plan.mediaSourceId);
+          }
           break;
         }
       }
     }
     // A dock or display can change during negotiation. Recheck only the
     // display capability that justified each proposed route.
-    if (hdrRoutes.values
-            .any((route) => route.source == MobileHdrSourceKind.hdr10) &&
-        !await hdr10.displaySupportsHdr10()) {
-      hdrRoutes
-          .removeWhere((_, route) => route.source == MobileHdrSourceKind.hdr10);
+    if (staticHevc.isNotEmpty && !await hdr10.displaySupportsHdr10()) {
+      hdrRoutes.removeWhere((id, _) => staticHevc.contains(id));
     }
-    if (hdrRoutes.values
-        .any((route) => route.source != MobileHdrSourceKind.hdr10)) {
+    if (hdrRoutes.entries.any((entry) =>
+        !staticHevc.contains(entry.key) &&
+        entry.value.output.displayType != 0)) {
       final current = await extendedHdr.displayTypes();
-      hdrRoutes.removeWhere((_, route) =>
-          route.source != MobileHdrSourceKind.hdr10 &&
+      hdrRoutes.removeWhere((id, route) =>
+          !staticHevc.contains(id) &&
+          route.output.displayType != 0 &&
           !current.contains(route.output.displayType));
     }
   }

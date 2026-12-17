@@ -1203,6 +1203,7 @@ class MediaTrackInfo {
     final transfer = (colorTransfer ?? '').toLowerCase();
     if (isDolbyVisionProfile81) return 'Dolby Vision P8.1';
     if (dolbyVisionProfile == 8 && dvBlSignalCompatibilityId == 4) return 'Dolby Vision P8.4';
+    if (dolbyVisionProfile == 8 && dvBlSignalCompatibilityId == 2) return 'Dolby Vision P8.2';
     // For P7, show the codec level separately from the profile and BL ID.
     final level = dvLevel;
     if (dolbyVisionProfile == 7 && level != null && level > 0) {

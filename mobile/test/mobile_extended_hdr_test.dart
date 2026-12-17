@@ -23,6 +23,23 @@ class _Hevc implements MobileVideoCapabilities {
   Future<bool> supportsHevc(MediaTrackInfo video) async => true;
 }
 
+class _Extra implements MobileExtraVideoCapabilities {
+  const _Extra(this.values);
+  final Set<String> values;
+  @override
+  Future<Set<String>> modes() async => values;
+  @override
+  Future<bool> supports(MediaTrackInfo video) async => true;
+}
+
+class _NoHevc implements MobileVideoCapabilities {
+  const _NoHevc();
+  @override
+  Future<Set<String>> hevcProfiles() async => const {};
+  @override
+  Future<bool> supportsHevc(MediaTrackInfo video) async => false;
+}
+
 class _Formats implements MobileHdrFormatCapabilities {
   _Formats(this.initial,
       {this.next,
@@ -321,6 +338,109 @@ void main() {
     );
     expect(fallback.hdrRoute?.output, MobileHdrFormat.hlg);
     expect(fallback.hdrRoute?.baseLayer, isTrue);
+  });
+
+  test('P8.2 can use its genuine SDR base even when no HDR type is reported',
+      () async {
+    final metadata = {
+      ..._fixture('DOVIWithSDR', dv: 8, compatibility: 2, transfer: 'bt709'),
+      'ColorPrimaries': 'bt709',
+    };
+    final requests = <Map<String, dynamic>>[];
+    final result = await negotiateMobileSource(_api(metadata, requests), movie,
+        capabilities: _Hevc(),
+        extendedHdr: _Formats({}, decoders: {MobileHdrFormat.sdrBase}));
+    expect(result.delivery, VideoDelivery.directPlay);
+    expect(result.hdrRoute?.output, MobileHdrFormat.sdrBase);
+    expect(result.hdrRoute?.baseLayer, isTrue);
+    expect(result.hdrRoute?.usesMedia3, isFalse);
+    expect(result.plan.videoTrack?.hdrLabel, 'Dolby Vision P8.2');
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(
+        hdrSourceKind(MediaTrackInfo.fromJson({
+          ...metadata,
+          'ColorTransfer': 'smpte2084',
+        })),
+        isNull);
+  });
+
+  test(
+      'P8.2 can use Media3 on a Dolby device and fall back without server encoding',
+      () async {
+    final metadata =
+        _fixture('DOVIWithSDR', dv: 8, compatibility: 2, transfer: 'bt709');
+    final caps = _Formats({1},
+        decoders: {MobileHdrFormat.dolby8, MobileHdrFormat.sdrBase});
+    final native = await negotiateMobileSource(_api(metadata, []), movie,
+        capabilities: _Hevc(), extendedHdr: caps);
+    expect(native.hdrRoute?.output, MobileHdrFormat.dolby8);
+    final fallback = await negotiateMobileSource(_api(metadata, []), movie,
+        capabilities: _Hevc(), extendedHdr: caps, allowNativeDolby: false);
+    expect(fallback.hdrRoute?.output, MobileHdrFormat.sdrBase);
+    expect(fallback.delivery, VideoDelivery.directPlay);
+  });
+
+  for (final (codec, range, screen, support, desired) in [
+    ('av1', 'HDR10', {2}, 'av1-hdr10', MobileHdrFormat.hdr10),
+    ('av1', 'HDR10Plus', {4}, 'av1-hdr10plus', MobileHdrFormat.hdr10Plus),
+    ('av1', 'HLG', {3}, 'av1-hlg', MobileHdrFormat.hlg),
+    ('vp9', 'HDR10', {2}, 'vp9-hdr10', MobileHdrFormat.hdr10),
+    ('vp9', 'HDR10Plus', {2, 4}, 'vp9-hdr10', MobileHdrFormat.hdr10),
+    ('vp9', 'HLG', {3}, 'vp9-hlg', MobileHdrFormat.hlg),
+  ]) {
+    test('$codec $range is negotiated and uses its own HDR renderer', () async {
+      final requests = <Map<String, dynamic>>[];
+      final caps = _Formats(screen);
+      final meta = {
+        ..._fixture(range),
+        'Codec': codec,
+        'Profile': codec == 'av1' ? 'Main' : 'Profile 2',
+      };
+      final selected = await negotiateMobileSource(
+        _api(meta, requests),
+        movie,
+        capabilities: const _NoHevc(),
+        extraVideo: _Extra({support}),
+        extendedHdr: caps,
+      );
+      expect(selected.delivery, VideoDelivery.directPlay);
+      expect(selected.hdrRoute?.output, desired);
+      expect(caps.checks, [desired]);
+      expect(caps.displays, 2);
+      expect(
+          canTryNativeHdr(
+            delivery: selected.delivery,
+            tracks: selected.plan.tracks,
+            route: selected.hdrRoute,
+          ),
+          isTrue);
+      final profiles =
+          requests.single['DeviceProfile']['CodecProfiles'] as List;
+      final entry =
+          profiles.cast<Map>().singleWhere((item) => item['Codec'] == codec);
+      final condition = (entry['Conditions'] as List)
+          .cast<Map>()
+          .singleWhere((item) => item['Property'] == 'VideoRangeType');
+      expect((condition['Value'] as String).split('|'), contains(range));
+    });
+  }
+
+  test('VP9 10-bit SDR capability cannot substitute for an HDR decoder',
+      () async {
+    final video = {
+      ..._fixture('HDR10'),
+      'Codec': 'vp9',
+      'Profile': 'Profile 2'
+    };
+    await expectLater(
+        negotiateMobileSource(
+          _api(video, []),
+          movie,
+          capabilities: const _NoHevc(),
+          extraVideo: const _Extra({'vp9-10'}),
+          extendedHdr: _Formats({2}, decoders: {}),
+        ),
+        throwsA(isA<JellyfinApiException>()));
   });
 
   test('HDR10+ display does not substitute for the matching decoder', () async {

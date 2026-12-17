@@ -19,6 +19,7 @@ import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_dolby_engine.dart';
 import 'mobile_hdr_diagnostics.dart';
+import 'mobile_hdr_format.dart';
 import 'mobile_network_recovery.dart';
 import 'mobile_software_video.dart';
 import 'mobile_native_hdr.dart';
@@ -188,6 +189,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (channel == null || !_nativeCurrent || _background) return false;
     final session = MobileNativeHdrSession(
       bridge: channel,
+      codec: mobileHdrCodec(source.plan.videoTrack!) ?? 'hevc',
       read: (key) => engine
           .getProperty(key, waitForInitialization: false)
           .timeout(const Duration(milliseconds: 450)),

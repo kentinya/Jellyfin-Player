@@ -3,6 +3,14 @@ import 'package:jellyfin_cinema_mobile/mobile_hdr_diagnostics.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_surface_options.dart';
 
 void main() {
+  test('native AV1 and VP9 use their own hardware codec selectors', () {
+    const handle = MobileHdrSurfaceHandle(1, 1280, 720);
+    expect(nativeHdrOptions(handle, codec: 'av1'),
+        contains(('hwdec-codecs', 'av1')));
+    expect(nativeHdrOptions(handle, codec: 'vp9'),
+        contains(('hwdec-codecs', 'vp9')));
+  });
+
   test('only accepts a bounded positive Android surface handle', () {
     expect(MobileHdrSurfaceHandle.parse({'window': 0, 'width': 9, 'height': 9}),
         isNull);

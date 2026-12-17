@@ -25,7 +25,9 @@
 | HDR10+ | 屏幕和解码器都支持 HDR10+ 才尝试；否则可用 HDR10 兼容底层 |
 | HLG | 匹配 HLG 的屏幕和解码器时尝试原画 |
 | Dolby Vision P7 MEL / FEL | 只有屏幕和硬解明确报告 P7 才尝试原生 Dolby 路径，无法确认增强层合成；否则明确有兼容底层时用 HDR10 播放 |
-| Dolby Vision P8.1 / P8.4 | 设备确认支持时尝试 Media3 原生杜比解码；否则分别退到 HDR10 / HLG 兼容底层 |
+| Dolby Vision P8.1 / P8.2 / P8.4 | 设备确认支持时尝试 Media3 原生杜比解码；否则分别退到 HDR10 / SDR / HLG 兼容底层 |
+| AV1 HDR（Main 10） | MKV、WebM 或 MP4；兼容屏幕与精确硬解均通过后尝试 HDR10、HDR10+ 或 HLG |
+| VP9 HDR（Profile 2、10-bit） | MKV 或 WebM；兼容屏幕与精确硬解均通过才尝试 HDR10 或 HLG。VP9 HDR10+ 可走静态 HDR10，暂不传其动态元数据 |
 | Dolby Vision P5 | 无 HDR10/HLG 兼容底层。设备报告对应硬解与杜比视界屏幕能力时尝试 Media3 原生直放；否则由 Jellyfin 在权限允许时转换，未启用色调映射的服务器不能保证颜色正确 |
 
 「原画优先」可在路径不兼容时请求 Jellyfin 兼容流，「强制原画」禁止服务器转码。原生显示起不来时，先安全解绑再用原有渲染续播同一原片。图片或未知格式字幕保持原有渲染；原生路径暂不提供画中画；Media3 路径目前不挂载服务器外挂字幕，也不继承 libmpv 的专用选项。获得原画、选中硬解或能看到画面均不等于验证了物理显示的 HDR 输出。开发用对照入口需显式使用 `--dart-define=ENABLE_HDR_LAB=true`。

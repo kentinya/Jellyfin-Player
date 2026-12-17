@@ -1,0 +1,154 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:jellyfin_cinema_mobile/mobile_app.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/session_store.dart';
+
+class _Session implements SessionStore {
+  @override
+  Future<SavedSession?> load() async => const SavedSession(
+        serverUrl: 'https://example.test/jf',
+        userId: 'viewer',
+        username: 'viewer',
+        token: 'test-token',
+      );
+  @override
+  Future<void> save(SavedSession session) async {}
+  @override
+  Future<void> clear() async {}
+}
+
+http.Response _page(List<Map<String, Object?>> items, {int? total}) =>
+    http.Response(
+      jsonEncode({'Items': items, 'TotalRecordCount': total ?? items.length}),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+
+Map<String, Object?> _view(String id, String name, String collectionType) => {
+      'Id': id,
+      'Name': name,
+      'Type': 'CollectionFolder',
+      'CollectionType': collectionType,
+      'IsFolder': true,
+    };
+
+Map<String, Object?> _movie(String id, String name) =>
+    {'Id': id, 'Name': name, 'Type': 'Movie'};
+
+void main() {
+  testWidgets(
+      'same-type Jellyfin libraries stay separate and pagination is scoped',
+      (tester) async {
+    final requests = <(String, String?)>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      final query = request.url.queryParameters;
+      if (request.url.path == '/jf/UserViews') {
+        expect(query['UserId'], 'viewer');
+        expect(query['IncludeHidden'], 'false');
+        expect(query['IncludeExternalContent'], 'false');
+        return _page([
+          _view('hdr', '4K 收藏', 'movies'),
+          _view('kids', '家庭影院', 'movies'),
+          _view('archive', '旧档案', 'movies'),
+          _view('music', '唱片库', 'music'),
+        ]);
+      }
+      if (request.url.path == '/jf/Genres') return _page([]);
+      final parent = query['ParentId'];
+      if (parent == null) return _page([]);
+      expect(query['Recursive'], 'true');
+      requests.add((parent, query['StartIndex']));
+      switch (parent) {
+        case 'hdr':
+          return query['StartIndex'] == '0'
+              ? _page([_movie('a', 'HDR first')], total: 2)
+              : _page([_movie('b', 'HDR second')], total: 2);
+        case 'kids':
+          return _page([_movie('k', 'Family film')]);
+        case 'archive':
+          return _page([_movie('g', 'Archive film')]);
+        default:
+          return _page([]);
+      }
+    }));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MobileApp(api: api, sessions: _Session()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('mobile-library-hdr')));
+    await tester.pumpAndSettle();
+    expect(find.text('HDR first'), findsOneWidget);
+    expect(find.text('Family film'), findsNothing);
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('HDR second'), findsOneWidget);
+    expect(requests, [('hdr', '0'), ('hdr', '1')]);
+
+    await tester.tap(find.byKey(const ValueKey('mobile-library-kids')));
+    await tester.pumpAndSettle();
+    expect(find.text('Family film'), findsOneWidget);
+    expect(find.text('HDR second'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('mobile-library-more')));
+    await tester.pumpAndSettle();
+    expect(find.text('唱片库'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('mobile-library-more-archive')));
+    await tester.pumpAndSettle();
+    expect(find.text('Archive film'), findsOneWidget);
+    expect(requests.last, ('archive', '0'));
+  });
+
+  testWidgets(
+      'film sort watched state and genre are sent to the selected library',
+      (tester) async {
+    final requests = <Map<String, String>>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      final query = request.url.queryParameters;
+      if (request.url.path == '/jf/UserViews') {
+        return _page([_view('hdr', '4K 收藏', 'movies')]);
+      }
+      if (request.url.path == '/jf/Genres') {
+        expect(query['ParentId'], 'hdr');
+        return _page([
+          {'Id': 'science', 'Name': '科幻', 'Type': 'Genre'}
+        ]);
+      }
+      if (query['ParentId'] != 'hdr') return _page([]);
+      requests.add(query);
+      return _page([_movie('a', 'Film')]);
+    }));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MobileApp(api: api, sessions: _Session()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('mobile-library-hdr')));
+    await tester.pumpAndSettle();
+    expect(requests.last['SortBy'], 'DateCreated,SortName');
+
+    Future<void> choose(String key, String label) async {
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await choose('mobile-catalog-sort', '年份');
+    await choose('mobile-catalog-watched', '未看');
+    await choose('mobile-catalog-genre', '科幻');
+    expect(requests.last['ParentId'], 'hdr');
+    expect(requests.last['SortBy'], 'ProductionYear,SortName');
+    expect(requests.last['IsPlayed'], 'false');
+    expect(requests.last['GenreIds'], 'science');
+    expect(requests.last['StartIndex'], '0');
+  });
+}

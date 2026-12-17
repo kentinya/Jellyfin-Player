@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import 'jellyfin_api.dart';
 
 String _seriesKey(JellyfinItem item) => (item.seriesId?.isNotEmpty ?? false)
@@ -47,4 +49,33 @@ String episodeShelfDetail(JellyfinItem episode, {String? prefix}) {
     if (prefix == null && remaining != null) '剩 $remaining 分钟',
   ];
   return detail.isEmpty ? episode.name : detail.join(' · ');
+}
+
+/// Holds the home shelves for one signed-in library page. An already loaded
+/// shelf is available immediately, while overlapping callers share one request.
+class ScreenLibraryHomeCache {
+  final _entries = <String, Future<List<JellyfinItem>>>{};
+
+  Future<List<JellyfinItem>> recent(
+      JellyfinLibrary library, Future<List<JellyfinItem>> Function() load) {
+    final key = library.id;
+    return _entries.putIfAbsent(key, () {
+      late final Future<List<JellyfinItem>> request;
+      request = Future<List<JellyfinItem>>.sync(load).then((items) {
+        if (identical(_entries[key], request)) {
+          _entries[key] = SynchronousFuture(items);
+        }
+        return items;
+      });
+      return request;
+    });
+  }
+
+  void invalidate(String id) {
+    _entries.remove(id);
+  }
+
+  void clear() {
+    _entries.clear();
+  }
 }

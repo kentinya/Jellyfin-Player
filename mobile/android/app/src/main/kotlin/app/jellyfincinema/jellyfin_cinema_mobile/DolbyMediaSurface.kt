@@ -1,0 +1,733 @@
+package app.jellyfincinema.jellyfin_cinema_mobile
+
+import android.content.Context
+import android.media.MediaCodecInfo.CodecProfileLevel
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.SurfaceView
+import android.view.View
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
+import okhttp3.OkHttpClient
+import java.net.Proxy
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+
+@OptIn(UnstableApi::class)
+internal class DolbyMediaSurfaceFactory(private val messenger: BinaryMessenger) :
+    PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+    override fun create(context: Context, id: Int, args: Any?): PlatformView =
+        DolbyMediaSurface(context, messenger, id)
+}
+
+@OptIn(UnstableApi::class)
+private class DolbyMediaSurface(
+    context: Context,
+    messenger: BinaryMessenger,
+    id: Int,
+) : PlatformView {
+    private val channel = MethodChannel(messenger, "app.jellyfincinema/dolby_surface/$id")
+    private val main = Handler(Looper.getMainLooper())
+    private val http = OkHttpClient.Builder()
+        // The request may carry a Jellyfin token. Never forward it across a
+        // redirect, including same-scheme redirects to a different host.
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+    private val loopbackHttp = http.newBuilder().proxy(Proxy.NO_PROXY).build()
+    private var expectedProfile: Int? = null
+    private val hdmiAudio = AndroidHdmiAudio(context)
+    @Volatile private var preferHdmiAudio = false
+    @Volatile private var audioAtNormalRate = true
+    private var audioOutputSink: MobileRouteAudioSink? = null
+    private var pcmRetried = false
+    private val textSelector = Media3DualTextSelector(context)
+    private val captionWorker = Executors.newSingleThreadExecutor()
+    private val externalPrimaryView = SubtitleView(context).apply {
+        setUserDefaultStyle()
+        setUserDefaultTextSize()
+    }
+    private val secondaryView = SubtitleView(context).apply {
+        setUserDefaultStyle()
+        setFractionalTextSize(.047f)
+    }
+    private var primaryCaption: Media3ExternalCaption? = null
+    private var secondaryCaption: Media3ExternalCaption? = null
+    private var embeddedSecondaryGroup: String? = null
+    private var primaryCaptionRevision = 0
+    private var secondaryCaptionRevision = 0
+    private var shownPrimary: List<Cue> = emptyList()
+    private var shownSecondary: List<Cue> = emptyList()
+    private val captionClock = object : Runnable {
+        override fun run() {
+            if (!disposed && prepared && (primaryCaption != null || secondaryCaption != null)) {
+                renderExternal()
+                main.postDelayed(this, 80L)
+            }
+        }
+    }
+    private val player = ExoPlayer.Builder(
+        context,
+        object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context, enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean,
+            ): AudioSink? = super.buildAudioSink(
+                context, enableFloatOutput, enableAudioOutputPlaybackParams,
+            )?.let { sink ->
+                MobileRouteAudioSink(sink, hdmiAudio) {
+                    preferHdmiAudio && audioAtNormalRate
+                }.also { audioOutputSink = it }
+            }
+
+            override fun buildTextRenderers(
+                context: Context, output: TextOutput, outputLooper: Looper,
+                extensionRendererMode: Int, out: ArrayList<Renderer>,
+            ) {
+                super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out)
+                out.add(TextRenderer(TextOutput { group ->
+                    if (!disposed && secondaryCaption == null &&
+                        embeddedSecondaryGroup != null &&
+                        embeddedSecondaryGroup == textSelector.activeSecondaryId) {
+                        secondaryView.setCues(topCues(group.cues))
+                    }
+                }, outputLooper))
+            }
+        }
+            // Use the system renderer first. The official FFmpeg extension
+            // supplies PCM when the current device/route cannot play a track.
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector { mime, secure, tunnel ->
+                val candidates = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnel)
+                if (mime != MimeTypes.VIDEO_DOLBY_VISION) candidates else {
+                    val expected = expectedProfile
+                    candidates.filter { codec ->
+                        expected != null && codec.hardwareAccelerated &&
+                            codec.profileLevels.any { it.profile == expected }
+                    }
+                }
+            },
+    ).setTrackSelector(textSelector).build()
+    private val view = PlayerView(context).apply {
+        useController = false
+        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        keepScreenOn = true
+        if (Build.VERSION.SDK_INT >= 34) {
+            (videoSurfaceView as? SurfaceView)?.setSurfaceLifecycle(
+                SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT,
+            )
+        }
+        player = this@DolbyMediaSurface.player
+    }
+    private val frame = FrameLayout(context).apply {
+        val fill = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
+        )
+        addView(view, fill)
+        addView(externalPrimaryView, FrameLayout.LayoutParams(fill))
+        addView(secondaryView, FrameLayout.LayoutParams(fill))
+    }
+    private var prepared = false
+    private var disposed = false
+    private var firstFrame = false
+    private var inputMime: String? = null
+    private var nativeDolbyDecoder = false
+    private var audio = emptyList<Choice>()
+    private var hasAudio = false
+    private var audioFailureSent = false
+    private var manualAudioOff = false
+    private var audioRetried = false
+    private var openGeneration = 0
+    private var foreground = true
+    private var usingLanRelay = false
+    private var unmutedOnce = false
+    private var networkRetryUsed = false
+    private var recoverPosition: Long? = null
+    private var repreparePending = false
+    private var recoveryJob: Runnable? = null
+    private var recoveryTimeout: Runnable? = null
+    private var text = emptyList<Choice>()
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!disposed && prepared) {
+                publish()
+                main.postDelayed(this, 300)
+            }
+        }
+    }
+
+    private data class Choice(val id: String, val group: Tracks.Group, val index: Int) {
+        fun serialize(): Map<String, Any?> {
+            val f = group.getTrackFormat(index)
+            return mapOf(
+                "id" to id, "title" to f.label, "language" to f.language,
+                "codec" to when (f.sampleMimeType) {
+                    MimeTypes.AUDIO_AAC -> "aac"
+                    MimeTypes.AUDIO_AC3 -> "ac3"
+                    MimeTypes.AUDIO_E_AC3 -> "eac3"
+                    MimeTypes.AUDIO_E_AC3_JOC -> "eac3-joc"
+                    MimeTypes.AUDIO_TRUEHD -> "truehd"
+                    MimeTypes.AUDIO_DTS -> "dts"
+                    MimeTypes.AUDIO_DTS_HD -> "dts-hd"
+                    MimeTypes.AUDIO_DTS_EXPRESS -> "dts-express"
+                    else -> media3TextMime(f)?.substringAfter('/')
+                },
+                "channels" to f.channelCount.takeIf { it > 0 },
+                "sampleRate" to f.sampleRate.takeIf { it > 0 },
+                "bitrate" to f.bitrate.takeIf { it > 0 },
+                "selected" to group.isTrackSelected(index),
+                "secondaryText" to (group.length == 1 && isSecondaryText(f)),
+            )
+        }
+    }
+
+    init {
+        player.setAudioAttributes(AudioAttributes.DEFAULT, true)
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
+            ) {
+                inputMime = format.sampleMimeType
+                publish()
+            }
+
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                nativeDolbyDecoder = runCatching {
+                    MediaCodecSelector.DEFAULT
+                        .getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)
+                        .any { codec ->
+                            codec.name == decoderName && codec.hardwareAccelerated &&
+                                codec.profileLevels.any { it.profile == expectedProfile }
+                        }
+                }.getOrDefault(false)
+                publish()
+            }
+        })
+        player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                renderExternal()
+                publish()
+            }
+            override fun onRenderedFirstFrame() {
+                firstFrame = true
+                publish()
+            }
+            override fun onTracksChanged(tracks: Tracks) {
+                audio = choices(tracks, C.TRACK_TYPE_AUDIO)
+                text = choices(tracks, C.TRACK_TYPE_TEXT)
+                if (embeddedSecondaryGroup != null &&
+                    embeddedSecondaryGroup == textSelector.activePrimaryId) {
+                    setEmbeddedSecondary(null)
+                }
+                hasAudio = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
+                if (hasAudio && audio.isEmpty() && !manualAudioOff) reportAudioFailure()
+                publish()
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                if (error is ExoPlaybackException &&
+                    error.type == ExoPlaybackException.TYPE_RENDERER &&
+                    (error.rendererFormat?.sampleMimeType?.startsWith("audio/") == true ||
+                        error.rendererName?.contains("AudioRenderer") == true)) {
+                    if (!retryPcmOutput() && !tryAlternateAudio(error.rendererFormat)) reportAudioFailure()
+                    return
+                }
+                val causes = generateSequence(error.cause) { it.cause }.take(8).toList()
+                val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()?.responseCode
+                val refused = causes.any { it is SSLException || it is SecurityException }
+                val transient = !refused && (error.errorCode in setOf(
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                ) || (!usingLanRelay && status != null && status in setOf(408, 502, 503, 504)))
+                val kind = when {
+                    transient -> "network"
+                    refused || status != null ||
+                        error.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..
+                            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE -> "source"
+                    else -> "decoder"
+                }
+                if (kind == "network" && retryNetworkOnce()) return
+                cancelRecovery()
+                channel.invokeMethod("failure", kind)
+                publish()
+            }
+        })
+        channel.setMethodCallHandler { call, result ->
+            if (disposed) {
+                result.error("dolby_closed", "Playback is closed", null)
+                return@setMethodCallHandler
+            }
+            try {
+                when (call.method) {
+                    "open" -> {
+                        val raw = call.argument<String>("uri") ?: error("No URI")
+                        val url = Uri.parse(raw)
+                        val relay = call.argument<Boolean>("lanRelay") == true
+                        if (relay) {
+                            require(url.scheme == "http" && url.host == "127.0.0.1" &&
+                                url.port in 1..65535 && url.userInfo == null &&
+                                url.encodedQuery == null && url.fragment == null &&
+                                Regex("^/media/[a-f0-9]{48}$").matches(url.encodedPath.orEmpty()))
+                        } else {
+                            require(url.scheme == "https" && !url.host.isNullOrEmpty() &&
+                                url.userInfo == null)
+                        }
+                        expectedProfile = when (call.argument<Int>("dvProfile")) {
+                            5 -> CodecProfileLevel.DolbyVisionProfileDvheStn
+                            7 -> CodecProfileLevel.DolbyVisionProfileDvheDtb
+                            8 -> CodecProfileLevel.DolbyVisionProfileDvheSt
+                            else -> error("Unverified Dolby Vision profile")
+                        }
+                        val headers = call.argument<Map<String, String>>("headers") ?: emptyMap()
+                        require(!relay || headers.isEmpty())
+                        val upstream = OkHttpDataSource.Factory(if (relay) loopbackHttp else http)
+                            .setDefaultRequestProperties(headers)
+                        val media = MediaItem.fromUri(url)
+                        openGeneration++
+                        cancelRecovery()
+                        networkRetryUsed = false
+                        unmutedOnce = false
+                        usingLanRelay = relay
+                        preferHdmiAudio = call.argument<Boolean>("hdmiAudio") == true
+                        audioAtNormalRate = true
+                        player.setPlaybackSpeed(1f)
+                        pcmRetried = false
+                        clearCaptions()
+                        prepared = true
+                        hasAudio = false
+                        audio = emptyList()
+                        text = emptyList()
+                        manualAudioOff = false
+                        audioRetried = false
+                        audioFailureSent = false
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .build()
+                        firstFrame = false
+                        inputMime = null
+                        nativeDolbyDecoder = false
+                        // Muted until Flutter verifies the actual Dolby decoder.
+                        player.volume = 0f
+                        player.setMediaSource(ProgressiveMediaSource.Factory(upstream)
+                            .createMediaSource(media), call.argument<Number>("start")?.toLong() ?: 0L)
+                        player.prepare()
+                        player.playWhenReady = call.argument<Boolean>("play") == true
+                        main.removeCallbacks(tick)
+                        main.post(tick)
+                    }
+                    "play" -> player.play()
+                    "pause" -> player.pause()
+                    "foreground" -> {
+                        foreground = call.argument<Boolean>("value") == true
+                        if (!foreground) {
+                            suspendRecoveryTimers()
+                        } else if (repreparePending) {
+                            scheduleReprepare()
+                        } else if (recoverPosition != null) {
+                            scheduleRecoveryTimeout()
+                        }
+                    }
+                    "stop" -> {
+                        openGeneration++
+                        prepared = false
+                        cancelRecovery()
+                        clearCaptions()
+                        player.stop()
+                    }
+                    "unmute" -> {
+                        unmutedOnce = true
+                        if (recoverPosition == null) player.volume = 1f
+                    }
+                    "seek" -> player.seekTo(call.argument<Number>("position")?.toLong() ?: 0L)
+                    "speed" -> {
+                        val rate = (call.argument<Double>("value") ?: 1.0).coerceIn(.5, 2.0).toFloat()
+                        audioAtNormalRate = rate == 1f
+                        if (!audioAtNormalRate && audioOutputSink?.attemptedEncoded == true) {
+                            preferHdmiAudio = false
+                            textSelector.refreshAudioOutput()
+                        }
+                        player.setPlaybackSpeed(rate)
+                    }
+                    "audio" -> {
+                        val target = call.argument<String>("track")
+                        if (target == "no" || target == "auto" || audio.any { it.id == target }) {
+                            manualAudioOff = target == "no"
+                            select(audio, C.TRACK_TYPE_AUDIO, target)
+                            if (audioFailureSent && prepared) {
+                                audioFailureSent = false
+                                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                            }
+                        }
+                    }
+                    "subtitle" -> {
+                        val target = call.argument<String>("track")
+                        require(target == "no" || target == "auto" || text.any { it.id == target })
+                        primaryCaptionRevision++
+                        primaryCaption = null
+                        view.subtitleView?.visibility = View.VISIBLE
+                        shownPrimary = emptyList()
+                        externalPrimaryView.setCues(emptyList())
+                        val chosen = text.firstOrNull { it.id == target }?.group?.mediaTrackGroup?.id
+                        if (chosen != null && chosen == embeddedSecondaryGroup) {
+                            setEmbeddedSecondary(null)
+                        }
+                        select(text, C.TRACK_TYPE_TEXT, target)
+                    }
+                    "secondarySubtitle" -> {
+                        val target = call.argument<String>("track")
+                        val choice = text.firstOrNull { it.id == target }
+                        val group = choice?.group?.mediaTrackGroup?.id
+                        require(target == "no" || (choice != null && choice.group.length == 1 &&
+                            isSecondaryText(choice.group.getTrackFormat(choice.index)) &&
+                            group != textSelector.activePrimaryId))
+                        secondaryCaptionRevision++
+                        secondaryCaption = null
+                        setEmbeddedSecondary(group)
+                    }
+                    "externalSubtitle" -> {
+                        setExternal(
+                            call.argument<Boolean>("secondary") == true,
+                            call.argument<ByteArray>("data") ?: error("No subtitle data"),
+                            call.argument<String>("format") ?: error("No subtitle format"),
+                            result,
+                        )
+                        return@setMethodCallHandler
+                    }
+                    "shutdown" -> close()
+                    else -> {
+                        result.notImplemented()
+                        return@setMethodCallHandler
+                    }
+                }
+                result.success(null)
+            } catch (_: Exception) {
+                result.error("dolby_playback_failed", "Unable to perform Dolby playback operation", null)
+            }
+        }
+    }
+
+    private fun suspendRecoveryTimers() {
+        recoveryJob?.let(main::removeCallbacks)
+        recoveryTimeout?.let(main::removeCallbacks)
+        recoveryJob = null
+        recoveryTimeout = null
+    }
+
+    private fun cancelRecovery() {
+        suspendRecoveryTimers()
+        recoverPosition = null
+        repreparePending = false
+    }
+
+    private fun retryNetworkOnce(): Boolean {
+        if (!prepared || disposed || !unmutedOnce || networkRetryUsed) return false
+        networkRetryUsed = true
+        recoverPosition = player.currentPosition.coerceAtLeast(0L)
+        repreparePending = true
+        firstFrame = false
+        player.volume = 0f
+        scheduleReprepare()
+        publish()
+        return true
+    }
+
+    private fun scheduleReprepare() {
+        if (!foreground || !repreparePending || recoveryJob != null) return
+        val generation = openGeneration
+        val task = Runnable {
+            recoveryJob = null
+            val position = recoverPosition ?: return@Runnable
+            if (disposed || !prepared || !foreground ||
+                generation != openGeneration || !repreparePending) return@Runnable
+            repreparePending = false
+            // Preserve the same MediaSource, audio/text overrides and current
+            // playWhenReady. Never force playback if the user pressed Pause.
+            player.seekTo(position)
+            player.prepare()
+            scheduleRecoveryTimeout()
+        }
+        recoveryJob = task
+        // onPlayerError is delivered immediately before STATE_IDLE.
+        main.postDelayed(task, 650L)
+    }
+
+    private fun scheduleRecoveryTimeout() {
+        if (!foreground || recoveryTimeout != null || recoverPosition == null) return
+        val generation = openGeneration
+        val task = Runnable {
+            if (prepared && !disposed && generation == openGeneration && recoverPosition != null) {
+                cancelRecovery()
+                player.pause()
+                player.stop()
+                channel.invokeMethod("failure", "network")
+                publish()
+            }
+        }
+        recoveryTimeout = task
+        main.postDelayed(task, 16_000L)
+    }
+
+    private fun topCues(cues: List<Cue>): List<Cue> = cues.filter { it.text != null }
+        .mapIndexed { index, cue ->
+            cue.buildUpon().setLine(.10f + .07f * index.coerceAtMost(5), Cue.LINE_TYPE_FRACTION)
+                .setLineAnchor(Cue.ANCHOR_TYPE_START).build()
+        }
+
+    private fun renderExternal() {
+        val position = player.currentPosition
+        primaryCaption?.let {
+            val cues = it.at(position)
+            if (cues != shownPrimary) {
+                shownPrimary = cues
+                externalPrimaryView.setCues(cues)
+            }
+        }
+        secondaryCaption?.let {
+            val cues = it.at(position)
+            if (cues != shownSecondary) {
+                shownSecondary = cues
+                secondaryView.setCues(topCues(cues))
+            }
+        }
+    }
+
+    private fun setEmbeddedSecondary(group: String?) {
+        embeddedSecondaryGroup = group
+        textSelector.useSecondary(group)
+        shownSecondary = emptyList()
+        secondaryView.setCues(emptyList())
+        publish()
+    }
+
+    private fun clearCaptions() {
+        primaryCaptionRevision++
+        secondaryCaptionRevision++
+        primaryCaption = null
+        secondaryCaption = null
+        embeddedSecondaryGroup = null
+        textSelector.useSecondary(null)
+        shownPrimary = emptyList()
+        shownSecondary = emptyList()
+        view.subtitleView?.visibility = View.VISIBLE
+        externalPrimaryView.setCues(emptyList())
+        secondaryView.setCues(emptyList())
+        main.removeCallbacks(captionClock)
+    }
+
+    private fun setExternal(
+        secondary: Boolean,
+        data: ByteArray,
+        format: String,
+        result: MethodChannel.Result,
+    ) {
+        require(prepared && data.size <= Media3ExternalCaption.maxBytes)
+        val revision = if (secondary) ++secondaryCaptionRevision else ++primaryCaptionRevision
+        captionWorker.execute {
+            val parsed = runCatching { Media3ExternalCaption.parse(data, format) }
+            main.post {
+                val current = if (secondary) secondaryCaptionRevision else primaryCaptionRevision
+                if (disposed || !prepared || current != revision) {
+                    result.success(false)
+                    return@post
+                }
+                val captions = parsed.getOrNull()
+                if (captions == null) {
+                    result.error("subtitle_invalid", "Unable to parse the subtitle file", null)
+                    return@post
+                }
+                if (secondary) {
+                    setEmbeddedSecondary(null)
+                    secondaryCaption = captions
+                } else {
+                    select(text, C.TRACK_TYPE_TEXT, "no")
+                    primaryCaption = captions
+                    view.subtitleView?.visibility = View.INVISIBLE
+                    shownPrimary = emptyList()
+                    externalPrimaryView.setCues(emptyList())
+                }
+                renderExternal()
+                main.removeCallbacks(captionClock)
+                main.post(captionClock)
+                result.success(true)
+            }
+        }
+    }
+
+    private fun retryPcmOutput(): Boolean {
+        if (!prepared || disposed || pcmRetried ||
+            audioOutputSink?.attemptedEncoded != true) return false
+        pcmRetried = true
+        preferHdmiAudio = false
+        val generation = openGeneration
+        val position = player.currentPosition.coerceAtLeast(0L)
+        main.post {
+            if (prepared && !disposed && generation == openGeneration) {
+                textSelector.refreshAudioOutput()
+                player.seekTo(position)
+                player.prepare()
+            }
+        }
+        return true
+    }
+
+    private fun reportAudioFailure() {
+        if (!prepared || disposed || audioFailureSent) return
+        audioFailureSent = true
+        if (recoverPosition != null) {
+            cancelRecovery()
+            if (unmutedOnce) player.volume = 1f
+        }
+        channel.invokeMethod("failure", "audio")
+    }
+
+    private fun tryAlternateAudio(failedFormat: Format?): Boolean {
+        if (!prepared || disposed || manualAudioOff || audioRetried) return false
+        val selected = audio.firstOrNull { it.group.isTrackSelected(it.index) }
+        val failed = failedFormat ?: selected?.let { it.group.getTrackFormat(it.index) }
+            ?: return false
+        val sameLanguage = failed.language?.takeIf { it.isNotBlank() && it != "und" }
+        val alternative = audio.filter {
+            it.id != selected?.id && it.group.getTrackFormat(it.index) != failed
+        }.minByOrNull {
+            val f = it.group.getTrackFormat(it.index)
+            when {
+                sameLanguage != null && f.language == sameLanguage -> 0
+                (f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 -> 1
+                else -> 2
+            }
+        } ?: return false
+        audioRetried = true
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val generation = openGeneration
+        // ExoPlayer enters IDLE after delivering onPlayerError. Re-prepare
+        // after that transition, retaining the same URL, video and position.
+        main.post {
+            if (prepared && !disposed && generation == openGeneration) {
+                applySelection(C.TRACK_TYPE_AUDIO, false, alternative)
+                player.seekTo(position)
+                player.prepare()
+            }
+        }
+        return true
+    }
+
+    private fun choices(tracks: Tracks, type: Int): List<Choice> =
+        tracks.groups.flatMapIndexed { groupIndex, group ->
+            if (group.type != type) emptyList() else
+                (0 until group.length).mapNotNull { index ->
+                    if (group.isTrackSupported(index)) Choice("$groupIndex:$index", group, index) else null
+                }
+        }
+
+    private fun select(options: List<Choice>, type: Int, target: String?) {
+        val choice = options.firstOrNull { it.id == target }
+        if (target !in setOf("auto", "no") && choice == null) return
+        applySelection(type, target == "no", choice)
+    }
+
+    private fun applySelection(type: Int, off: Boolean, choice: Choice?) {
+        val params = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(type)
+            .setTrackTypeDisabled(type, off)
+        if (choice != null) {
+            params.addOverride(TrackSelectionOverride(choice.group.mediaTrackGroup, listOf(choice.index)))
+        }
+        player.trackSelectionParameters = params.build()
+    }
+
+    private fun publish() {
+        if (!prepared || disposed) return
+        val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        val shownDolby = firstFrame && inputMime == MimeTypes.VIDEO_DOLBY_VISION && nativeDolbyDecoder
+        val audioReady = player.playbackState == Player.STATE_READY && !audioFailureSent &&
+            (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })
+        if (recoverPosition != null && !repreparePending && shownDolby && audioReady) {
+            cancelRecovery()
+            if (unmutedOnce) player.volume = 1f
+        }
+        channel.invokeMethod("state", mapOf(
+            "playing" to (player.isPlaying && recoverPosition == null),
+            "recovering" to (recoverPosition != null),
+            "recoveryPosition" to recoverPosition,
+            "buffering" to (player.playbackState == Player.STATE_BUFFERING),
+            "completed" to (player.playbackState == Player.STATE_ENDED),
+            "position" to player.currentPosition.coerceAtLeast(0L),
+            "duration" to duration.coerceAtLeast(0L),
+            "width" to player.videoSize.width,
+            "height" to player.videoSize.height,
+            "rate" to player.playbackParameters.speed.toDouble(),
+            "dolby" to shownDolby,
+            "audioReady" to audioReady,
+            "audio" to audio.map { it.serialize() },
+            "audioOutput" to audioOutputSink?.writtenMode,
+            "text" to text.map { it.serialize() },
+            "secondaryTextId" to text.firstOrNull {
+                it.group.mediaTrackGroup.id == textSelector.activeSecondaryId
+            }?.id,
+        ))
+    }
+
+    override fun getView(): View = frame
+
+    private fun close() {
+        if (disposed) return
+        disposed = true
+        cancelRecovery()
+        clearCaptions()
+        captionWorker.shutdown()
+        main.removeCallbacks(tick)
+        view.player = null
+        player.release()
+        channel.setMethodCallHandler(null)
+        http.dispatcher.cancelAll()
+    }
+
+    override fun dispose() = close()
+}

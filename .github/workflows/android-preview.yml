@@ -1,0 +1,69 @@
+name: Android phone and tablet preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [android/mobile-preview]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.47.9"
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+      - name: Build ARM64 Media3 software audio decoder
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ndk="$sdk/ndk/27.3.13750724"
+          if ! test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            test -n "$manager" || { echo "Android SDK command-line tools not found in $sdk"; exit 1; }
+            "$manager" --sdk_root="$sdk" "ndk;27.3.13750724"
+          fi
+          bash tool/build-media3-audio.sh "$ndk" "$RUNNER_TEMP/media3-audio"
+      - run: flutter build apk --debug --target-platform android-arm64 --dart-define=APP_VERSION=0.2.0
+      - name: Verify APK and native libraries
+        run: |
+          python3 - <<'PY'
+          import struct, zipfile
+          with zipfile.ZipFile('build/app/outputs/flutter-apk/app-debug.apk') as apk:
+              assert 'AndroidManifest.xml' in apk.namelist()
+              assert 'lib/arm64-v8a/libffmpegJNI.so' in apk.namelist(), 'Missing Media3 software audio decoder'
+              assert any(name.endswith('licenses/ffmpeg-LGPL-2.1.txt') for name in apk.namelist())
+              data = apk.read('lib/arm64-v8a/libffmpegJNI.so')
+              assert data[:6] == b'\x7fELF\x02\x01' and struct.unpack_from('<H', data, 18)[0] == 183
+              phoff, = struct.unpack_from('<Q', data, 32)
+              entry_size, count = struct.unpack_from('<HH', data, 54)
+              segments = [struct.unpack_from('<IIQQQQQQ', data, phoff + i * entry_size) for i in range(count)]
+              aligns = [s[-1] for s in segments if s[0] == 1]  # PT_LOAD
+              assert aligns and min(aligns) >= 16384, 'FFmpeg JNI must support 16 KiB pages'
+              assert any(name.startswith('lib/arm64-v8a/') and '/libmpv.so' in name
+                         for name in apk.namelist()), 'Missing ARM64 libmpv'
+          PY
+          sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Cinema-Android-ARM64-preview
+          path: |
+            mobile/build/app/outputs/flutter-apk/app-debug.apk
+            mobile/build/app/outputs/flutter-apk/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Cinema-Media3-Audio-Source
+          path: ${{ runner.temp }}/media3-audio/corresponding-source/
+          if-no-files-found: error

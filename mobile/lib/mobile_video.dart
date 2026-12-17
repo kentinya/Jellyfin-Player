@@ -1,0 +1,2195 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/playback_reporter.dart';
+import 'package:jellyfin_universal_player/track_labels.dart';
+import 'package:jellyfin_universal_player/video_playback_reporting.dart';
+import 'package:jellyfin_universal_player/video_audio_timing.dart';
+import 'package:jellyfin_universal_player/video_chapters.dart';
+import 'package:jellyfin_universal_player/video_segments.dart';
+import 'package:jellyfin_universal_player/video_trickplay.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+// Android's public setSize is unsupported in media_kit_video 2.0.1. Own
+// its source-size updates only while the user opts into viewport scaling.
+// ignore: implementation_imports
+import 'package:media_kit_video/src/video_controller/android_video_controller/real.dart';
+
+import 'mobile_audio_diagnostics.dart';
+import 'mobile_device_audio.dart';
+import 'mobile_dolby_engine.dart';
+import 'mobile_media3_subtitles.dart';
+import 'mobile_advanced_audio.dart';
+import 'mobile_lan_http.dart';
+import 'mobile_playback_session.dart';
+import 'mobile_picture_quality.dart';
+import 'mobile_playback_visibility.dart';
+import 'mobile_hdr_diagnostics.dart';
+import 'mobile_hdr_format.dart';
+import 'mobile_hdr_sdr.dart';
+import 'mobile_network_recovery.dart';
+import 'mobile_software_video.dart';
+import 'mobile_native_hdr.dart';
+import 'mobile_episode_picker.dart';
+import 'mobile_episode_autoplay.dart';
+import 'mobile_playback_exit.dart';
+import 'mobile_playback_smoothness.dart';
+import 'mobile_source_policy.dart';
+import 'mobile_startup_recovery.dart';
+import 'mobile_secondary_subtitle.dart';
+import 'mobile_subtitle_selection.dart';
+import 'mobile_trickplay.dart';
+import 'mobile_track_button.dart';
+import 'mobile_video_options.dart';
+import 'mobile_video_cache.dart';
+import 'mobile_video_chrome.dart';
+import 'mobile_video_pip.dart';
+import 'mobile_video_gestures.dart';
+
+// Keep the conservative/default profile available to the Android baseline test.
+final mobileVideoProfile = androidSourceProfile(MobileSourceMode.originalOnly);
+
+class MobileVideoPage extends StatefulWidget {
+  const MobileVideoPage({
+    super.key,
+    required this.api,
+    required this.item,
+    this.sourceMode = MobileSourceMode.originalOnly,
+    this.highBitrateCache = false,
+    this.audioOutput = MobileAudioOutput.pcm,
+    this.hdr10Trial = false,
+    this.episodeTracks = const MobileEpisodeTracks(),
+    this.startFullscreen = false,
+  });
+  final JellyfinApi api;
+  final JellyfinItem item;
+  final MobileSourceMode sourceMode;
+  final bool highBitrateCache;
+  final MobileAudioOutput audioOutput;
+  final bool hdr10Trial;
+  final MobileEpisodeTracks episodeTracks;
+  final bool startFullscreen;
+
+  @override
+  State<MobileVideoPage> createState() => _MobileVideoPageState();
+}
+
+class _MobileVideoPageState extends State<MobileVideoPage>
+    with WidgetsBindingObserver {
+  late final _playback = MobilePlaybackSession(Player(
+      configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn)));
+  late final _player = Player(platformPlayer: _playback);
+  MobileMpvDirectAudio? _mpvDirectAudio;
+  Timer? _mpvAudioWatch;
+  bool _mpvAudioChanging = false;
+  bool get _watchHdmi => widget.audioOutput == MobileAudioOutput.hdmi;
+
+  Future<void> _refreshMpvAudio() async {
+    final guard = _mpvDirectAudio;
+    if (guard == null || !_watchHdmi) return;
+    await guard.refresh(_player.state.track.audio,
+        atNormalRate: _player.state.rate == 1,
+        current: () =>
+            mounted &&
+            !_leaving &&
+            _opened &&
+            !_background &&
+            !_mpvAudioChanging &&
+            _playback.native != null);
+  }
+
+  Completer<MethodChannel?>? _dolbySurface;
+  Future<DolbyStartup>? _dolbyOpening;
+  MobileDolbyEngine? _dolby;
+  MobileMedia3Subtitles? _media3Subtitles;
+  bool _dolbyVisible = false, _dolbyReady = false;
+  bool _sdrPending = false, _sdrVerified = false, _sdrNetworkFailure = false;
+  int _dolbyViewGeneration = 0;
+  final _visibility = MobilePlaybackVisibility();
+
+  bool get _media3Recovering => _dolby?.recovering == true;
+
+  void _dolbySurfaceReady(MethodChannel channel) {
+    final pending = _dolbySurface;
+    if (pending != null && !pending.isCompleted) pending.complete(channel);
+  }
+
+  Future<DolbyStartup> _tryDolby(MobileVideoSource source,
+      {bool startPaused = false}) async {
+    _dolbySurface = Completer<MethodChannel?>();
+    setState(() {
+      ++_dolbyViewGeneration;
+      _dolbyVisible = true;
+    });
+    final channel = await _dolbySurface!.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => null,
+    );
+    if (channel == null || !mounted || _leaving) {
+      return DolbyStartup.unsupported;
+    }
+    if (!await _visibility.whenVisible() || !mounted || _leaving) {
+      return DolbyStartup.unsupported;
+    }
+    late final MobileDolbyEngine engine;
+    engine = MobileDolbyEngine(channel,
+        hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi,
+        onRecoveryChanged: (_) {
+      if (mounted && !_leaving && identical(engine, _dolby)) setState(() {});
+    });
+    _dolby = engine;
+    _media3Subtitles = MobileMedia3Subtitles(
+      engine: engine,
+      current: () =>
+          _canUseTools && _originalTimeline && identical(_dolby, engine),
+      available: _externalSubtitles,
+      primaryExternal: () => _subtitles.external,
+      download: widget.api.downloadSubtitle,
+    );
+    _playback.attachAlternate(engine);
+    try {
+      await _openCurrentFile(source, startPaused: startPaused)
+          .timeout(const Duration(seconds: 3));
+      final result = await engine.waitForStartup();
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      if (result != DolbyStartup.ready) return result;
+      if (!_episodeTracks.empty) await _restoreEpisodeTracks();
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      if (_background) await _player.pause();
+      if (engine.terminalFailure case final failed?) return failed;
+      await engine.unmute();
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      if (engine.terminalFailure case final failed?) return failed;
+      setState(() => _dolbyReady = true);
+      return DolbyStartup.ready;
+    } catch (_) {
+      return DolbyStartup.unsupported;
+    }
+  }
+
+  Future<void> _useMpvAfterDolby() async {
+    await _playback.usePrimary();
+    _dolby = null;
+    _media3Subtitles = null;
+    if (mounted && !_leaving) {
+      setState(() {
+        _dolbyReady = false;
+        _dolbyVisible = false;
+      });
+    }
+  }
+
+  VideoController? _video;
+  MobileNativeHdrSession? _nativeHdr;
+  Completer<MethodChannel?>? _nativeSurface;
+  Future<bool>? _nativeOpening;
+  Future<void>? _nativeFallback;
+  bool _nativeVisible = false, _nativeActive = false;
+  bool _nativeFailed = false, _nativeNetworkFailure = false;
+  bool _nativeColorFullscreen = false, _waitingToReplaceNative = false;
+  bool _disposeStarted = false;
+
+  bool get _nativeCurrent =>
+      mounted &&
+      !_leaving &&
+      !_disposeStarted &&
+      _nativeVisible &&
+      !_nativeFailed;
+
+  Future<void> _prepareTexture() async {
+    if (!mounted || _leaving) return;
+    if (_video == null) {
+      setState(() {
+        _nativeVisible = false;
+        _nativeActive = false;
+        final preferSoftware = _source?.softwareDecode == true;
+        _video = VideoController(
+          _playback.primary,
+          configuration: VideoControllerConfiguration(
+            enableHardwareAcceleration: !preferSoftware,
+            hwdec: preferSoftware ? 'no' : null,
+          ),
+        );
+      });
+    }
+    await _video!.platform.future;
+  }
+
+  bool get _allowSdrToneMap =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      !widget.hdr10Trial;
+
+  Future<bool> _tryLocalSdr(MobileVideoSource source) async {
+    final native = _playback.native;
+    final route = source.hdrRoute;
+    final track = source.plan.videoTrack;
+    if (native == null || route == null || track == null) return false;
+    bool current() => mounted && !_leaving && identical(source, _source);
+    final revision = _visibility.revision;
+    _sdrNetworkFailure = false;
+    setState(() => _sdrPending = true);
+    Future<String> read(String key) async {
+      try {
+        return await native
+            .getProperty(key, waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 450));
+      } catch (_) {
+        return '';
+      }
+    }
+
+    final profile = MobileHdrSdrSession(
+      read: read,
+      write: (key, value) => native
+          .setProperty(key, value, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 450)),
+    );
+    try {
+      await _prepareTexture();
+      if (!current() || !await _visibility.whenVisible() || !current()) {
+        return false;
+      }
+      if (!await profile.prepare(current: current) || !current()) return false;
+      _openingFile = _openCurrentFile(source, startPaused: true);
+      await _openingFile!.timeout(const Duration(seconds: 9));
+      final width = track.width ?? 0;
+      final height = track.height ?? 0;
+      final softAllowed = width > 0 &&
+          height > 0 &&
+          width * height <= 1920 * 1080 &&
+          (track.frameRate ?? 1000) <= 30;
+      for (var attempt = 0; attempt < 50 && current(); attempt++) {
+        if (!await _visibility.whenVisible() ||
+            !current() ||
+            _sdrNetworkFailure) {
+          break;
+        }
+        final values = await Future.wait([
+          read('current-vo'),
+          read('video-out-params/gamma'),
+          read('video-out-params/pixelformat'),
+          read('hwdec-current'),
+          read('video-target-params/gamma'),
+          read('video-target-params/primaries'),
+          read('video-out-params/w'),
+        ]);
+        if (!current()) return false;
+        if ((int.tryParse(values[6].trim()) ?? 0) > 0 &&
+            MobileHdrSdrSession.validFrame(
+              base: route.output,
+              renderer: values[0],
+              gamma: values[1],
+              pixelFormat: values[2],
+              activeDecoder: values[3],
+              softAllowed: softAllowed,
+              targetGamma: values[4],
+              targetPrimaries: values[5],
+            )) {
+          if (!_episodeTracks.empty) await _restoreEpisodeTracks();
+          if (!current()) return false;
+          setState(() => _sdrVerified = true);
+          if (!_background && revision == _visibility.revision) {
+            await _player.play();
+          }
+          return true;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+      }
+      return false;
+    } catch (_) {
+      if (_sdrVerified && current()) setState(() => _sdrVerified = false);
+      return false;
+    } finally {
+      if (current()) {
+        if (!_sdrVerified) {
+          try {
+            await _player.stop().timeout(const Duration(seconds: 2));
+          } catch (_) {
+            throw const JellyfinApiException('无法安全结束本机色调映射，请返回后重开。');
+          }
+          if (current() && !await profile.restore()) {
+            throw const JellyfinApiException('无法安全切回普通播放，请返回后重开。');
+          }
+        }
+        if (current()) setState(() => _sdrPending = false);
+      }
+    }
+  }
+
+  MobilePictureQuality? _picture;
+  Timer? _pictureExtentDebounce;
+  StreamSubscription<VideoParams>? _pausedTextureSizeStream;
+  static const _textureChannel =
+      MethodChannel('com.alexmercerind/media_kit_video');
+
+  bool get _pictureCurrent =>
+      mounted &&
+      _canUseTools &&
+      !_background &&
+      !_nativeVisible &&
+      !_dolbyVisible &&
+      _video != null &&
+      _playback.native != null &&
+      !(_pip?.blocksAutoplay ?? false) &&
+      !widget.hdr10Trial;
+
+  MobilePictureSize? _originalTextureSize() {
+    final params = _player.state.videoParams;
+    var width = params.dw ?? params.w ?? 0;
+    var height = params.dh ?? params.h ?? 0;
+    if (((params.rotate ?? 0) % 180).abs() == 90) {
+      (width, height) = (height, width);
+    }
+    return width > 0 && height > 0 ? (width: width, height: height) : null;
+  }
+
+  MobilePictureSize? _desiredTextureSize() {
+    final surface = _playbackSurface;
+    final original = _originalTextureSize();
+    if (surface == null || !surface.mounted || original == null) return null;
+    final box = surface.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    final dpr = MediaQuery.devicePixelRatioOf(surface);
+    final target = mobilePictureFit(
+      width: box.size.width * dpr,
+      height: box.size.height * dpr,
+      aspect: original.width / original.height,
+    );
+    if (target == null) return null;
+    // Rounding and subpixel letterboxing should not invalidate the Surface.
+    if ((target.width - original.width).abs() <= 2 &&
+        (target.height - original.height).abs() <= 2) {
+      return original;
+    }
+    return target;
+  }
+
+  void _resumeTextureSizing() {
+    final subscription = _pausedTextureSizeStream;
+    _pausedTextureSizeStream = null;
+    subscription?.resume();
+  }
+
+  Future<bool> _resizePictureTexture(MobilePictureSize size) async {
+    final controller = _video;
+    if (!_pictureCurrent || controller == null) return false;
+    final platform = await controller.platform.future;
+    if (!_pictureCurrent ||
+        platform is! AndroidVideoController ||
+        !identical(controller, _video)) {
+      return false;
+    }
+    final original = _originalTextureSize();
+    final live = controller.rect.value;
+    bool matches(Rect? rect) =>
+        rect?.width.round() == size.width &&
+        rect?.height.round() == size.height;
+    if (matches(live) && original == size) {
+      _resumeTextureSizing();
+      return true;
+    }
+    if (_pausedTextureSizeStream == null) {
+      final subscription = platform.videoParamsSubscription;
+      if (subscription == null) return false;
+      subscription.pause();
+      _pausedTextureSizeStream = subscription;
+    }
+    final handle = await _playback.primary.handle;
+    if (!_pictureCurrent || !identical(controller, _video)) return false;
+    if (!matches(live)) {
+      await _textureChannel
+          .invokeMethod<void>('VideoOutputManager.SetSurfaceSize', {
+        'handle': handle.toString(),
+        'width': size.width.toString(),
+        'height': size.height.toString()
+      }).timeout(const Duration(milliseconds: 900));
+    }
+    final native = _playback.native;
+    if (native == null) return false;
+    for (var attempt = 0; attempt < 20 && _pictureCurrent; attempt++) {
+      if (matches(controller.rect.value)) {
+        // The plugin recreates only its WID and keeps the player's source.
+        // Confirm mpv has also rebound to the requested geometry.
+        final observed = await native
+            .getProperty('options/android-surface-size',
+                waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 350));
+        if (observed.trim() == '${size.width}x${size.height}') {
+          if (original == size) _resumeTextureSizing();
+          return true;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    }
+    return false;
+  }
+
+  MobilePictureQuality? _pictureTuning() {
+    final native = _playback.native;
+    if (!_pictureCurrent || native == null) return null;
+    return _picture ??= MobilePictureQuality(
+      current: () => _pictureCurrent && identical(_playback.native, native),
+      read: (key) => native
+          .getProperty(key, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 450)),
+      write: (key, value) => native
+          .setProperty(key, value, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 450)),
+      originalSize: _originalTextureSize,
+      targetSize: _desiredTextureSize,
+      resize: _resizePictureTexture,
+    );
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (_picture?.alignsTexture != true) return;
+    _pictureExtentDebounce?.cancel();
+    _pictureExtentDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (_pictureCurrent) unawaited(_picture?.updateViewport());
+    });
+  }
+
+  double get _nativeAspect {
+    final params = _player.state.videoParams;
+    final track = _plan?.videoTrack;
+    final w = params.dw ?? params.w ?? track?.width ?? 16;
+    final h = params.dh ?? params.h ?? track?.height ?? 9;
+    final a = params.aspect ?? (w > 0 && h > 0 ? w / h : 16 / 9);
+    final aspect = ((params.rotate ?? 0) % 180).abs() == 90 ? 1 / a : a;
+    return aspect.isFinite && aspect > 0
+        ? aspect.clamp(.24, 5.0).toDouble()
+        : 16 / 9;
+  }
+
+  void _nativeViewReady(MethodChannel channel) {
+    final pending = _nativeSurface;
+    if (pending != null && !pending.isCompleted) pending.complete(channel);
+  }
+
+  Future<bool> _tryNative(
+      MobileVideoSource source, NativePlayer engine, bool restoreTracks) async {
+    _nativeSurface = Completer<MethodChannel?>();
+    setState(() => _nativeVisible = true);
+    final channel = await _nativeSurface!.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => null,
+    );
+    if (channel == null || !_nativeCurrent || _background) return false;
+    final session = MobileNativeHdrSession(
+      bridge: channel,
+      codec: mobileHdrCodec(source.plan.videoTrack!) ?? 'hevc',
+      read: (key) => engine
+          .getProperty(key, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 450)),
+      write: (key, value) =>
+          engine.setProperty(key, value, waitForInitialization: false),
+      stop: _player.stop,
+      current: () => _nativeCurrent,
+      decodedFrame: () => (_player.state.videoParams.w ?? 0) > 0,
+      onLost: _nativeLost,
+    );
+    _nativeHdr = session;
+    final ready = await session.start(() async {
+      _openingFile = _openCurrentFile(source, startPaused: restoreTracks);
+      await _openingFile;
+      if (restoreTracks && _nativeCurrent) {
+        await _restoreEpisodeTracks();
+        if (_nativeCurrent && !_background) await _player.play();
+      }
+    });
+    if (!_nativeCurrent || !ready) return false;
+    setState(() => _nativeActive = true);
+    return true;
+  }
+
+  void _nativeLost() {
+    if (!mounted || _leaving || !_nativeVisible) return;
+    _nativeFailed = true;
+    if (!_nativeActive) return; // Startup will fall back in its own sequence.
+    if (_background || (_pip?.blocksAutoplay ?? false)) {
+      _waitingToReplaceNative = true;
+      if (_pip?.blocksAutoplay == true) {
+        // If Android really destroys the HDR surface, don't leave audio
+        // running under a black small window or silently replace its output.
+        unawaited(_player.pause().catchError((Object _) {}));
+      }
+      return;
+    }
+    _nativeFallback ??= _replaceLostNative();
+  }
+
+  Future<void> _replaceLostNative({bool keepPaused = false}) async {
+    final source = _source;
+    if (source == null || _leaving || !mounted) return;
+    _waitingToReplaceNative = false;
+    final position = _position;
+    final resume = !keepPaused && _player.state.playing && !_background;
+    final serverSubtitle = _subtitles.external;
+    setState(() => _retrying = true);
+    _cancelAutoplay();
+    try {
+      if (!await (_nativeHdr?.detach() ?? Future.value(true))) {
+        throw StateError('Surface did not detach');
+      }
+      if (!mounted || _leaving) return;
+      await _prepareTexture();
+      if (!mounted || _leaving) return;
+      // The exact same Jellyfin source/URL is reused; no server conversion.
+      await _openCurrentFile(source, startPaused: true, resumeAt: position);
+      if (!mounted || _leaving) return;
+      await _restoreEpisodeTracks();
+      if (!mounted || _leaving) return;
+      setState(() {
+        _retrying = false;
+        _error = null;
+      });
+      if (resume && !_background) await _player.play();
+      if (serverSubtitle != null && _canUseTools) {
+        unawaited(_subtitles
+            .useServer(serverSubtitle, widget.api.downloadSubtitle)
+            .catchError((Object _) {}));
+      }
+    } catch (_) {
+      if (mounted && !_leaving) {
+        setState(() {
+          _retrying = false;
+          _nativeVisible = false;
+          _nativeActive = false;
+          _error = '原生显示中断，未能恢复原片。请返回后重开。';
+        });
+      }
+    }
+  }
+
+  void _returnToForeground() {
+    _background = false;
+    _visibility.show();
+    unawaited(_dolby?.setForeground(true).catchError((Object _) {}));
+    _restoreNativeAfterPip();
+  }
+
+  void _restoreNativeAfterPip() {
+    if (_waitingToReplaceNative &&
+        mounted &&
+        !_leaving &&
+        !_background &&
+        (_pip?.fullSizeVisible ?? true)) {
+      _nativeFallback ??= _replaceLostNative(keepPaused: true);
+    }
+  }
+
+  bool _fullscreen(BuildContext surface) =>
+      _nativeColorFullscreen || isFullscreen(surface);
+
+  Future<void> _displayChromeWork = Future<void>.value();
+
+  Future<void> _setNativeFullscreen(bool enabled) {
+    if (!mounted || _leaving) return Future<void>.value();
+    setState(() => _nativeColorFullscreen = enabled);
+    return _syncDisplayChrome();
+  }
+
+  Future<void> _syncDisplayChrome() => _displayChromeWork =
+          _displayChromeWork.catchError((Object _) {}).then((_) async {
+        if (_nativeColorFullscreen &&
+            mounted &&
+            !_leaving &&
+            !_disposeStarted) {
+          await SystemChrome.setEnabledSystemUIMode(
+              SystemUiMode.immersiveSticky);
+          await SystemChrome.setPreferredOrientations(
+            const [
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight
+            ],
+          );
+        } else {
+          await SystemChrome.setPreferredOrientations(const []);
+          await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+        }
+      });
+
+  Future<void> _enterVideoFullscreen(BuildContext surface) =>
+      _nativeVisible || _dolbyVisible
+          ? _setNativeFullscreen(true)
+          : enterFullscreen(surface);
+
+  Future<void> _exitVideoFullscreen(BuildContext surface) =>
+      _nativeColorFullscreen
+          ? _setNativeFullscreen(false)
+          : exitFullscreen(surface);
+
+  void _toggleVideoFullscreen(BuildContext surface) {
+    unawaited((_fullscreen(surface)
+            ? _exitVideoFullscreen(surface)
+            : _enterVideoFullscreen(surface))
+        .catchError((Object _) {}));
+  }
+
+  late final _subtitles = MobileSubtitleSelection(
+    apply: _applyPrimarySubtitle,
+    isCurrent: () => _canUseTools,
+    applyExternal: (subtitle, text) async {
+      if (_media3Subtitles case final media3?) {
+        return media3.applyPrimary(subtitle, text);
+      }
+      await _applyPrimarySubtitle(
+          SubtitleTrack.data(text, title: subtitle.label));
+      return _canUseTools;
+    },
+  );
+  late final MobileSecondarySubtitle? _secondary = _createSecondary();
+
+  MobileSecondarySubtitle? _createSecondary() {
+    final engine = _playback.native;
+    if (engine == null) return null;
+    const timeout = Duration(milliseconds: 600);
+    return MobileSecondarySubtitle(
+      current: () => _canUseTools && _originalTimeline,
+      available: () => _player.state.tracks.subtitle,
+      positions: _player.stream.position,
+      read: (key) => engine
+          .getProperty(key, waitForInitialization: false)
+          .timeout(timeout),
+      write: (key, value) => engine
+          .setProperty(key, value, waitForInitialization: false)
+          .timeout(timeout),
+      observe: (key, listener) => engine
+          .observeProperty(key, listener, waitForInitialization: false)
+          .timeout(timeout),
+    );
+  }
+
+  Future<void> _applyPrimarySubtitle(SubtitleTrack track) async {
+    if (!_playback.usingAlternate) await _secondary?.resetBeforePrimaryChange();
+    if (_canUseTools) {
+      _media3Subtitles?.clearPrimaryLocal();
+      await _player.setSubtitleTrack(track);
+    }
+  }
+
+  late final _report = VideoPlaybackReporting(
+    PlaybackReporter(widget.api),
+    onSyncStatus: (_) {},
+    canSend: () => widget.api.token != null,
+  );
+  late StreamSubscription<String> _errors;
+  late StreamSubscription<bool> _playing;
+  late StreamSubscription<PlayerLog> _decoderLogs;
+  late StreamSubscription<VideoParams> _decodedFrames;
+  final _startupRecovery = MobileStartupRecovery();
+  final _startupClock = Stopwatch();
+  Timer? _retryDelay, _retryDeadline;
+  Future<void>? _openingFile;
+  bool _retrying = false, _openingSoftware = false;
+  bool _hardwareWasActive = false;
+  Duration? _decodeResumeAnchor;
+  ExternalSubtitle? _restoreAfterSoftware;
+  MobileSoftwareVideo _softwareCaps = const MobileSoftwareVideo.disabled();
+  bool _decoderErrorShown = false, _networkErrorShown = false;
+  late MobileEpisodeTracks _episodeTracks = widget.episodeTracks;
+  BuildContext? _playbackSurface;
+  JellyfinItem? _nextEpisode;
+  Timer? _nextTimer;
+  int _nextSeconds = MobileEpisodeAutoplay.countdown, _nextEpoch = 0;
+  bool _advancing = false, _handledEof = false, _restoredFullscreen = false;
+
+  late StreamSubscription<bool> _networkBuffering, _networkCompleted;
+  late StreamSubscription<Duration> _networkPosition;
+  bool _rangeReconnect = false, _waitingForConnection = false;
+  bool _connectionTakingLong = false;
+  Timer? _networkWaitDeadline;
+  Duration _networkWaitFrom = Duration.zero;
+
+  MobileVideoSource? _source;
+  MobileVideoCache _videoCache = MobileVideoCache.disabled;
+  PlaybackPlan? get _plan => _source?.plan;
+  String get _reportMethod => _source?.reportMethod ?? 'DirectPlay';
+  List<VideoSegment> _segments = const [];
+  Future<TrickplayPreviewSource?>? _trickplay;
+
+  // Only the direct file timeline can safely reuse original chapter/segment times.
+  bool get _originalTimeline => _source?.canUseOriginalTimelineFeatures == true;
+  String get _deliveryLabel => _source?.delivery.label ?? '未确认';
+  Timer? _heartbeat;
+  bool _opened = false, _background = false;
+  String? _error;
+  Future<void>? _exitReport;
+  bool get _leaving => _exitReport != null;
+  MobileVideoPip? _pip;
+  bool _pipSupported = false;
+  AndroidVideoGestureLevels? _gestureLevels;
+  bool get _gesturesCurrent =>
+      _canUseTools && !_background && !(_pip?.blocksAutoplay ?? false);
+
+  Future<void> _probePip() async {
+    final pip = _pip;
+    if (pip != null && await pip.supported() && mounted && !_leaving) {
+      setState(() => _pipSupported = true);
+    }
+  }
+
+  MobilePipRenderPath get _pipPath => _dolbyVisible
+      ? MobilePipRenderPath.media3
+      : _nativeVisible
+          ? MobilePipRenderPath.nativeHdr
+          : MobilePipRenderPath.texture;
+
+  bool get _pipPlaying =>
+      _player.state.playing ||
+      (_player.state.buffering && _playback.requestedPlaying);
+
+  bool get _canEnterPip =>
+      _pipSupported &&
+      mobilePipCanEnter(
+        path: _pipPath,
+        ready: _canUseTools && !widget.hdr10Trial,
+        textureDecoded: _sdrVerified || _startupRecovery.decoded,
+        nativeVerified: _nativeActive && !_nativeFailed,
+        media3Verified: _dolbyReady && _dolby?.dolbyDecoderConfirmed == true,
+        recovering: _retrying ||
+            _sdrPending ||
+            _startupRecovery.pending ||
+            _media3Recovering ||
+            _waitingForConnection,
+        completed: _player.state.completed,
+        background: _background,
+      );
+
+  Future<void> _enterPip(BuildContext surface) async {
+    final pip = _pip;
+    if (pip == null || pip.blocksAutoplay || !_canEnterPip) return;
+    final path = _pipPath;
+    final params = _player.state.videoParams;
+    final width = params.dw ?? params.w ?? 0;
+    final height = params.dh ?? params.h ?? 0;
+    var aspect =
+        params.aspect ?? (width > 0 && height > 0 ? width / height : 16 / 9);
+    if (!aspect.isFinite || aspect <= 0) aspect = 16 / 9;
+    if (((params.rotate ?? 0) % 180).abs() == 90) aspect = 1 / aspect;
+    _cancelAutoplay();
+    unawaited(_gestureLevels?.restore());
+    final entered = await pip.enter(
+      aspect: aspect,
+      playing: _pipPlaying,
+      prepare: () async {
+        await WidgetsBinding.instance.endOfFrame;
+        if (path == MobilePipRenderPath.nativeHdr &&
+            !await (_nativeHdr?.hasLiveSurface() ?? Future.value(false))) {
+          throw StateError('HDR surface unavailable');
+        }
+      },
+      current: () =>
+          _canEnterPip &&
+          _pipPath == path &&
+          surface.mounted &&
+          ModalRoute.of(surface)?.isCurrent == true,
+    );
+    if (!entered && mounted && !_leaving && !_background && surface.mounted) {
+      ScaffoldMessenger.maybeOf(surface)?.showSnackBar(const SnackBar(
+        content: Text('未能打开画中画，请检查系统是否允许此应用使用小窗。'),
+      ));
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (!widget.hdr10Trial) {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        _gestureLevels =
+            AndroidVideoGestureLevels(current: () => _gesturesCurrent);
+      }
+      _pip = MobileVideoPip(
+        onBackground: _pauseInBackground,
+        onVisible: _returnToForeground,
+        onFullSize: _restoreNativeAfterPip,
+        onCommand: (play) {
+          if (_canUseTools &&
+              !_background &&
+              !(_nativeVisible && _nativeFailed)) {
+            unawaited((play ? _player.play() : _player.pause())
+                .catchError((Object _) {}));
+          }
+        },
+      );
+      unawaited(_probePip());
+    }
+    _observePlayer();
+    unawaited(_open());
+  }
+
+  void _observePlayer() {
+    _decoderLogs = _player.stream.log.listen(_onDecoderLog);
+    _decodedFrames = _player.stream.videoParams.listen(_onVideoParams);
+    _errors = _player.stream.error.listen(_onPlayerError);
+    _networkBuffering = _player.stream.buffering.listen((buffering) {
+      unawaited(_pip?.playingChanged(_pipPlaying));
+      if (mounted && !_leaving && (_waitingForConnection || _dolbyReady)) {
+        setState(() {});
+      }
+    });
+    _networkPosition = _player.stream.position.listen((position) {
+      if (mounted &&
+          !_leaving &&
+          _waitingForConnection &&
+          !_player.state.buffering &&
+          position > _networkWaitFrom + const Duration(milliseconds: 350)) {
+        _clearConnectionWait();
+      }
+    });
+    _networkCompleted = _player.stream.completed.listen((completed) {
+      if (!mounted ||
+          _leaving ||
+          _retrying ||
+          _startupRecovery.pending ||
+          _media3Recovering) {
+        return;
+      }
+      if (!completed) {
+        _handledEof = false;
+        _cancelAutoplay();
+        return;
+      }
+      if (_handledEof) return;
+      _handledEof = true;
+      if (_waitingForConnection) {
+        final truncated = MobileNetworkRecovery.prematureEnd(
+            _player.state.position, _player.state.duration);
+        _clearConnectionWait(failed: truncated);
+        return;
+      }
+      unawaited(_offerNextEpisode());
+    });
+
+    _playing = _player.stream.playing.listen((playing) {
+      if (_leaving) return;
+      unawaited(_pip?.playingChanged(_pipPlaying));
+      if (playing && _nextEpisode != null) _cancelAutoplay();
+      if (playing && _background) unawaited(_player.pause());
+      final plan = _plan;
+      if (widget.hdr10Trial || plan == null || !_opened || _retrying) return;
+      if (playing && !_background) {
+        _report.begin(plan,
+            position: _position, paused: false, playMethod: _reportMethod);
+      }
+      _report.progress(position: _position, paused: _pausedForReport);
+    });
+  }
+
+  Future<void> _cancelPlayerObservers() async {
+    await Future.wait([
+      _errors.cancel(),
+      _decoderLogs.cancel(),
+      _networkBuffering.cancel(),
+      _networkCompleted.cancel(),
+      _networkPosition.cancel(),
+      _decodedFrames.cancel(),
+      _playing.cancel(),
+    ]);
+  }
+
+  bool get _eligibleForStartupRecovery {
+    final source = _source;
+    return !widget.hdr10Trial &&
+        source?.softwareDecode != true &&
+        source?.canUseOriginalTimelineFeatures == true &&
+        source?.plan.videoTrack != null &&
+        !source!.plan.tracks
+            .any((track) => track.type == 'Video' && track.isHdr);
+  }
+
+  void _onDecoderLog(PlayerLog log) {
+    if (MobileNetworkRecovery.engineRetry(log.prefix, log.text)) {
+      _beginConnectionWait();
+    }
+
+    if (!mounted ||
+        _leaving ||
+        _background ||
+        _networkErrorShown ||
+        !_eligibleForStartupRecovery ||
+        !_startupClock.isRunning ||
+        _startupClock.elapsed > const Duration(seconds: 20)) {
+      return;
+    }
+    if (!_startupRecovery.observeLog(
+        prefix: log.prefix, level: log.level, text: log.text)) {
+      return;
+    }
+    setState(() {
+      _decoderErrorShown = false;
+      _error = null;
+    });
+    _retryDelay = Timer(const Duration(milliseconds: 1250),
+        () => unawaited(_retrySameOriginalInSoftware()));
+  }
+
+  void _onPlayerError(String message) {
+    if (!mounted || _leaving) return;
+    if (_sdrPending) {
+      _sdrNetworkFailure |= MobileStartupRecovery.networkFailure(message);
+      return;
+    }
+    if (_dolbyReady && message == mobileDolbyAudioError) {
+      // Keep playback controls usable so another embedded track can be selected.
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(const SnackBar(content: Text(mobileDolbyAudioError)));
+      return;
+    }
+    if (_nativeVisible && !_nativeActive && _nativeOpening != null) {
+      _nativeNetworkFailure |= MobileStartupRecovery.networkFailure(message);
+      _nativeFailed = true;
+      return;
+    }
+    if (MobileNetworkRecovery.transientFailure(message) &&
+        _beginConnectionWait()) {
+      return;
+    }
+    final wasWaitingForConnection = _waitingForConnection;
+    if (wasWaitingForConnection) _clearConnectionWait();
+
+    final network = MobileStartupRecovery.networkFailure(message);
+    if (_nativeActive &&
+        !network &&
+        MobileStartupRecovery.looksLikeHardwareFailure(message)) {
+      _nativeLost();
+      return;
+    }
+    if (!network &&
+        _opened &&
+        !_background &&
+        !_networkErrorShown &&
+        !wasWaitingForConnection &&
+        _hardwareWasActive &&
+        _eligibleForStartupRecovery &&
+        _softwareCaps.allows(_plan!.videoTrack!) &&
+        _startupRecovery.observeRuntimeError(message)) {
+      unawaited(_armRuntimeRecovery(_player.state.position));
+      return;
+    }
+    if (_startupRecovery.pending || _retrying) {
+      if (!network) return;
+      _retryDelay?.cancel();
+      _retryDeadline?.cancel();
+      _startupRecovery.cancelPending();
+    }
+    setState(() {
+      _retrying = false;
+      _networkErrorShown = network;
+      _decoderErrorShown =
+          MobileStartupRecovery.looksLikeHardwareFailure(message);
+      _error = network ? '无法读取视频，请检查服务器连接或登录状态。' : '无法播放当前片源，请尝试其他影片或播放策略。';
+    });
+  }
+
+  bool _beginConnectionWait() {
+    if (!mounted ||
+        _leaving ||
+        _background ||
+        !_rangeReconnect ||
+        !_opened ||
+        !_startupRecovery.decoded ||
+        _retrying) {
+      return false;
+    }
+    if (_waitingForConnection) return true;
+    setState(() {
+      _networkWaitFrom = _player.state.position;
+      _waitingForConnection = true;
+      _connectionTakingLong = false;
+      _networkErrorShown = false;
+      _error = null;
+    });
+    _networkWaitDeadline = Timer(
+      MobileNetworkRecovery.maxLocalWait,
+      () {
+        if (mounted && !_leaving && _waitingForConnection) {
+          setState(() => _connectionTakingLong = true);
+        }
+      },
+    );
+    return true;
+  }
+
+  void _clearConnectionWait({bool failed = false}) {
+    _networkWaitDeadline?.cancel();
+    if (!mounted || _leaving || !_waitingForConnection) return;
+    setState(() {
+      _waitingForConnection = false;
+      _connectionTakingLong = false;
+      if (failed) {
+        _networkErrorShown = true;
+        _error = '连接没有恢复，请检查网络后重新播放。';
+      }
+    });
+  }
+
+  void _onVideoParams(VideoParams params) {
+    if (!mounted ||
+        _leaving ||
+        (params.w ?? 0) <= 0 ||
+        (params.h ?? 0) <= 0 ||
+        (_retrying && !_openingSoftware)) {
+      return;
+    }
+    // A format event isn't proof that frames have advanced after a mid-film error.
+    if (_startupRecovery.runtime && !_openingSoftware) return;
+    final firstFrame = !_startupRecovery.decoded;
+    if (firstFrame) unawaited(_readLiveHardwareDecoder());
+    final waited = _startupRecovery.pending;
+    _startupRecovery.decodedFrame();
+    _retryDelay?.cancel();
+    _retryDeadline?.cancel();
+    if (!_retrying && !_decoderErrorShown && !waited) {
+      if (firstFrame && _pipSupported) setState(() {});
+      return;
+    }
+    setState(() {
+      _retrying = false;
+      _decoderErrorShown = false;
+      _error = null;
+    });
+    if (_openingSoftware) {
+      _openingSoftware = false;
+      _decodeResumeAnchor = null;
+      final external = _restoreAfterSoftware;
+      _restoreAfterSoftware = null;
+      if (external != null && _canUseTools) {
+        unawaited(_subtitles
+            .useServer(external, widget.api.downloadSubtitle)
+            .catchError((Object _) {}));
+      }
+    }
+    final plan = _plan;
+    if (!widget.hdr10Trial &&
+        plan != null &&
+        _opened &&
+        !_background &&
+        _player.state.playing) {
+      _report.begin(plan,
+          position: _position, paused: false, playMethod: _reportMethod);
+    }
+  }
+
+  Future<String?> _rendererFrameSignature() async {
+    final native = _playback.native;
+    if (native == null) return null;
+    try {
+      final result = (await native
+              .getProperty('vo-passes', waitForInitialization: false)
+              .timeout(const Duration(milliseconds: 350)))
+          .trim();
+      // No pass timing evidence on some VO implementations. An absent value
+      // must not be mistaken for successful picture output.
+      return result.length > 10 &&
+              result.contains('"fresh"') &&
+              result.contains('"last"')
+          ? result
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _armRuntimeRecovery(Duration failedAt) async {
+    final renderSignature = await _rendererFrameSignature();
+    if (!mounted || _leaving || _background || !_startupRecovery.runtime) {
+      return;
+    }
+    _retryDelay = Timer(
+        const Duration(milliseconds: 800),
+        () => unawaited(_retrySameOriginalInSoftware(
+            failedAt: failedAt, failedRenderSignature: renderSignature)));
+  }
+
+  Future<void> _readLiveHardwareDecoder() async {
+    final native = _playback.native;
+    if (native == null || !_eligibleForStartupRecovery) return;
+    try {
+      final value = (await native
+              .getProperty(
+                'hwdec-current',
+                waitForInitialization: false,
+              )
+              .timeout(const Duration(milliseconds: 450)))
+          .trim()
+          .toLowerCase();
+      if (mounted &&
+          !_leaving &&
+          identical(native, _playback.native) &&
+          value.startsWith('mediacodec')) {
+        _hardwareWasActive = true;
+      }
+    } catch (_) {
+      // The decoder may be unreported; don't infer an active hardware path.
+    }
+  }
+
+  Future<void> _openCurrentFile(MobileVideoSource source,
+      {bool startPaused = false, Duration? resumeAt}) async {
+    final media = MobileLanMedia.resolve(widget.api, source.url, image: false);
+    if (_playback.native case final native?) {
+      if (media.relay) await protectLanMpv(native);
+      _mpvDirectAudio ??= MobileMpvDirectAudio(
+        read: (key) => native
+            .getProperty(key, waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 450)),
+        write: (key, value) => native
+            .setProperty(key, value, waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 450)),
+      );
+      await _mpvDirectAudio!.clear();
+    }
+    if (!mounted || _leaving) return;
+    await _playback.openSource(
+      url: media.url,
+      start: resumeAt ?? source.engineStart,
+      headers: media.headers,
+      dolbyProfile: source.hdrRoute?.output.dolbyProfile,
+      lanRelay: media.relay,
+      play: !_background && !startPaused,
+    );
+  }
+
+  Future<void> _retrySameOriginalInSoftware(
+      {Duration? failedAt, String? failedRenderSignature}) async {
+    final source = _source;
+    final native = _playback.native;
+    bool current() =>
+        mounted &&
+        !_leaving &&
+        !_background &&
+        identical(source, _source) &&
+        _eligibleForStartupRecovery;
+    if (source == null ||
+        native == null ||
+        !current() ||
+        !_startupRecovery.pending) {
+      _startupRecovery.cancelPending();
+      return;
+    }
+    try {
+      await _openingFile?.catchError((Object _) {});
+      if (!current() || !_startupRecovery.pending) return;
+      final runtime = _startupRecovery.runtime && failedAt != null;
+      final decodedWidth = int.tryParse((await native.getProperty(
+            'video-out-params/w',
+            waitForInitialization: false,
+          ))
+              .trim()) ??
+          0;
+      if (!current() || !_startupRecovery.pending) return;
+      final currentRender = runtime && failedRenderSignature != null
+          ? await _rendererFrameSignature()
+          : null;
+      if (!current() || !_startupRecovery.pending) return;
+      final framesResumed = runtime &&
+          currentRender != null &&
+          currentRender != failedRenderSignature &&
+          _player.state.position > failedAt + const Duration(milliseconds: 250);
+      if ((!runtime && decodedWidth > 0) || framesResumed) {
+        setState(_startupRecovery.decodedFrame);
+        return;
+      }
+      final waitingForNetworkCache = (await native.getProperty(
+            'paused-for-cache',
+            waitForInitialization: false,
+          ))
+              .trim() ==
+          'yes';
+      if (!current() || !_startupRecovery.pending) return;
+      if (waitingForNetworkCache) {
+        setState(_startupRecovery.cancelPending);
+        return;
+      }
+      final configured = (await native.getProperty(
+        'options/hwdec',
+        waitForInitialization: false,
+      ))
+          .trim();
+      final wasPaused = runtime &&
+          (await native.getProperty('pause', waitForInitialization: false))
+                  .trim() ==
+              'yes';
+      if (!current() || !_startupRecovery.takeRetry()) return;
+      if (configured.isEmpty || configured == 'no') {
+        _recoveryFailed();
+        return;
+      }
+      final restartAt = runtime ? failedAt : null;
+      _decodeResumeAnchor = restartAt ?? source.resume;
+      _restoreAfterSoftware = _subtitles.external;
+      _cancelAutoplay();
+      setState(() {
+        _retrying = true;
+        _error = null;
+      });
+      // This player's setting is not persisted or shared. The same
+      // negotiated source and resume point are used, with no server renegotiation.
+      final started = await MobileStartupRecovery.restartSameOriginal(
+        source: source,
+        stillCurrent: () => current() && _retrying,
+        stop: _player.stop,
+        selectSoftwareAndReadBack: () async {
+          await native.setProperty('options/hwdec', 'no',
+              waitForInitialization: false);
+          return (await native.getProperty(
+                'options/hwdec',
+                waitForInitialization: false,
+              ))
+                  .trim() ==
+              'no';
+        },
+        reopen: (same) async {
+          _openingSoftware = true;
+          final keepTracks = !_episodeTracks.empty;
+          await _openCurrentFile(same,
+              startPaused: keepTracks || wasPaused, resumeAt: restartAt);
+          if (keepTracks && current()) {
+            await _restoreEpisodeTracks();
+            if (current() && !wasPaused) await _player.play();
+          }
+        },
+      );
+      if (!started) {
+        if (mounted && !_leaving && _retrying) _recoveryFailed();
+        return;
+      }
+      if (mounted && !_leaving && _retrying) {
+        _retryDeadline = Timer(const Duration(seconds: 10), _recoveryFailed);
+      }
+    } catch (_) {
+      if (mounted && !_leaving && !_networkErrorShown) _recoveryFailed();
+    }
+  }
+
+  void _recoveryFailed() {
+    if (!mounted || _leaving) return;
+    _startupRecovery.cancelPending();
+    setState(() {
+      _retrying = false;
+      // A late actual frame can still clear this startup-only notice.
+      _decoderErrorShown = true;
+      _error = '原片切换解码后仍未恢复。可换一个片源版本，或试用原画优先。';
+    });
+  }
+
+  Duration get _position {
+    final anchored = _decodeResumeAnchor;
+    if (anchored != null) return anchored;
+    final position = _player.state.position;
+    // The engine may initially report zero while the resume seek is loading.
+    if (_player.state.duration <= Duration.zero && position == Duration.zero) {
+      return _source?.resume ?? Duration.zero;
+    }
+    return _source?.reportPosition(position) ?? position;
+  }
+
+  bool get _pausedForReport =>
+      _background ||
+      !_playback.requestedPlaying ||
+      _player.state.completed ||
+      _error != null ||
+      (!_player.state.playing &&
+          !_player.state.buffering &&
+          !_waitingForConnection &&
+          !_media3Recovering);
+
+  Future<void> _open() async {
+    try {
+      final (audio, software) = await (
+        MobileAudioCapabilities.probe(_playback.primary),
+        widget.hdr10Trial
+            ? Future.value(const MobileSoftwareVideo.disabled())
+            : MobileSoftwareVideo.probe(_playback.primary),
+      ).wait;
+      _softwareCaps = software;
+      if (!mounted || _leaving) return;
+      var source = widget.hdr10Trial
+          ? await negotiateMobileHdr10Trial(widget.api, widget.item,
+              audio: audio)
+          : await negotiateMobileSource(
+              widget.api,
+              widget.item,
+              mode: widget.sourceMode,
+              audio: audio,
+              software: software,
+              allowLocalHdrToneMap: _allowSdrToneMap,
+            );
+      if (!mounted || _leaving) return;
+      _source = source;
+      var dolbyPlaying = false;
+      if (source.hdrRoute?.usesMedia3 == true) {
+        if (!await _visibility.whenVisible() || !mounted || _leaving) return;
+        final revision = _visibility.revision;
+        _dolbyOpening = _tryDolby(source);
+        var result = await _dolbyOpening!;
+        if (!mounted || _leaving) return;
+        if (result == DolbyStartup.unsupported &&
+            revision != _visibility.revision) {
+          // A hidden SurfaceView isn't a hardware-capability failure.
+          // Recreate this native surface once on the same original.
+          await _useMpvAfterDolby();
+          if (!await _visibility.whenVisible() || !mounted || _leaving) return;
+          _dolbyOpening = _tryDolby(source, startPaused: true);
+          result = await _dolbyOpening!;
+          if (!mounted || _leaving) return;
+        }
+        dolbyPlaying = result == DolbyStartup.ready;
+        if (!dolbyPlaying) {
+          await _useMpvAfterDolby();
+          if (!mounted || _leaving) return;
+          if (result == DolbyStartup.network ||
+              result == DolbyStartup.sourceRejected) {
+            throw const JellyfinApiException('无法读取杜比视界原片，请检查服务器连接或登录。');
+          }
+          if (!await _visibility.whenVisible() || !mounted || _leaving) return;
+          // Re-negotiate at most once without advertising a Dolby decoder.
+          // Strict originals can choose a compatible base or another original,
+          // never a server conversion; P5 has no base layer.
+          source = await negotiateMobileSource(
+            widget.api,
+            widget.item,
+            mode: widget.sourceMode,
+            audio: audio,
+            software: software,
+            allowNativeDolby: false,
+            allowLocalHdrToneMap: _allowSdrToneMap,
+          );
+          if (!mounted || _leaving) return;
+          _source = source;
+        }
+      }
+      if (!dolbyPlaying && source.hdrRoute?.toneMapToSdr == true) {
+        final mapped = await _tryLocalSdr(source);
+        if (!mounted || _leaving) return;
+        if (!mapped) {
+          if (_sdrNetworkFailure) {
+            throw const JellyfinApiException('无法读取 HDR 原片，请检查服务器连接。');
+          }
+          if (widget.sourceMode.directPlayOnly) {
+            throw const JellyfinApiException(
+                '本机没能确认 HDR 转 SDR，强制原画未请求转码。可换 SDR 版本，或改用原画优先。');
+          }
+          source = await negotiateMobileSource(
+            widget.api,
+            widget.item,
+            mode: widget.sourceMode,
+            audio: audio,
+            software: software,
+            sdrCompatibilityOnly: true,
+          );
+          if (!mounted || _leaving) return;
+          _source = source;
+        }
+      }
+      final plan = source.plan;
+      final native = _playback.native;
+      if (widget.highBitrateCache && native != null) {
+        _videoCache = await MobileVideoCache.prepare(
+          enabled: true,
+          isNetworkVideo: const {'https', 'http'}.contains(source.url.scheme),
+          isCurrent: () => mounted && !_leaving && identical(source, _source),
+          // Audio capability probing has already initialized this instance.
+          read: (key) => native.getProperty(key, waitForInitialization: false),
+          write: (key, value) =>
+              native.setProperty(key, value, waitForInitialization: false),
+        );
+      }
+      if (!mounted || _leaving) return;
+      if (native != null &&
+          MobileNetworkRecovery.supports(
+            source.url,
+            original: source.canUseOriginalTimelineFeatures,
+            trial: widget.hdr10Trial,
+          )) {
+        _rangeReconnect = await MobileNetworkRecovery.configure(
+          read: (key) => native.getProperty(key, waitForInitialization: false),
+          write: (key, value) => native.setProperty(
+            key,
+            value,
+            waitForInitialization: false,
+          ),
+          current: () => mounted && !_leaving && identical(source, _source),
+        );
+      }
+      if (!mounted || _leaving) return;
+      final restoreEpisodeTracks = !widget.hdr10Trial && !_episodeTracks.empty;
+      var nativeReady = dolbyPlaying || _sdrVerified;
+      if (!nativeReady &&
+          !widget.hdr10Trial &&
+          !_background &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          native != null &&
+          canTryNativeHdr(
+              delivery: source.delivery,
+              tracks: plan.tracks,
+              route: source.hdrRoute)) {
+        _nativeOpening = _tryNative(source, native, restoreEpisodeTracks);
+        nativeReady = await _nativeOpening!;
+        if (!mounted || _leaving) return;
+        if (!nativeReady) {
+          if (!await (_nativeHdr?.detach() ?? Future.value(true))) {
+            throw const JellyfinApiException('无法安全切换原生显示，请返回后重开。');
+          }
+          if (_nativeNetworkFailure) {
+            throw const JellyfinApiException('无法读取视频，请检查服务器连接或登录状态。');
+          }
+        }
+      }
+      if (!nativeReady) {
+        await _prepareTexture();
+        if (!mounted || _leaving) return;
+        if (_eligibleForStartupRecovery) _startupClock.start();
+        _openingFile =
+            _openCurrentFile(source, startPaused: restoreEpisodeTracks);
+        await _openingFile;
+        if (restoreEpisodeTracks && mounted && !_leaving) {
+          await _restoreEpisodeTracks();
+          if (mounted && !_leaving && !_background) await _player.play();
+        }
+      }
+      if (!mounted || _leaving) return;
+      setState(() => _opened = true);
+      if (_watchHdmi && _playback.native != null) {
+        unawaited(_refreshMpvAudio());
+        _mpvAudioWatch = Timer.periodic(
+            const Duration(seconds: 2), (_) => unawaited(_refreshMpvAudio()));
+      }
+      _restoreJointFullscreen();
+      if (_originalTimeline &&
+          source.sourceCount == 1 &&
+          VideoSegment.sameItem(widget.item.id, plan.mediaSourceId)) {
+        unawaited(_loadSegments(plan));
+      }
+      if (_background) await _player.pause();
+      if (!mounted || _leaving) return;
+      if (widget.hdr10Trial) return;
+      if (_player.state.playing && !_background) {
+        _report.begin(plan,
+            position: _position, paused: false, playMethod: _reportMethod);
+      }
+      _heartbeat = PlaybackReporter.heartbeat(() async {
+        if (!_retrying) {
+          _report.progress(position: _position, paused: _pausedForReport);
+        }
+      });
+    } on JellyfinApiException catch (e) {
+      if (mounted && !_leaving) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted && !_leaving) {
+        setState(() => _error = '无法打开当前片源，请确认服务器连接和播放策略。');
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_pip case final pip?) {
+      pip.lifecycle(state);
+    } else if (state == AppLifecycleState.resumed) {
+      _returnToForeground();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _pauseInBackground();
+    }
+  }
+
+  void _pauseInBackground() {
+    if (!mounted || _leaving || _background) return;
+    _background = true;
+    _visibility.hide();
+    unawaited(_dolby?.setForeground(false).catchError((Object _) {}));
+    unawaited(_gestureLevels?.restore());
+    _cancelAutoplay();
+    if (_waitingForConnection) _clearConnectionWait();
+    _retryDelay?.cancel();
+    if (_startupRecovery.pending) setState(_startupRecovery.cancelPending);
+    unawaited(_player.pause().catchError((Object _) {}));
+  }
+
+  Future<void> _finish() {
+    final previous = _exitReport;
+    if (previous != null) return previous;
+    _visibility.close();
+    unawaited(_gestureLevels?.restore());
+    _heartbeat?.cancel();
+    _mpvAudioWatch?.cancel();
+    _mpvDirectAudio?.close();
+    _cancelAutoplay(rebuild: false);
+    _networkWaitDeadline?.cancel();
+    _pictureExtentDebounce?.cancel();
+    _retryDelay?.cancel();
+    _retryDeadline?.cancel();
+    final plan = _plan;
+    final finalPosition = _position;
+    return _exitReport = !widget.hdr10Trial && _opened && plan != null
+        ? _report.end(plan, position: finalPosition, saveOnExit: true)
+        : Future<void>.value();
+  }
+
+  Future<void> _leave() {
+    final report = _finish();
+    unawaited(_player.pause().catchError((Object _) {}));
+    return report;
+  }
+
+  Future<void> _disposePlayback() async {
+    if (_dolbyOpening != null) {
+      _dolby?.abortStartup();
+      await _dolbyOpening?.catchError((Object _) => DolbyStartup.unsupported);
+    }
+    if (_nativeOpening != null) {
+      await _nativeOpening?.catchError((Object _) => false);
+      await _nativeFallback?.catchError((Object _) {});
+      await _nativeHdr?.detach();
+    }
+    try {
+      await _player.dispose();
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _disposeStarted = true;
+    final pending = _nativeSurface;
+    if (pending != null && !pending.isCompleted) pending.complete(null);
+    final dolbyPending = _dolbySurface;
+    if (dolbyPending != null && !dolbyPending.isCompleted) {
+      dolbyPending.complete(null);
+    }
+    if (_nativeColorFullscreen) {
+      unawaited(_syncDisplayChrome().catchError((Object _) {}));
+    }
+    WidgetsBinding.instance.removeObserver(this);
+    _pip?.dispose();
+    unawaited(_cancelPlayerObservers());
+    unawaited(_finish());
+    _secondary?.dispose();
+    unawaited(_disposePlayback());
+    super.dispose();
+  }
+
+  bool get _canUseTools =>
+      mounted && _opened && !_leaving && !_retrying && _error == null;
+
+  Future<void> _loadSegments(PlaybackPlan plan) async {
+    final segments = await widget.api.fetchVideoSegments(plan.item.id);
+    if (_canUseTools && identical(_plan, plan)) {
+      setState(() => _segments = segments);
+    }
+  }
+
+  VideoSegment? _activeSegment() => _canUseTools && _originalTimeline
+      ? VideoSegment.at(
+          _segments, _player.state.position, _player.state.duration)
+      : null;
+
+  Future<List<VideoChapter>> _readChapters() async {
+    final media = _plan;
+    final platform = _playback.native;
+    bool current() =>
+        _canUseTools && _originalTimeline && identical(media, _plan);
+    if (!current() || platform == null) return const [];
+    return VideoChapter.read(
+      (key) => platform.getProperty(key, waitForInitialization: false),
+      duration: _player.state.duration,
+      isCurrent: current,
+    );
+  }
+
+  Future<Map<String, String>> _readDiagnostics() async {
+    final state = _player.state;
+    final video = state.videoParams;
+    final engine = _playback.native;
+    const unknown = '未报告';
+    Future<String?> property(String key) async {
+      if (!_canUseTools || engine == null) return null;
+      try {
+        final value = (await engine
+                .getProperty(key, waitForInitialization: false)
+                .timeout(const Duration(milliseconds: 500)))
+            .trim();
+        return value.isEmpty ? null : value;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final plan = _plan;
+    final hdr = MobileHdrDiagnostics.read(
+      plan: plan,
+      property: property,
+      surface: _dolbyReady
+          ? MobileHdrSurfacePath.media3Dolby
+          : _nativeActive && !_nativeFailed
+              ? MobileHdrSurfacePath.nativeDirect
+              : MobileHdrSurfacePath.flutterTexture,
+    );
+    final audio = MobileAudioDiagnostics.read(
+      property: property,
+      currentTrackCodec: state.track.audio.codec,
+      originalTrackCodecs: plan?.tracks
+              .where((track) => track.type == 'Audio')
+              .map((track) => track.codec) ??
+          const [],
+    );
+    final properties = await Future.wait([
+      property('hwdec-current'),
+      property('current-vo'),
+      property('frame-drop-count'),
+      property('demuxer-cache-duration'),
+      property(MobileVideoCache.property),
+    ]);
+    final (colour, audioReadback) = await (hdr, audio).wait;
+    if (!_canUseTools || !identical(plan, _plan)) return const {};
+    final drops = int.tryParse(properties[2] ?? '');
+    final cache = double.tryParse(properties[3] ?? '');
+    final w = video.w;
+    final h = video.h;
+    return {
+      '协商的送流方式': _deliveryLabel,
+      if (_source?.hdrRoute case final hdrRoute?)
+        '当前 HDR 路径': _sdrVerified
+            ? '${hdrRoute.label} · 非屏幕回读'
+            : (_nativeActive && !_nativeFailed) || _dolbyReady
+                ? '${hdrRoute.label} · 屏幕输出未回读'
+                : '${hdrRoute.label} · 已走通用渲染，不保证 HDR 输出',
+      if (_source case final source? when source.deliveryReasons.isNotEmpty)
+        '服务器请求的原因': source.deliveryReasons.join(' · '),
+      '内核解码尺寸': w != null && w > 0 && h != null && h > 0 ? '$w × $h' : unknown,
+      '视频编码': state.track.video.codec?.toUpperCase() ?? unknown,
+      ...audioReadback.rows,
+      '本次音频输出偏好': widget.audioOutput.label,
+      if (_dolbyReady) '播放器音频输出（Media3）': _dolby?.audioOutputMode ?? '未确认',
+      '当前硬解': properties[0] == 'no' ? '未使用' : properties[0] ?? unknown,
+      '当前渲染器': properties[1] ?? unknown,
+      ...colour.rows,
+      if (widget.hdr10Trial) 'HDR10 原片试播': '仅验证取流与播放链路，不代表屏幕在输出 HDR。',
+      '渲染丢帧': drops != null && drops >= 0 ? '$drops' : unknown,
+      '视频缓存策略': _videoCache.status,
+      '播放器前向缓存上限': MobileVideoCache.describe(properties[4]),
+      '前向缓存': cache != null && cache.isFinite && cache >= 0
+          ? '${cache.toStringAsFixed(1)} 秒'
+          : unknown,
+      '播放速度': '${state.rate}×',
+    };
+  }
+
+  Future<MobilePlaybackSmoothness?> _readSmoothness() async {
+    final plan = _plan;
+    final native = _playback.native;
+    if (!_canUseTools || plan == null || native == null) return null;
+    final result = await MobilePlaybackSmoothness.read(property: (key) async {
+      try {
+        return await native
+            .getProperty(key, waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 450));
+      } catch (_) {
+        return null;
+      }
+    });
+    return _canUseTools && identical(plan, _plan) ? result : null;
+  }
+
+  Future<bool> _setCurrentAudioDelay(int ms) async {
+    final plan = _plan;
+    final native = _playback.native;
+    if (!_canUseTools || plan == null || native == null) return false;
+    const timeout = Duration(milliseconds: 500);
+    return VideoAudioTiming.apply(
+      ms,
+      isCurrent: () => _canUseTools && identical(plan, _plan),
+      write: (key, value) => native
+          .setProperty(key, value, waitForInitialization: false)
+          .timeout(timeout),
+      read: (key) => native
+          .getProperty(key, waitForInitialization: false)
+          .timeout(timeout),
+    );
+  }
+
+  Future<void> _restoreEpisodeTracks() async {
+    bool loaded(Tracks tracks) => tracks.video.any((t) => isRealTrack(t.id));
+    var tracks = _player.state.tracks;
+    if (!loaded(tracks)) {
+      try {
+        tracks = await _player.stream.tracks
+            .firstWhere(loaded)
+            .timeout(const Duration(milliseconds: 900));
+      } catch (_) {
+        // Respect default tracks rather than holding playback for metadata.
+        tracks = _player.state.tracks;
+      }
+    }
+    if (!mounted || _leaving) return;
+    final audio = _episodeTracks.audio(tracks);
+    final subtitle = _episodeTracks.subtitle(tracks);
+    try {
+      if (audio != null) await _player.setAudioTrack(audio);
+    } catch (_) {
+      // The next file default is valid when a requested match is unavailable.
+    }
+    try {
+      if (subtitle != null && mounted && !_leaving) {
+        await _player.setSubtitleTrack(subtitle);
+      }
+    } catch (_) {
+      // Do not block starting the next episode.
+    }
+  }
+
+  bool get _autoplayAtEnd =>
+      mounted &&
+      !_leaving &&
+      !_background &&
+      !(_pip?.blocksAutoplay ?? false) &&
+      !widget.hdr10Trial &&
+      widget.item.type == 'Episode' &&
+      _opened &&
+      _player.state.duration > Duration.zero &&
+      !_advancing &&
+      !_retrying &&
+      !_waitingForConnection &&
+      _error == null &&
+      MobileEpisodeAutoplay.atNaturalEnd(
+        completed: _player.state.completed,
+        healthy: _startupRecovery.decoded,
+        position: _position,
+        duration:
+            _player.state.duration + (_source?.timelineOffset ?? Duration.zero),
+      );
+
+  Future<void> _offerNextEpisode() async {
+    final series = widget.item.seriesId;
+    if (!_autoplayAtEnd ||
+        series == null ||
+        series.isEmpty ||
+        _nextEpisode != null) {
+      return;
+    }
+    final request = ++_nextEpoch;
+    final List<JellyfinItem> episodes;
+    try {
+      episodes = await widget.api.fetchSeriesEpisodes(series);
+    } catch (_) {
+      return;
+    }
+    if (request != _nextEpoch || !_autoplayAtEnd) return;
+    final next = MobileEpisodeAutoplay.next(widget.item, episodes);
+    final surface = _playbackSurface;
+    if (next == null ||
+        surface == null ||
+        !surface.mounted ||
+        ModalRoute.of(surface)?.isCurrent != true) {
+      return;
+    }
+    setState(() {
+      _nextEpisode = next;
+      _nextSeconds = MobileEpisodeAutoplay.countdown;
+    });
+    bool canAdvance() {
+      final currentSurface = _playbackSurface;
+      return _autoplayAtEnd &&
+          currentSurface != null &&
+          currentSurface.mounted &&
+          ModalRoute.of(currentSurface)?.isCurrent == true;
+    }
+
+    _nextTimer = MobileEpisodeAutoplay.startCountdown(
+      current: canAdvance,
+      tick: (seconds) => setState(() => _nextSeconds = seconds),
+      cancelled: _cancelAutoplay,
+      finished: () {
+        final currentSurface = _playbackSurface;
+        if (currentSurface != null && canAdvance()) {
+          unawaited(_advanceEpisode(currentSurface, next));
+        } else {
+          _cancelAutoplay();
+        }
+      },
+    );
+  }
+
+  void _cancelAutoplay({bool rebuild = true}) {
+    _nextEpoch++;
+    _nextTimer?.cancel();
+    _nextTimer = null;
+    if (_nextEpisode == null) return;
+    if (rebuild && mounted) {
+      setState(() => _nextEpisode = null);
+    } else {
+      _nextEpisode = null;
+    }
+  }
+
+  Future<void> _chooseEpisode(BuildContext surface) async {
+    final id = widget.item.seriesId;
+    if (!_canUseTools || id == null || id.isEmpty) return;
+    _cancelAutoplay();
+    final next = await showMobileEpisodes(
+      surface,
+      episodes: widget.api.fetchSeriesEpisodes(id),
+      activeId: widget.item.id,
+    );
+    if (next == null || !surface.mounted || !_canUseTools) return;
+    await _advanceEpisode(surface, next);
+  }
+
+  void _restoreJointFullscreen() {
+    if (!widget.startFullscreen || widget.hdr10Trial || _restoredFullscreen) {
+      return;
+    }
+    _restoredFullscreen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final surface = _playbackSurface;
+      if (!_canUseTools ||
+          _background ||
+          surface == null ||
+          !surface.mounted ||
+          ModalRoute.of(surface)?.isCurrent != true ||
+          _fullscreen(surface)) {
+        return;
+      }
+      unawaited(_enterVideoFullscreen(surface).catchError((Object _) {}));
+    });
+  }
+
+  Future<void> _advanceEpisode(BuildContext surface, JellyfinItem next) async {
+    if (_advancing ||
+        !surface.mounted ||
+        !_canUseTools ||
+        next.id == widget.item.id) {
+      return;
+    }
+    _advancing = true;
+    final keepFullscreen = _fullscreen(surface);
+    _cancelAutoplay();
+    try {
+      if (keepFullscreen) await _exitVideoFullscreen(surface);
+    } catch (_) {
+      _advancing = false;
+      return;
+    }
+    if (!_canUseTools || _background) {
+      _advancing = false;
+      return;
+    }
+    final settled = _leave();
+    await settled.timeout(MobilePlaybackExit.gracePeriod, onTimeout: () {});
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop(MobilePlaybackExitResult(
+        settled,
+        next: next,
+        episodeTracks: _episodeTracks,
+        continueFullscreen: keepFullscreen,
+      ));
+    }
+  }
+
+  Future<void> _seekPreview(BuildContext surface) async {
+    final current = _plan;
+    final duration = _player.state.duration;
+    if (!_canUseTools ||
+        !_originalTimeline ||
+        current == null ||
+        duration <= Duration.zero) {
+      return;
+    }
+    final next = await showMobileSeekPreview(
+      surface,
+      position: _player.state.position,
+      duration: duration,
+      loadSource: _loadTrickplay,
+    );
+    if (next != null && _canUseTools && identical(current, _plan)) {
+      await _player.seek(next);
+    }
+  }
+
+  Future<TrickplayPreviewSource?> _loadTrickplay() {
+    final current = _plan;
+    if (!_canUseTools || !_originalTimeline || current == null) {
+      return Future.value();
+    }
+    return _trickplay ??= widget.api.fetchTrickplay(
+      current.item.id,
+      current.mediaSourceId,
+    );
+  }
+
+  List<ExternalSubtitle> _externalSubtitles() {
+    if (!_canUseTools || !_originalTimeline) return const [];
+    return _plan?.externalSubtitles
+            .where((subtitle) => media3SubtitleFormat(subtitle.uri) != null)
+            .toList() ??
+        const [];
+  }
+
+  Widget _optionsButton() => MobileVideoOptionsButton(
+        readRate: () => _player.state.rate,
+        setRate: (rate) async {
+          if (_canUseTools) {
+            _mpvAudioChanging = true;
+            try {
+              if (rate != 1) await _mpvDirectAudio?.clear();
+              if (_canUseTools) await _player.setRate(rate);
+            } finally {
+              _mpvAudioChanging = false;
+              unawaited(_refreshMpvAudio());
+            }
+          }
+        },
+        readChapters: _readChapters,
+        readDiagnostics: _readDiagnostics,
+        pictureQuality: _pictureTuning,
+        readSmoothness: _readSmoothness,
+        setAudioDelay: _setCurrentAudioDelay,
+        currentPosition: () => _player.state.position,
+        readSegment: _activeSegment,
+        showSeekPreview: _originalTimeline ? _seekPreview : null,
+        seekTo: (target) async {
+          if (_canUseTools &&
+              _originalTimeline &&
+              target >= Duration.zero &&
+              target <= _player.state.duration) {
+            await _player.seek(target);
+          }
+        },
+      );
+
+  Widget _trackButton(MobileTrackKind kind) => MobileTrackButton(
+        kind: kind,
+        available: () => _player.state.tracks,
+        selected: () => _player.state.track,
+        selectAudio: (track) async {
+          if (mounted && !_leaving) {
+            _mpvAudioChanging = true;
+            try {
+              await _mpvDirectAudio?.clear();
+              if (!mounted || _leaving) return;
+              await _player.setAudioTrack(track);
+            } finally {
+              _mpvAudioChanging = false;
+              unawaited(_refreshMpvAudio());
+            }
+            if (mounted && !_leaving) {
+              _episodeTracks = _episodeTracks.withAudio(track);
+            }
+          }
+        },
+        selectSubtitle: (track) async {
+          await _subtitles.useEmbedded(track);
+          if (mounted && !_leaving) {
+            _episodeTracks = _episodeTracks.withSubtitle(track);
+          }
+        },
+        secondary: _originalTimeline
+            ? (_playback.usingAlternate ? _media3Subtitles : _secondary)
+            : null,
+        serverSubtitles: _externalSubtitles,
+        activeServerSubtitle: () => _subtitles.external,
+        activeLocalSubtitle: () => _media3Subtitles?.primaryLocal,
+        pickLocalSubtitle: _media3Subtitles == null
+            ? null
+            : () async {
+                final controller = _media3Subtitles;
+                if (controller != null) {
+                  await _subtitles
+                      .useLocal(() => controller.pickLocal(secondary: false));
+                }
+              },
+        selectServerSubtitle: (subtitle) async {
+          await _subtitles.useServer(subtitle, widget.api.downloadSubtitle);
+          if (mounted && !_leaving && _subtitles.external == subtitle) {
+            // Server attachments have file-specific identifiers; don't reuse one.
+            _episodeTracks = _episodeTracks.withSubtitle(SubtitleTrack.auto());
+          }
+        },
+      );
+
+  Widget _playbackControls(BuildContext surface) {
+    _playbackSurface = surface;
+    Widget controls(bool compact) => Stack(fit: StackFit.expand, children: [
+          MobileVideoChrome(
+            player: _player,
+            title: widget.item.name,
+            eyebrow: widget.hdr10Trial
+                ? 'HDR10 原片试播 · 屏幕输出未验证'
+                : widget.item.type == 'Episode'
+                    ? [widget.item.seriesName, widget.item.subtitle]
+                        .whereType<String>()
+                        .join('  ·  ')
+                    : widget.item.subtitle,
+            ready: _canUseTools,
+            fullscreen: _fullscreen(surface),
+            pictureInPicture: compact,
+            gestureLevels: _gestureLevels,
+            gestureCurrent: _gestureLevels == null
+                ? null
+                : () =>
+                    _gesturesCurrent &&
+                    surface.mounted &&
+                    ModalRoute.of(surface)?.isCurrent == true,
+            enterPictureInPicture:
+                _canEnterPip ? () => unawaited(_enterPip(surface)) : null,
+            back: () {
+              if (_fullscreen(surface)) {
+                unawaited(_exitVideoFullscreen(surface));
+              } else {
+                unawaited(Navigator.of(surface).maybePop());
+              }
+            },
+            toggleFullscreen: () => _toggleVideoFullscreen(surface),
+            activeSegment: _activeSegment,
+            secondaryText: !_playback.usingAlternate ? _secondary?.text : null,
+            loadPreview: _originalTimeline ? _loadTrickplay : null,
+            tools: [
+              if (!widget.hdr10Trial &&
+                  widget.item.seriesId?.isNotEmpty == true)
+                IconButton(
+                  tooltip: '选集',
+                  icon: const Icon(Icons.playlist_play_rounded),
+                  onPressed: () => unawaited(_chooseEpisode(surface)),
+                ),
+              _trackButton(MobileTrackKind.audio),
+              _trackButton(MobileTrackKind.subtitle),
+              _optionsButton(),
+            ],
+          ),
+          if (_nextEpisode case final next? when !compact)
+            MobileNextEpisodeOverlay(
+              next: next,
+              seconds: _nextSeconds,
+              playNow: () => unawaited(_advanceEpisode(surface, next)),
+              cancel: _cancelAutoplay,
+            ),
+        ]);
+    final compact = _pip?.compact;
+    return compact == null
+        ? controls(false)
+        : ValueListenableBuilder<bool>(
+            valueListenable: compact,
+            builder: (_, small, __) => controls(small),
+          );
+  }
+
+  Widget _playbackOverlays() {
+    Widget labels() => Stack(fit: StackFit.expand, children: [
+          if (_sdrPending) const ColoredBox(color: Colors.black),
+          if ((!_opened ||
+                  _sdrPending ||
+                  _retrying ||
+                  _startupRecovery.pending) &&
+              _error == null)
+            IgnorePointer(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const CircularProgressIndicator(),
+                    if (_retrying || _startupRecovery.pending) ...[
+                      const SizedBox(height: 12),
+                      const Text('正在恢复播放…'),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          if ((_waitingForConnection || _media3Recovering) &&
+              _player.state.buffering &&
+              _error == null)
+            IgnorePointer(
+              child: Center(
+                child: Chip(
+                  avatar: const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  label:
+                      Text(_connectionTakingLong ? '网络仍未恢复，可返回重开' : '连接恢复中…'),
+                ),
+              ),
+            ),
+          if (_error case final error?)
+            IgnorePointer(
+              child: Center(
+                child: Container(
+                  margin: const EdgeInsets.all(24),
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: Colors.black87,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(error, textAlign: TextAlign.center),
+                ),
+              ),
+            ),
+        ]);
+    final compact = _pip?.compact;
+    if (compact == null) return labels();
+    return ValueListenableBuilder<bool>(
+      valueListenable: compact,
+      builder: (_, small, __) => small ? const SizedBox.shrink() : labels(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => MobilePlaybackExit(
+        finish: _leave,
+        intercept: () {
+          if (!_nativeColorFullscreen || (_pip?.blocksAutoplay ?? false)) {
+            return false;
+          }
+          unawaited(_setNativeFullscreen(false).catchError((Object _) {}));
+          return true;
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (_dolbyVisible) ...[
+                MobileDolbySurface(
+                  key: ValueKey(_dolbyViewGeneration),
+                  onReady: _dolbySurfaceReady,
+                ),
+                if (!_dolbyReady) const ColoredBox(color: Colors.black),
+                Builder(
+                    builder: (_) => KeyedSubtree(
+                        key: ObjectKey(_player),
+                        child: Builder(builder: _playbackControls))),
+              ] else if (_nativeVisible) ...[
+                MobileNativeHdrView(
+                  aspect: _nativeAspect,
+                  onReady: _nativeViewReady,
+                ),
+                Builder(builder: _playbackControls),
+              ] else if (_video case final video?)
+                Video(
+                  controller: video,
+                  fit: BoxFit.contain,
+                  pauseUponEnteringBackgroundMode: false,
+                  subtitleViewConfiguration:
+                      const SubtitleViewConfiguration(visible: false),
+                  controls: (_) => Builder(builder: _playbackControls),
+                )
+              else
+                Builder(builder: _playbackControls),
+              _playbackOverlays(),
+            ],
+          ),
+        ),
+      );
+}

@@ -1,0 +1,268 @@
+import 'package:flutter/services.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
+
+import 'mobile_device_video.dart';
+import 'mobile_hdr_diagnostics.dart';
+
+enum MobileHdrFormat {
+  hdr10('hdr10', 'HDR10', 2),
+  hdr10Plus('hdr10plus', 'HDR10+', 4),
+  hlg('hlg', 'HLG', 3),
+  sdrBase('sdr', 'SDR', 0),
+  dolby5('dv5', '杜比视界 P5', 1),
+  dolby7('dv7', '杜比视界 P7', 1),
+  dolby8('dv8', '杜比视界 P8', 1);
+
+  const MobileHdrFormat(this.wire, this.label, this.displayType);
+  final String wire, label;
+  final int displayType;
+  int? get dolbyProfile => switch (this) {
+        dolby5 => 5,
+        dolby7 => 7,
+        dolby8 => 8,
+        _ => null,
+      };
+}
+
+enum MobileHdrSourceKind { hdr10, hdr10Plus, hlg, dv5, dv7, dv81, dv82, dv84 }
+
+String? mobileHdrCodec(MediaTrackInfo track) =>
+    isHevcTrack(track) ? 'hevc' : extraVideoCodec(track);
+
+class MobileHdrRoute {
+  const MobileHdrRoute(this.source, this.output, {this.toneMapToSdr = false});
+  final MobileHdrSourceKind source;
+  final bool toneMapToSdr;
+
+  /// A requested native path, not physical display readback.
+  final MobileHdrFormat output;
+  bool get usesMedia3 => !toneMapToSdr && output.dolbyProfile != null;
+  bool get baseLayer =>
+      !usesMedia3 &&
+      (source == MobileHdrSourceKind.dv7 ||
+          source == MobileHdrSourceKind.dv81 ||
+          source == MobileHdrSourceKind.dv82 ||
+          source == MobileHdrSourceKind.dv84 ||
+          (source == MobileHdrSourceKind.hdr10Plus &&
+              output == MobileHdrFormat.hdr10));
+  String get label => toneMapToSdr
+      ? '${output.label}${baseLayer ? '兼容底层' : '原片'} → 本机 SDR 色调映射'
+      : baseLayer
+          ? '${output.label} 兼容底层（不含增强信息）'
+          : '${output.label} 原片路径';
+}
+
+abstract interface class MobileHdrFormatCapabilities {
+  Future<Set<int>> displayTypes();
+  Future<bool> supports(MobileHdrFormat format, MediaTrackInfo track);
+}
+
+class AndroidHdrFormatCapabilities implements MobileHdrFormatCapabilities {
+  const AndroidHdrFormatCapabilities();
+  static const _channel =
+      MethodChannel('app.jellyfincinema/android_video_capabilities');
+
+  @override
+  Future<Set<int>> displayTypes() async =>
+      (await AndroidHdrDisplayCapabilities.read())?.types.toSet() ?? const {};
+
+  @override
+  Future<bool> supports(MobileHdrFormat format, MediaTrackInfo track) async {
+    if (hdrSourceKind(track) == null) return false;
+    try {
+      return await _channel.invokeMethod<bool>('supportsHdrFormat', {
+            'profile': format.wire,
+            'codec': mobileHdrCodec(track),
+            'bitDepth': track.bitDepth,
+            'width': track.width,
+            'height': track.height,
+            'fps': track.frameRate,
+            if ((track.bitRate ?? 0) > 0) 'bitrate': track.bitRate,
+          }).timeout(const Duration(milliseconds: 900)) ==
+          true;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+String _normal(String? text) => (text ?? '').trim().toLowerCase();
+bool _pq(String value) => const {'smpte2084', 'pq', 'st2084'}.contains(value);
+bool _hlg(String value) => const {'arib-std-b67', 'hlg'}.contains(value);
+
+MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
+  final codec = mobileHdrCodec(track);
+  if (track.type != 'Video' ||
+      !const {'hevc', 'av1', 'vp9'}.contains(codec) ||
+      (track.width ?? 0) <= 0 ||
+      (track.height ?? 0) <= 0 ||
+      track.frameRate == null ||
+      !track.frameRate!.isFinite ||
+      track.frameRate! <= 0) {
+    return null;
+  }
+  final range = _normal(track.videoRangeType);
+  final transfer = _normal(track.colorTransfer);
+  final primaries = _normal(track.colorPrimaries);
+  final bc = track.dvBlSignalCompatibilityId;
+  if (track.isDolbyVision) {
+    if (codec != 'hevc' || track.blPresentFlag == 0) return null;
+    if (track.dolbyVisionProfile == 5) {
+      if ((bc != null && bc != 0) ||
+          track.rpuPresentFlag == 0 ||
+          (track.elPresentFlag ?? 0) > 0) {
+        return null;
+      }
+      return MobileHdrSourceKind.dv5;
+    }
+    // ID 2 explicitly signals an SDR-compatible base, not HDR10 or HLG.
+    if (track.dolbyVisionProfile == 8 &&
+        bc == 2 &&
+        range == 'doviwithsdr' &&
+        const {8, 10}.contains(track.bitDepth) &&
+        (track.elPresentFlag ?? 0) <= 0 &&
+        const {
+          '',
+          'bt709',
+          'bt.709',
+          'bt1886',
+          'srgb',
+          'smpte170m',
+          'iec61966-2-1'
+        }.contains(transfer)) {
+      return MobileHdrSourceKind.dv82;
+    }
+    if (!_hdr10Bit(track, primaries)) return null;
+    switch (track.dolbyVisionProfile) {
+      case 7
+          when bc == 6 &&
+              const {'doviwithel', 'doviwithelhdr10plus'}.contains(range) &&
+              (transfer.isEmpty || _pq(transfer)):
+        return MobileHdrSourceKind.dv7;
+      case 8
+          when bc == 1 &&
+              const {'doviwithhdr10', 'doviwithhdr10plus'}.contains(range) &&
+              (transfer.isEmpty || _pq(transfer)):
+        return MobileHdrSourceKind.dv81;
+      case 8
+          when bc == 4 &&
+              range == 'doviwithhlg' &&
+              (transfer.isEmpty || _hlg(transfer)):
+        return MobileHdrSourceKind.dv84;
+    }
+    return null;
+  }
+
+  if (!_hdr10Bit(track, primaries) ||
+      (track.rpuPresentFlag ?? 0) > 0 ||
+      (track.elPresentFlag ?? 0) > 0) {
+    return null;
+  }
+  final main10 = switch (codec) {
+    'hevc' => hevcProfile(track) == 'main 10',
+    'av1' => extraVideoMode(track) == 'av1-10',
+    'vp9' => extraVideoMode(track) == 'vp9-10',
+    _ => false,
+  };
+  if (!main10) return null;
+  if (range == 'hdr10' &&
+      track.hdr10PlusPresentFlag != true &&
+      (transfer.isEmpty || _pq(transfer))) {
+    return MobileHdrSourceKind.hdr10;
+  }
+  if (const {'hdr10plus', 'hdr10+'}.contains(range) &&
+      track.hdr10PlusPresentFlag != false &&
+      (transfer.isEmpty || _pq(transfer))) {
+    return MobileHdrSourceKind.hdr10Plus;
+  }
+  if (range == 'hlg' && (transfer.isEmpty || _hlg(transfer))) {
+    return MobileHdrSourceKind.hlg;
+  }
+  return null;
+}
+
+bool _hdr10Bit(MediaTrackInfo track, String primaries) =>
+    track.bitDepth == 10 &&
+    (primaries.isEmpty || const {'bt2020', 'bt.2020'}.contains(primaries));
+
+List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind,
+        {String? codec}) =>
+    switch (kind) {
+      // VP9 dynamic metadata needs an out-of-band path not currently wired
+      // through libmpv. Its static HDR10 base is still eligible.
+      MobileHdrSourceKind.hdr10Plus when codec == 'vp9' => const [
+          MobileHdrFormat.hdr10
+        ],
+      MobileHdrSourceKind.hdr10Plus => const [
+          MobileHdrFormat.hdr10Plus,
+          MobileHdrFormat.hdr10
+        ],
+      MobileHdrSourceKind.hlg => const [MobileHdrFormat.hlg],
+      MobileHdrSourceKind.dv84 => const [
+          MobileHdrFormat.dolby8,
+          MobileHdrFormat.hlg
+        ],
+      MobileHdrSourceKind.hdr10 => const [MobileHdrFormat.hdr10],
+      MobileHdrSourceKind.dv7 => const [
+          MobileHdrFormat.dolby7,
+          MobileHdrFormat.hdr10
+        ],
+      MobileHdrSourceKind.dv81 => const [
+          MobileHdrFormat.dolby8,
+          MobileHdrFormat.hdr10
+        ],
+      MobileHdrSourceKind.dv82 => const [
+          MobileHdrFormat.dolby8,
+          MobileHdrFormat.sdrBase
+        ],
+      MobileHdrSourceKind.dv5 => const [MobileHdrFormat.dolby5],
+      _ => const [],
+    };
+
+/// The legacy Android GPU renderer can map a verified HDR10 or HLG base;
+/// it cannot reconstruct a Dolby-only P5 picture or a P7 enhancement layer.
+MobileHdrFormat? mobileSdrToneMapBase(MobileHdrSourceKind kind) =>
+    switch (kind) {
+      MobileHdrSourceKind.hdr10 ||
+      MobileHdrSourceKind.hdr10Plus ||
+      MobileHdrSourceKind.dv7 ||
+      MobileHdrSourceKind.dv81 =>
+        MobileHdrFormat.hdr10,
+      MobileHdrSourceKind.hlg ||
+      MobileHdrSourceKind.dv84 =>
+        MobileHdrFormat.hlg,
+      _ => null,
+    };
+
+Set<String> jellyfinExtendedHdrRanges(
+  Set<int> types, {
+  bool allowNativeDolby = true,
+  bool allowSdrBase = false,
+}) =>
+    {
+      if (types.contains(2) || types.contains(4)) 'HDR10Plus',
+      if (types.contains(2)) ...[
+        'DOVIWithHDR10',
+        'DOVIWithHDR10Plus',
+        'DOVIWithEL',
+        'DOVIWithELHDR10Plus',
+      ],
+      if (types.contains(3)) ...['HLG', 'DOVIWithHLG'],
+      if (allowSdrBase || (allowNativeDolby && types.contains(1)))
+        'DOVIWithSDR',
+      if (allowNativeDolby && types.contains(1)) ...[
+        'DOVI',
+        'DOVIWithEL',
+        'DOVIWithELHDR10Plus',
+        'DOVIWithHDR10',
+        'DOVIWithHDR10Plus',
+        'DOVIWithHLG',
+      ],
+    };
+
+Set<String> extraCodecHdrRanges(Set<int> types, {required String codec}) => {
+      if (types.contains(2)) 'HDR10',
+      if (types.contains(2) || (codec == 'av1' && types.contains(4)))
+        'HDR10Plus',
+      if (types.contains(3)) 'HLG',
+    };

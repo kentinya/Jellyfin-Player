@@ -3,13 +3,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
+import 'mobile_episode_autoplay.dart';
+
 class MobilePlaybackExitResult {
-  const MobilePlaybackExitResult(this.synchronized, {this.next});
+  const MobilePlaybackExitResult(this.synchronized,
+      {this.next, this.episodeTracks, this.continueFullscreen = false});
 
   /// Completes when the final report attempt has settled, not proof the
   /// server accepted it. The library can then safely re-read its data.
   final Future<void> synchronized;
   final JellyfinItem? next;
+  final MobileEpisodeTracks? episodeTracks;
+  final bool continueFullscreen;
 }
 
 /// Route-level back handling shared by Android's system Back and app bar Back.

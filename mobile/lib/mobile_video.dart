@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/playback_reporter.dart';
+import 'package:jellyfin_universal_player/track_labels.dart';
 import 'package:jellyfin_universal_player/video_playback_reporting.dart';
 import 'package:jellyfin_universal_player/video_audio_timing.dart';
 import 'package:jellyfin_universal_player/video_chapters.dart';
@@ -17,6 +18,7 @@ import 'mobile_device_audio.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_network_recovery.dart';
 import 'mobile_episode_picker.dart';
+import 'mobile_episode_autoplay.dart';
 import 'mobile_playback_exit.dart';
 import 'mobile_playback_smoothness.dart';
 import 'mobile_source_policy.dart';
@@ -40,12 +42,16 @@ class MobileVideoPage extends StatefulWidget {
     this.sourceMode = MobileSourceMode.originalOnly,
     this.highBitrateCache = false,
     this.hdr10Trial = false,
+    this.episodeTracks = const MobileEpisodeTracks(),
+    this.startFullscreen = false,
   });
   final JellyfinApi api;
   final JellyfinItem item;
   final MobileSourceMode sourceMode;
   final bool highBitrateCache;
   final bool hdr10Trial;
+  final MobileEpisodeTracks episodeTracks;
+  final bool startFullscreen;
 
   @override
   State<MobileVideoPage> createState() => _MobileVideoPageState();
@@ -102,6 +108,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void>? _openingFile;
   bool _retrying = false, _openingSoftware = false;
   bool _decoderErrorShown = false, _networkErrorShown = false;
+  late MobileEpisodeTracks _episodeTracks = widget.episodeTracks;
+  BuildContext? _playbackSurface;
+  JellyfinItem? _nextEpisode;
+  Timer? _nextTimer;
+  int _nextSeconds = MobileEpisodeAutoplay.countdown, _nextEpoch = 0;
+  bool _advancing = false, _handledEof = false, _restoredFullscreen = false;
+
   late final StreamSubscription<bool> _networkBuffering, _networkCompleted;
   late final StreamSubscription<Duration> _networkPosition;
   bool _rangeReconnect = false, _waitingForConnection = false;
@@ -147,14 +160,26 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     });
     _networkCompleted = _player.stream.completed.listen((completed) {
-      if (!completed || !mounted || _leaving || !_waitingForConnection) return;
-      final truncated = MobileNetworkRecovery.prematureEnd(
-          _player.state.position, _player.state.duration);
-      _clearConnectionWait(failed: truncated);
+      if (!mounted || _leaving) return;
+      if (!completed) {
+        _handledEof = false;
+        _cancelAutoplay();
+        return;
+      }
+      if (_handledEof) return;
+      _handledEof = true;
+      if (_waitingForConnection) {
+        final truncated = MobileNetworkRecovery.prematureEnd(
+            _player.state.position, _player.state.duration);
+        _clearConnectionWait(failed: truncated);
+        return;
+      }
+      unawaited(_offerNextEpisode());
     });
 
     _playing = _player.stream.playing.listen((playing) {
       if (_leaving) return;
+      if (playing && _nextEpisode != null) _cancelAutoplay();
       if (playing && _background) unawaited(_player.pause());
       final plan = _plan;
       if (widget.hdr10Trial || plan == null || !_opened || _retrying) return;
@@ -297,10 +322,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
-  Future<void> _openCurrentFile(MobileVideoSource source) => _player.open(
+  Future<void> _openCurrentFile(MobileVideoSource source,
+          {bool startPaused = false}) =>
+      _player.open(
         Media(source.url.toString(),
             start: source.engineStart, httpHeaders: widget.api.mediaHeaders),
-        play: !_background,
+        play: !_background && !startPaused,
       );
 
   Future<void> _retrySameOriginalInSoftware() async {
@@ -374,9 +401,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                   .trim() ==
               'no';
         },
-        reopen: (same) {
+        reopen: (same) async {
           _openingSoftware = true;
-          return _openCurrentFile(same);
+          final keepTracks = !_episodeTracks.empty;
+          await _openCurrentFile(same, startPaused: keepTracks);
+          if (keepTracks && current()) {
+            await _restoreEpisodeTracks();
+            if (current()) await _player.play();
+          }
         },
       );
       if (!started) {
@@ -458,10 +490,17 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (!mounted || _leaving) return;
       if (_eligibleForStartupRecovery) _startupClock.start();
-      _openingFile = _openCurrentFile(source);
+      final restoreEpisodeTracks = !widget.hdr10Trial && !_episodeTracks.empty;
+      _openingFile =
+          _openCurrentFile(source, startPaused: restoreEpisodeTracks);
       await _openingFile;
+      if (restoreEpisodeTracks && mounted && !_leaving) {
+        await _restoreEpisodeTracks();
+        if (mounted && !_leaving && !_background) await _player.play();
+      }
       if (!mounted || _leaving) return;
       setState(() => _opened = true);
+      _restoreJointFullscreen();
       if (_originalTimeline &&
           source.sourceCount == 1 &&
           VideoSegment.sameItem(widget.item.id, plan.mediaSourceId)) {
@@ -495,6 +534,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _background = true;
+      _cancelAutoplay();
       if (_waitingForConnection) _clearConnectionWait();
       _retryDelay?.cancel();
       if (_startupRecovery.pending && mounted) {
@@ -508,6 +548,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final previous = _exitReport;
     if (previous != null) return previous;
     _heartbeat?.cancel();
+    _cancelAutoplay(rebuild: false);
     _networkWaitDeadline?.cancel();
     _retryDelay?.cancel();
     _retryDeadline?.cancel();
@@ -663,22 +704,180 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     );
   }
 
+  Future<void> _restoreEpisodeTracks() async {
+    bool loaded(Tracks tracks) => tracks.video.any((t) => isRealTrack(t.id));
+    var tracks = _player.state.tracks;
+    if (!loaded(tracks)) {
+      try {
+        tracks = await _player.stream.tracks
+            .firstWhere(loaded)
+            .timeout(const Duration(milliseconds: 900));
+      } catch (_) {
+        // Respect default tracks rather than holding playback for metadata.
+        tracks = _player.state.tracks;
+      }
+    }
+    if (!mounted || _leaving) return;
+    final audio = _episodeTracks.audio(tracks);
+    final subtitle = _episodeTracks.subtitle(tracks);
+    try {
+      if (audio != null) await _player.setAudioTrack(audio);
+    } catch (_) {
+      // The next file default is valid when a requested match is unavailable.
+    }
+    try {
+      if (subtitle != null && mounted && !_leaving) {
+        await _player.setSubtitleTrack(subtitle);
+      }
+    } catch (_) {
+      // Do not block starting the next episode.
+    }
+  }
+
+  bool get _autoplayAtEnd =>
+      mounted &&
+      !_leaving &&
+      !_background &&
+      !widget.hdr10Trial &&
+      widget.item.type == 'Episode' &&
+      _opened &&
+      _player.state.duration > Duration.zero &&
+      !_advancing &&
+      !_retrying &&
+      !_waitingForConnection &&
+      _error == null &&
+      MobileEpisodeAutoplay.atNaturalEnd(
+        completed: _player.state.completed,
+        healthy: _startupRecovery.decoded,
+        position: _position,
+        duration:
+            _player.state.duration + (_source?.timelineOffset ?? Duration.zero),
+      );
+
+  Future<void> _offerNextEpisode() async {
+    final series = widget.item.seriesId;
+    if (!_autoplayAtEnd ||
+        series == null ||
+        series.isEmpty ||
+        _nextEpisode != null) {
+      return;
+    }
+    final request = ++_nextEpoch;
+    final List<JellyfinItem> episodes;
+    try {
+      episodes = await widget.api.fetchSeriesEpisodes(series);
+    } catch (_) {
+      return;
+    }
+    if (request != _nextEpoch || !_autoplayAtEnd) return;
+    final next = MobileEpisodeAutoplay.next(widget.item, episodes);
+    final surface = _playbackSurface;
+    if (next == null ||
+        surface == null ||
+        !surface.mounted ||
+        ModalRoute.of(surface)?.isCurrent != true) {
+      return;
+    }
+    setState(() {
+      _nextEpisode = next;
+      _nextSeconds = MobileEpisodeAutoplay.countdown;
+    });
+    bool canAdvance() {
+      final currentSurface = _playbackSurface;
+      return _autoplayAtEnd &&
+          currentSurface != null &&
+          currentSurface.mounted &&
+          ModalRoute.of(currentSurface)?.isCurrent == true;
+    }
+
+    _nextTimer = MobileEpisodeAutoplay.startCountdown(
+      current: canAdvance,
+      tick: (seconds) => setState(() => _nextSeconds = seconds),
+      cancelled: _cancelAutoplay,
+      finished: () {
+        final currentSurface = _playbackSurface;
+        if (currentSurface != null && canAdvance()) {
+          unawaited(_advanceEpisode(currentSurface, next));
+        } else {
+          _cancelAutoplay();
+        }
+      },
+    );
+  }
+
+  void _cancelAutoplay({bool rebuild = true}) {
+    _nextEpoch++;
+    _nextTimer?.cancel();
+    _nextTimer = null;
+    if (_nextEpisode == null) return;
+    if (rebuild && mounted) {
+      setState(() => _nextEpisode = null);
+    } else {
+      _nextEpisode = null;
+    }
+  }
+
   Future<void> _chooseEpisode(BuildContext surface) async {
     final id = widget.item.seriesId;
     if (!_canUseTools || id == null || id.isEmpty) return;
-    final fullscreen = isFullscreen(surface);
+    _cancelAutoplay();
     final next = await showMobileEpisodes(
       surface,
       episodes: widget.api.fetchSeriesEpisodes(id),
       activeId: widget.item.id,
     );
-    if (next == null || !_canUseTools || next.id == widget.item.id) return;
-    if (fullscreen && surface.mounted) await exitFullscreen(surface);
-    if (!_canUseTools) return;
+    if (next == null || !surface.mounted || !_canUseTools) return;
+    await _advanceEpisode(surface, next);
+  }
+
+  void _restoreJointFullscreen() {
+    if (!widget.startFullscreen || widget.hdr10Trial || _restoredFullscreen) {
+      return;
+    }
+    _restoredFullscreen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final surface = _playbackSurface;
+      if (!_canUseTools ||
+          _background ||
+          surface == null ||
+          !surface.mounted ||
+          ModalRoute.of(surface)?.isCurrent != true ||
+          isFullscreen(surface)) {
+        return;
+      }
+      unawaited(enterFullscreen(surface).catchError((Object _) {}));
+    });
+  }
+
+  Future<void> _advanceEpisode(BuildContext surface, JellyfinItem next) async {
+    if (_advancing ||
+        !surface.mounted ||
+        !_canUseTools ||
+        next.id == widget.item.id) {
+      return;
+    }
+    _advancing = true;
+    final keepFullscreen = isFullscreen(surface);
+    _cancelAutoplay();
+    try {
+      if (keepFullscreen) await exitFullscreen(surface);
+    } catch (_) {
+      _advancing = false;
+      return;
+    }
+    if (!_canUseTools || _background) {
+      _advancing = false;
+      return;
+    }
     final settled = _leave();
     await settled.timeout(MobilePlaybackExit.gracePeriod, onTimeout: () {});
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.of(context).pop(MobilePlaybackExitResult(settled, next: next));
+      Navigator.of(context).pop(MobilePlaybackExitResult(
+        settled,
+        next: next,
+        episodeTracks: _episodeTracks,
+        continueFullscreen: keepFullscreen,
+      ));
     }
   }
 
@@ -750,14 +949,29 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         available: () => _player.state.tracks,
         selected: () => _player.state.track,
         selectAudio: (track) async {
-          if (mounted && !_leaving) await _player.setAudioTrack(track);
+          if (mounted && !_leaving) {
+            await _player.setAudioTrack(track);
+            if (mounted && !_leaving) {
+              _episodeTracks = _episodeTracks.withAudio(track);
+            }
+          }
         },
-        selectSubtitle: _subtitles.useEmbedded,
+        selectSubtitle: (track) async {
+          await _subtitles.useEmbedded(track);
+          if (mounted && !_leaving) {
+            _episodeTracks = _episodeTracks.withSubtitle(track);
+          }
+        },
         secondary: _originalTimeline ? _secondary : null,
         serverSubtitles: _externalSubtitles,
         activeServerSubtitle: () => _subtitles.external,
-        selectServerSubtitle: (subtitle) =>
-            _subtitles.useServer(subtitle, widget.api.downloadSubtitle),
+        selectServerSubtitle: (subtitle) async {
+          await _subtitles.useServer(subtitle, widget.api.downloadSubtitle);
+          if (mounted && !_leaving && _subtitles.external == subtitle) {
+            // Server attachments have file-specific identifiers; don't reuse one.
+            _episodeTracks = _episodeTracks.withSubtitle(SubtitleTrack.auto());
+          }
+        },
       );
 
   @override
@@ -774,43 +988,57 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                 subtitleViewConfiguration:
                     const SubtitleViewConfiguration(visible: false),
                 controls: (_) => Builder(
-                  builder: (surface) => MobileVideoChrome(
-                    player: _player,
-                    title: widget.item.name,
-                    eyebrow: widget.hdr10Trial
-                        ? 'HDR10 原片试播 · 屏幕输出未验证'
-                        : widget.item.type == 'Episode'
-                            ? [widget.item.seriesName, widget.item.subtitle]
-                                .whereType<String>()
-                                .join('  ·  ')
-                            : widget.item.subtitle,
-                    ready: _canUseTools,
-                    fullscreen: isFullscreen(surface),
-                    back: () {
-                      if (isFullscreen(surface)) {
-                        unawaited(exitFullscreen(surface));
-                      } else {
-                        unawaited(Navigator.of(surface).maybePop());
-                      }
-                    },
-                    toggleFullscreen: () =>
-                        unawaited(toggleFullscreen(surface)),
-                    activeSegment: _activeSegment,
-                    secondaryText: _secondary?.text,
-                    loadPreview: _originalTimeline ? _loadTrickplay : null,
-                    tools: [
-                      if (!widget.hdr10Trial &&
-                          widget.item.seriesId?.isNotEmpty == true)
-                        IconButton(
-                          tooltip: '选集',
-                          icon: const Icon(Icons.playlist_play_rounded),
-                          onPressed: () => unawaited(_chooseEpisode(surface)),
+                  builder: (surface) {
+                    _playbackSurface = surface;
+                    return Stack(fit: StackFit.expand, children: [
+                      MobileVideoChrome(
+                        player: _player,
+                        title: widget.item.name,
+                        eyebrow: widget.hdr10Trial
+                            ? 'HDR10 原片试播 · 屏幕输出未验证'
+                            : widget.item.type == 'Episode'
+                                ? [widget.item.seriesName, widget.item.subtitle]
+                                    .whereType<String>()
+                                    .join('  ·  ')
+                                : widget.item.subtitle,
+                        ready: _canUseTools,
+                        fullscreen: isFullscreen(surface),
+                        back: () {
+                          if (isFullscreen(surface)) {
+                            unawaited(exitFullscreen(surface));
+                          } else {
+                            unawaited(Navigator.of(surface).maybePop());
+                          }
+                        },
+                        toggleFullscreen: () =>
+                            unawaited(toggleFullscreen(surface)),
+                        activeSegment: _activeSegment,
+                        secondaryText: _secondary?.text,
+                        loadPreview: _originalTimeline ? _loadTrickplay : null,
+                        tools: [
+                          if (!widget.hdr10Trial &&
+                              widget.item.seriesId?.isNotEmpty == true)
+                            IconButton(
+                              tooltip: '选集',
+                              icon: const Icon(Icons.playlist_play_rounded),
+                              onPressed: () =>
+                                  unawaited(_chooseEpisode(surface)),
+                            ),
+                          _trackButton(MobileTrackKind.audio),
+                          _trackButton(MobileTrackKind.subtitle),
+                          _optionsButton(),
+                        ],
+                      ),
+                      if (_nextEpisode case final next?)
+                        MobileNextEpisodeOverlay(
+                          next: next,
+                          seconds: _nextSeconds,
+                          playNow: () =>
+                              unawaited(_advanceEpisode(surface, next)),
+                          cancel: _cancelAutoplay,
                         ),
-                      _trackButton(MobileTrackKind.audio),
-                      _trackButton(MobileTrackKind.subtitle),
-                      _optionsButton(),
-                    ],
-                  ),
+                    ]);
+                  },
                 ),
               ),
               if ((!_opened || _retrying || _startupRecovery.pending) &&

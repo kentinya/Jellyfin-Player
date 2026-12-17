@@ -8,6 +8,7 @@ import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_catalog.dart';
 import 'mobile_home.dart';
+import 'mobile_episode_autoplay.dart';
 import 'mobile_hdr_surface_page.dart';
 import 'mobile_music_page.dart';
 import 'mobile_playback_exit.dart';
@@ -532,8 +533,12 @@ class _LibraryState extends State<_Library> {
     if (!mounted) return;
     final navigator = Navigator.of(context);
     var target = item;
+    var episodeTracks = const MobileEpisodeTracks();
+    var continueFullscreen = false;
     while (mounted && navigator.mounted) {
       final playing = target;
+      final inheritedTracks = episodeTracks;
+      final resumeFullscreen = continueFullscreen;
       final exit = await navigator.push<MobilePlaybackExitResult>(
         MaterialPageRoute(
           builder: (context) =>
@@ -544,11 +549,15 @@ class _LibraryState extends State<_Library> {
                 sourceMode: mode,
                 highBitrateCache: highCache,
                 hdr10Trial: hdr10Trial,
+                episodeTracks: inheritedTracks,
+                startFullscreen: resumeFullscreen,
               ),
         ),
       );
       final next = exit?.next;
       if (!hdr10Trial && next != null && next.id != playing.id) {
+        episodeTracks = exit?.episodeTracks ?? const MobileEpisodeTracks();
+        continueFullscreen = exit?.continueFullscreen == true;
         target = next;
         continue;
       }

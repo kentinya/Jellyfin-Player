@@ -126,22 +126,9 @@ jobs:
           fi
           flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=APP_VERSION="$version"
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          apksigner="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -1)"
-          test -x "$apksigner"
           apk=build/app/outputs/flutter-apk/app-release.apk
-          certs="$("$apksigner" verify --verbose --print-certs "$apk")"
-          test "$(printf '%s\n' "$certs" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')" = "$expected"
-          if printf '%s\n' "$certs" | grep -Eq '^Signer #[0-9]+ certificate DN: .*CN=Android Debug'; then
-            echo "Production APK used a debug certificate"
-            exit 1
-          fi
-          aapt="$(dirname "$apksigner")/aapt"
-          badging="$("$aapt" dump badging "$apk")"
-          printf '%s\n' "$badging" | grep -F "package: name='app.jellyfincinema.jellyfin_cinema_mobile.stable' versionCode='$version_code' versionName='$version'"
-          if grep -Fq 'application-debuggable' <<< "$badging"; then
-            echo "Production APK is debuggable"
-            exit 1
-          fi
+          python3 tool/verify-release-apk.py --sdk "$sdk" --apk "$apk" \
+            --expected-sha256 "$expected" --version "$version" --version-code "$version_code"
           mkdir -p build/android-release
           cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64.apk"
           (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)

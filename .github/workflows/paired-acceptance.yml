@@ -1,0 +1,249 @@
+name: Build both v1.1.0 acceptance packages
+on:
+  push:
+    branches: [verify/paired-acceptance]
+    paths: ['.github/workflows/paired-acceptance.yml', 'tool/paired_acceptance.py']
+permissions:
+  contents: read
+env:
+  FLUTTER_VERSION: '3.47.9'
+jobs:
+  prepare:
+    if: github.repository == 'kentinya/Jellyfin-Player' && github.ref == 'refs/heads/verify/paired-acceptance'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      draft: ${{ steps.draft.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Open non-public acceptance draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tool/paired_acceptance.py create
+  windows:
+    needs: prepare
+    runs-on: windows-2025-vs2026
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Ensure unzip is available for Flutter SDK setup
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            choco install unzip --yes --no-progress --version=6.0.0.20250209
+          fi
+          command -v unzip
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress --version=6.7.1
+      - name: Analyze, test, and compile Windows Release
+        shell: pwsh
+        run: ./tool/check_windows.ps1
+      - name: Build portable ZIP and setup EXE
+        shell: pwsh
+        run: ./tool/package_windows.ps1 -RequireInstaller
+      - name: Verify package hashes
+        shell: pwsh
+        run: ./tool/verify_release.ps1
+      - name: Verify Windows distributable contents
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tool -p test_verify_windows_bundle.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tool/verify_windows_bundle.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke-test Windows install and uninstall
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          python -m unittest discover -s tool -p test_smoke_windows_installer.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tool/smoke_windows_installer.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify upgrade from published Windows v1.0.2
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'jellyfin-baseline-1.0.2'
+          New-Item -ItemType Directory -Force $base | Out-Null
+          $name = 'Jellyfin-Cinema-1.0.2-Windows-x64-Setup.exe'
+          curl.exe --fail --silent --show-error --location --retry 2 --max-time 90 "https://github.com/kentinya/Jellyfin-Player/releases/download/v1.0.2/$name" -o (Join-Path $base $name)
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to fetch the published upgrade baseline' }
+          Set-Content -LiteralPath (Join-Path $base 'SHA256SUMS.txt') -Encoding ascii -Value "72e6aeff4b3580f4d6a453ac7711aa1f3db83ab1d49b0f7b754b0b7238994bb2  $name"
+          python -m unittest discover -s tool -p test_smoke_windows_upgrade.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tool/smoke_windows_upgrade.py --baseline $base --baseline-name $name
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stage source matching the actual libmpv DLL
+        shell: pwsh
+        run: ./tool/stage_windows_native_source.ps1 -Version '1.1.0'
+      - name: Attach Windows files only to the restricted draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DRAFT: ${{ needs.prepare.outputs.draft }}
+        run: python tool/paired_acceptance.py upload-windows
+  android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.47.9"
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+      - name: Build ARM64 Media3 software audio decoder
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ndk="$sdk/ndk/27.3.13750724"
+          if ! test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            test -n "$manager" || { echo "Android SDK command-line tools not found in $sdk"; exit 1; }
+            "$manager" --sdk_root="$sdk" "ndk;27.3.13750724"
+          fi
+          bash tool/build-media3-audio.sh "$ndk" "$RUNNER_TEMP/media3-audio"
+      - name: Include application and runtime notices
+        run: |
+          cp ../LICENSE build/media3-audio/assets/licenses/Jellyfin-Cinema-GPL-3.0.txt
+          cp android/ANDROID_NATIVE_NOTICES.md build/media3-audio/assets/licenses/Android-Native-Notices.md
+          archive="$RUNNER_TEMP/cinema-mediakit-native-licenses.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            'https://github.com/immuch360/libmpv-builds/releases/download/libmpv-android-20261112-1/libmpv-android-20261112-1-licenses.tar.gz' -o "$archive"
+          echo "897d7d9dd838105038810e8a0aff69f59fb6cc9a2d639349819e445a0e00cfb9  $archive" | sha256sum --check
+          tar -xzf "$archive" --no-same-owner -C build/media3-audio/assets/licenses
+      - name: Build and verify signed ARM64 release
+        env:
+          DISPOSABLE_SIGNING: 'false'
+          PRODUCTION_SIGNING_SMOKE: 'false'
+          RELEASE_TAG: v1.1.0
+          SIGNER_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ "$DISPOSABLE_SIGNING" == true || "$PRODUCTION_SIGNING_SMOKE" == true ]]; then
+            RELEASE_TAG="v$(sed -nE 's/^version: ([^+ ]+)\+[0-9]+$/\1/p' pubspec.yaml)"
+          fi
+          [[ "$RELEASE_TAG" =~ ^v([1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || { echo "Expected vMAJOR.MINOR.PATCH"; exit 1; }
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          version="${RELEASE_TAG#v}"
+          version_code=$((major * 1000000 + minor * 1000 + patch))
+          test "$(sed -nE 's/^version: ([^+ ]+)\+[0-9]+$/\1/p' pubspec.yaml)" = "$version"
+          umask 077
+          export ANDROID_KEYSTORE_PATH
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/cinema-android-signing.XXXXXX")"
+          ANDROID_KEYSTORE_PATH="$signing_dir/release.p12"
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          if [[ "$DISPOSABLE_SIGNING" == true ]]; then
+            export ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+            export ANDROID_KEY_ALIAS=ci-test
+            export ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            keytool -genkeypair -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 \
+              -dname 'CN=Cinema CI Disposable' -keystore "$ANDROID_KEYSTORE_PATH" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD -noprompt
+            keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -keystore "$ANDROID_KEYSTORE_PATH" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD -file "$signing_dir/public.der"
+            expected="$(sha256sum "$signing_dir/public.der" | cut -d' ' -f1)"
+          else
+            expected="$(printf '%s' "$SIGNER_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "Missing or invalid production signer fingerprint"; exit 1; }
+            : "${ANDROID_KEYSTORE_BASE64:?Missing Android keystore}" "${ANDROID_KEYSTORE_PASSWORD:?Missing Android keystore password}" "${ANDROID_KEY_ALIAS:?Missing Android key alias}" "${ANDROID_KEY_PASSWORD:?Missing Android key password}"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+            unset ANDROID_KEYSTORE_BASE64
+          fi
+          flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=APP_VERSION="$version"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          python3 tool/verify-release-apk.py --sdk "$sdk" --apk "$apk" \
+            --expected-sha256 "$expected" --version "$version" --version-code "$version_code"
+          mkdir -p build/android-release
+          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64.apk"
+          (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
+      - name: Verify APK and native libraries
+        env:
+          APK_MODE: release
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, struct, zipfile
+          with zipfile.ZipFile('build/app/outputs/flutter-apk/app-' + os.environ['APK_MODE'] + '.apk') as apk:
+              assert 'AndroidManifest.xml' in apk.namelist()
+              assert 'lib/arm64-v8a/libffmpegJNI.so' in apk.namelist(), 'Missing Media3 software audio decoder'
+              assert any(name.endswith('licenses/ffmpeg-LGPL-2.1.txt') for name in apk.namelist())
+              data = apk.read('lib/arm64-v8a/libffmpegJNI.so')
+              assert data[:6] == b'\x7fELF\x02\x01' and struct.unpack_from('<H', data, 18)[0] == 183
+              phoff, = struct.unpack_from('<Q', data, 32)
+              entry_size, count = struct.unpack_from('<HH', data, 54)
+              segments = [struct.unpack_from('<IIQQQQQQ', data, phoff + i * entry_size) for i in range(count)]
+              aligns = [s[-1] for s in segments if s[0] == 1]  # PT_LOAD
+              assert aligns and min(aligns) >= 16384, 'FFmpeg JNI must support 16 KiB pages'
+              native_pins = {
+                  'libmpv.so': 'adf83fde58a9f6751ce6e83b9b187f651425d53ec0e20da04deb8dfb4aa775e1',
+                  'libmediakitandroidhelper.so': 'ab55b1d34665dba8fa7a451e82c466ee71b9698e7da6c9a3cb68a7c0ee7610d4',
+              }
+              for name, sha256 in native_pins.items():
+                  assert hashlib.sha256(apk.read('lib/arm64-v8a/' + name)).hexdigest() == sha256, name
+              assert data == open('build/media3-audio/jniLibs/arm64-v8a/libffmpegJNI.so', 'rb').read()
+              for document in ['Jellyfin-Cinema-GPL-3.0.txt', 'Android-Native-Notices.md']:
+                  assert 'assets/licenses/' + document in apk.namelist(), document
+          PY
+          if [ "$APK_MODE" = debug ]; then
+            sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
+          fi
+      - name: Stage matched Android native source
+        env:
+          RELEASE_TAG: v1.1.0
+        run: |
+          version="${RELEASE_TAG#v}"
+          bash tool/stage-android-native-source.sh "$RUNNER_TEMP/media3-audio/corresponding-source" \
+            "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Native-Source.tar.gz"
+          (cd build/android-release && sha256sum -- *.apk *-Native-Source.tar.gz > SHA256SUMS-Android.txt)
+      - name: Attach signed APK and its source only to the restricted draft
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DRAFT: ${{ needs.prepare.outputs.draft }}
+        run: python3 tool/paired_acceptance.py upload-android
+  verify-pair:
+    needs: [prepare, windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify both platform sets, leave draft unpublished
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DRAFT: ${{ needs.prepare.outputs.draft }}
+        run: python3 tool/paired_acceptance.py verify

@@ -9,6 +9,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'mobile_video_options.dart';
+import 'mobile_video_gestures.dart';
 
 const _ink = Color(0xFFF3F5FA);
 const _muted = Color(0xFFB8C2D3);
@@ -29,6 +30,8 @@ class MobileVideoChrome extends StatefulWidget {
     this.eyebrow,
     this.pictureInPicture = false,
     this.enterPictureInPicture,
+    this.gestureLevels,
+    this.gestureCurrent,
     this.loadPreview,
     this.secondaryText,
     this.hideAfter = const Duration(seconds: 4),
@@ -39,6 +42,8 @@ class MobileVideoChrome extends StatefulWidget {
   final String? eyebrow;
   final bool ready, fullscreen, pictureInPicture;
   final VoidCallback? enterPictureInPicture;
+  final VideoGestureLevels? gestureLevels;
+  final bool Function()? gestureCurrent;
   final VoidCallback back, toggleFullscreen;
   final List<Widget> tools;
   final VideoSegment? Function() activeSegment;
@@ -190,6 +195,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
           // attach the controls to the fitted frame instead of the device seam.
           final portrait = width < 720 && height > width && !widget.fullscreen;
           final imageHeight = math.min(height, width / _aspect);
+          final imageWidth = math.min(width, height * _aspect);
           final frameTop = (height - imageHeight) / 2;
           final frameBottom = height - frameTop;
           final top = portrait
@@ -242,10 +248,20 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
             clipBehavior: Clip.none,
             children: [
               Positioned.fill(
-                child: GestureDetector(
-                  key: const ValueKey('video-chrome-surface'),
-                  behavior: HitTestBehavior.opaque,
+                child: MobileVideoGestureSurface(
+                  frame: Rect.fromLTWH(
+                    (width - imageWidth) / 2,
+                    frameTop,
+                    imageWidth,
+                    imageHeight,
+                  ),
+                  enabled: widget.ready && widget.gestureCurrent != null,
+                  current: widget.gestureCurrent,
                   onTap: _toggle,
+                  position: () => _position,
+                  duration: () => _duration,
+                  seek: _seek,
+                  levels: widget.gestureLevels,
                 ),
               ),
               Positioned.fill(

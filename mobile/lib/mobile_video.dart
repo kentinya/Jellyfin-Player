@@ -1,6 +1,7 @@
 import 'dart:async';
 
 // ignore: deprecated_member_use
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/playback_reporter.dart';
@@ -31,6 +32,7 @@ import 'mobile_video_options.dart';
 import 'mobile_video_cache.dart';
 import 'mobile_video_chrome.dart';
 import 'mobile_video_pip.dart';
+import 'mobile_video_gestures.dart';
 
 // Keep the conservative/default profile available to the Android baseline test.
 final mobileVideoProfile = androidSourceProfile(MobileSourceMode.originalOnly);
@@ -140,6 +142,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   bool get _leaving => _exitReport != null;
   MobileVideoPip? _pip;
   bool _pipSupported = false;
+  AndroidVideoGestureLevels? _gestureLevels;
+  bool get _gesturesCurrent =>
+      _canUseTools && !_background && !(_pip?.blocksAutoplay ?? false);
 
   Future<void> _probePip() async {
     final pip = _pip;
@@ -165,6 +170,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (!aspect.isFinite || aspect <= 0) aspect = 16 / 9;
     if (((params.rotate ?? 0) % 180).abs() == 90) aspect = 1 / aspect;
     _cancelAutoplay();
+    unawaited(_gestureLevels?.restore());
     final entered = await pip.enter(
       aspect: aspect,
       playing: _player.state.playing,
@@ -187,6 +193,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (!widget.hdr10Trial) {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        _gestureLevels =
+            AndroidVideoGestureLevels(current: () => _gesturesCurrent);
+      }
       _pip = MobileVideoPip(
         onBackground: _pauseInBackground,
         onVisible: () => _background = false,
@@ -605,6 +615,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   void _pauseInBackground() {
     if (!mounted || _leaving || _background) return;
     _background = true;
+    unawaited(_gestureLevels?.restore());
     _cancelAutoplay();
     if (_waitingForConnection) _clearConnectionWait();
     _retryDelay?.cancel();
@@ -615,6 +626,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void> _finish() {
     final previous = _exitReport;
     if (previous != null) return previous;
+    unawaited(_gestureLevels?.restore());
     _heartbeat?.cancel();
     _cancelAutoplay(rebuild: false);
     _networkWaitDeadline?.cancel();
@@ -1079,6 +1091,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                             ready: _canUseTools,
                             fullscreen: isFullscreen(surface),
                             pictureInPicture: compact,
+                            gestureLevels: _gestureLevels,
+                            gestureCurrent: _gestureLevels == null
+                                ? null
+                                : () =>
+                                    _gesturesCurrent &&
+                                    surface.mounted &&
+                                    ModalRoute.of(surface)?.isCurrent == true,
                             enterPictureInPicture: _pipSupported &&
                                     _canUseTools &&
                                     _startupRecovery.decoded

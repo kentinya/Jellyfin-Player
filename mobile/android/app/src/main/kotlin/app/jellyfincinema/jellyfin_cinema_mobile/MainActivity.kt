@@ -17,9 +17,11 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var videoPip: VideoPictureInPicture? = null
+    private var videoLevels: VideoGestureLevels? = null
 
     override fun onPictureInPictureModeChanged(active: Boolean, configuration: Configuration) {
         super.onPictureInPictureModeChanged(active, configuration)
+        if (active) videoLevels?.restoreBrightness()
         videoPip?.modeChanged(active)
     }
 
@@ -29,6 +31,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
+        videoLevels?.restoreBrightness()
         videoPip?.activityStopped()
         super.onStop()
     }
@@ -127,6 +130,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         videoPip = VideoPictureInPicture(this, flutterEngine.dartExecutor.binaryMessenger)
+        videoLevels = VideoGestureLevels(this, flutterEngine.dartExecutor.binaryMessenger)
         MusicSystemBridge.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "app.jellyfincinema/hdr_native_surface",
@@ -211,6 +215,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        videoLevels?.dispose()
+        videoLevels = null
         videoPip?.dispose()
         videoPip = null
         MusicSystemBridge.unbind(flutterEngine.dartExecutor.binaryMessenger)

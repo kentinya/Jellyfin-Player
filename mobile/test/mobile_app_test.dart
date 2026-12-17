@@ -117,7 +117,7 @@ class _Sessions implements SessionStore {
 }
 
 void main() {
-  test('Android preview requires HTTPS and does not advertise HDR', () {
+  test('Android requires HTTPS and its baseline profile remains SDR', () {
     expect(mobileServer('https://example.test/jellyfin').path, '/jellyfin');
     expect(
         () => mobileServer('http://internal.test:8096'), throwsFormatException);
@@ -187,7 +187,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('HDR10 trial is a separate action with an explicit cancel',
+  testWidgets('normal preview has one play entry and does not show the HDR lab',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
@@ -203,20 +203,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('mobile-item-m')).first);
     await tester.pumpAndSettle();
-    final trial = find.text('HDR10 试播');
-    expect(trial, findsOneWidget);
-    expect(find.text('播放'), findsOneWidget);
-    await tester.ensureVisible(trial);
-    await tester.tap(trial);
+    expect(find.text('HDR10 试播'), findsNothing);
+    final play = find.text('播放');
+    expect(play, findsOneWidget);
+    await tester.ensureVisible(play);
+    await tester.tap(play);
     await tester.pumpAndSettle();
-    expect(find.text('HDR10 原片试播'), findsOneWidget);
-    expect(find.text('开始试播'), findsOneWidget);
-    expect(find.text('原生显示试播'), findsOneWidget);
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-    expect(find.text('HDR10 原片试播'), findsNothing);
-    expect(find.text('Playing m'), findsNothing);
-    expect(trial, findsOneWidget);
+    expect(find.text('Playing m'), findsOneWidget);
   });
 
   for (final multiple in [false, true]) {

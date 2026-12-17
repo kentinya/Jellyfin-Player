@@ -183,7 +183,7 @@ void main() {
     expect(capabilities.checked, isEmpty);
   });
 
-  test('a server-only encode cannot be opened, normal mode still blocks HDR',
+  test('a trial cannot open server encode and the unprobed selector blocks HDR',
       () async {
     final requests = <(Uri, Map<String, dynamic>)>[];
     final api = _api([_plan('no-direct', direct: false)], requests);

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
+import 'package:jellyfin_cinema_mobile/mobile_hdr10_trial.dart';
 import 'package:jellyfin_cinema_mobile/mobile_device_audio.dart';
 import 'package:jellyfin_cinema_mobile/mobile_device_video.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
@@ -151,6 +152,49 @@ Map<String, Object?> _extra(
       ],
     };
 
+class _HdrCaps implements MobileHdr10Capabilities {
+  _HdrCaps({this.display = const [true, true], this.decoder = true});
+  final List<bool> display;
+  final bool decoder;
+  final checked = <MediaTrackInfo>[];
+  int displays = 0;
+
+  @override
+  Future<bool> displaySupportsHdr10() async =>
+      display[displays++ % display.length];
+
+  @override
+  Future<bool> supportsHdr10Video(MediaTrackInfo video) async {
+    checked.add(video);
+    return decoder;
+  }
+}
+
+Map<String, Object?> _hdr({String range = 'HDR10', String? serverPath}) => {
+      'Id': 'hdr-edition',
+      'Container': 'mkv',
+      'SupportsDirectPlay': true,
+      if (serverPath != null) 'TranscodingUrl': serverPath,
+      'TranscodingSubProtocol': 'hls',
+      'Bitrate': 21000000,
+      'MediaStreams': [
+        {
+          'Type': 'Video',
+          'Codec': 'hevc',
+          'Profile': 'Main 10',
+          'BitDepth': 10,
+          'Width': 3840,
+          'Height': 2160,
+          'AverageFrameRate': 23.976,
+          'VideoRangeType': range,
+          'ColorTransfer': 'smpte2084',
+          'ColorPrimaries': 'bt2020',
+          if (range.contains('DOVI')) 'DvProfile': 8,
+        },
+        {'Type': 'Audio', 'Codec': 'aac', 'Index': 1},
+      ],
+    };
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('strict originality will not open a static DirectStream or encode', () {
@@ -171,6 +215,99 @@ void main() {
       throwsA(isA<JellyfinApiException>()),
     );
   });
+
+  test(
+      'normal HDR10 direct play honors resume when screen and exact stream pass',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final hdr = _HdrCaps();
+    final selected = await negotiateMobileSource(
+      _negotiator(requests, (_) => [_hdr()]),
+      _movie,
+      capabilities: _Caps({'main 10'}),
+      hdr10: hdr,
+    );
+    expect(requests, hasLength(1));
+    expect(requests.single['DeviceProfile']['Name'], contains('HDR10'));
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(hdr.checked.single.width, 3840);
+    expect(hdr.checked.single.frameRate, 23.976);
+    expect(hdr.displays, 2);
+    expect(selected.delivery, VideoDelivery.directPlay);
+    expect(selected.plan.isHdr, isTrue);
+    expect(selected.engineStart, _resume);
+    expect(selected.timelineOffset, Duration.zero);
+  });
+
+  for (final capability in [
+    _HdrCaps(display: [false]),
+    _HdrCaps(decoder: false),
+    _HdrCaps(display: [true, false]),
+  ]) {
+    test(
+        'unverified HDR capability blocks direct play without enabling server transcode ${capability.display}/${capability.decoder}',
+        () async {
+      final requests = <Map<String, dynamic>>[];
+      await expectLater(
+        negotiateMobileSource(
+          _negotiator(requests, (_) => [_hdr()]),
+          _movie,
+          capabilities: _Caps({'main 10'}),
+          hdr10: capability,
+        ),
+        throwsA(isA<JellyfinApiException>()),
+      );
+      expect(requests, hasLength(1));
+      expect(requests.single['EnableTranscoding'], isFalse);
+    });
+  }
+
+  test(
+      'original preferred falls to negotiated video compatibility, not a purported HDR copy',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final selected = await negotiateMobileSource(
+      _negotiator(
+          requests,
+          (request) => [
+                if (requests.length == 1)
+                  _hdr(
+                      serverPath:
+                          '/Videos/movie/master.m3u8?VideoCodec=copy&AudioCodec=copy')
+                else
+                  _hdr(
+                      serverPath:
+                          '/Videos/movie/master.m3u8?VideoCodec=h264&AllowVideoStreamCopy=false'),
+              ]),
+      _movie,
+      capabilities: _Caps({'main 10'}),
+      hdr10: _HdrCaps(decoder: false),
+      mode: MobileSourceMode.originalPreferred,
+    );
+    expect(requests, hasLength(2));
+    expect(requests.last['AllowVideoStreamCopy'], isFalse);
+    expect(selected.delivery, VideoDelivery.videoTranscode);
+    expect(selected.serverPath, isTrue);
+    expect(selected.engineStart, _resume);
+  });
+
+  for (final range in ['DOVIWithHDR10', 'HDR10Plus', 'HLG']) {
+    test('$range cannot borrow plain HDR10 permission', () async {
+      final requests = <Map<String, dynamic>>[];
+      final caps = _HdrCaps();
+      await expectLater(
+        negotiateMobileSource(
+          _negotiator(requests, (_) => [_hdr(range: range)]),
+          _movie,
+          capabilities: _Caps({'main 10'}),
+          hdr10: caps,
+        ),
+        throwsA(isA<JellyfinApiException>()),
+      );
+      expect(caps.checked, isEmpty);
+      expect(requests.single['EnableTranscoding'], isFalse);
+    });
+  }
 
   test(
     'original mode prefers actual direct play over earlier server streams',

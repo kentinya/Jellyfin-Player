@@ -7,7 +7,7 @@ import 'mobile_hdr10_trial.dart';
 
 /// A choice for the next opening only. Never modifies Jellyfin configuration.
 enum MobileSourceMode {
-  originalOnly('强制原画', '仅播放服务器确认可以直放的原片'),
+  originalOnly('强制原画', '只直放兼容原片，不让服务器转换'),
   originalPreferred('原画优先', '优先直放；没有直放版本时可使用服务器提供的兼容流'),
   smooth('流畅优先', '按 12 Mbps 协商，可使用服务器提供的兼容流');
 
@@ -18,17 +18,20 @@ enum MobileSourceMode {
   int? get maxStreamingBitrate => this == smooth ? 12000000 : null;
 }
 
-/// libmpv supplies the audio capabilities for this build. HEVC is
-/// added only for SDR profiles detected on this Android device.
+/// Advertise only detected capabilities. Admission of each HDR10 file also
+/// checks its exact decoder requirements after Jellyfin's response.
 Map<String, Object?> androidSourceProfile(
   MobileSourceMode mode, {
   Set<String> hevcProfiles = const {},
   Set<String> extraVideoModes = const {},
   MobileAudioCapabilities audio = const MobileAudioCapabilities.baseline(),
   bool preserveHevcForAudioFallback = false,
+  bool allowHdr10 = false,
 }) =>
     {
-      'Name': 'Jellyfin Cinema Android · SDR',
+      'Name': allowHdr10
+          ? 'Jellyfin Cinema Android · HDR10'
+          : 'Jellyfin Cinema Android · SDR',
       if (mode.maxStreamingBitrate case final cap?) ...{
         'MaxStreamingBitrate': cap,
         'MaxStaticBitrate': cap,
@@ -75,7 +78,15 @@ Map<String, Object?> androidSourceProfile(
             'Type': 'Video',
             'Codec': 'hevc',
             'Conditions': [
-              _sdrCondition,
+              if (allowHdr10)
+                const {
+                  'Condition': 'EqualsAny',
+                  'Property': 'VideoRangeType',
+                  'Value': 'SDR|HDR10',
+                  'IsRequired': true,
+                }
+              else
+                _sdrCondition,
               {
                 'Condition': 'EqualsAny',
                 'Property': 'VideoProfile',
@@ -315,6 +326,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   JellyfinApi api,
   JellyfinItem item, {
   MobileSourceMode mode = MobileSourceMode.originalOnly,
+  MobileHdr10Capabilities hdr10 = const AndroidHdr10Capabilities(),
   MobileVideoCapabilities capabilities = const AndroidVideoCapabilities(),
   MobileExtraVideoCapabilities extraVideo =
       const AndroidExtraVideoCapabilities(),
@@ -323,7 +335,15 @@ Future<MobileVideoSource> negotiateMobileSource(
   final videoCaps =
       await (capabilities.hevcProfiles(), extraVideo.modes()).wait;
   final (profiles, extraModes) = videoCaps;
+  // Do not change the low-bandwidth preset. An HDR bitstream requiring
+  // conversion stays on the established compatibility profile.
+  final advertiseHdr10 = mode != MobileSourceMode.smooth &&
+      profiles.contains('main 10') &&
+      await hdr10.displaySupportsHdr10();
+
+  final hdr10Originals = <String>{};
   Future<bool> unsupportedVideo(PlaybackPlan plan) async {
+    if (plan.isHdr) return !hdr10Originals.contains(plan.mediaSourceId);
     for (final track in plan.tracks) {
       if (isHevcTrack(track) &&
           (!profiles.contains(hevcProfile(track)) ||
@@ -352,9 +372,36 @@ Future<MobileVideoSource> negotiateMobileSource(
     item,
     directPlayOnly: mode.directPlayOnly,
     maxStreamingBitrate: mode.maxStreamingBitrate,
-    deviceProfile: androidSourceProfile(mode,
-        hevcProfiles: profiles, extraVideoModes: extraModes, audio: audio),
+    deviceProfile: androidSourceProfile(
+      mode,
+      hevcProfiles: profiles,
+      extraVideoModes: extraModes,
+      audio: audio,
+      allowHdr10: advertiseHdr10,
+    ),
   );
+
+  if (advertiseHdr10) {
+    for (final plan in plans) {
+      final videos =
+          plan.tracks.where((track) => track.type == 'Video').toList();
+      final container = plan.container?.split(',').first.trim().toLowerCase();
+      if (plan.isHdr &&
+          plan.supportsDirectPlay &&
+          plan.directUrl != null &&
+          const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container) &&
+          videos.length == 1 &&
+          isHdr10TrialTrack(videos.single) &&
+          await hdr10.supportsHdr10Video(videos.single)) {
+        hdr10Originals.add(plan.mediaSourceId);
+      }
+    }
+    // A dock/display can change during server negotiation. Fail closed if
+    // the screen changed; never infer HDR output from source eligibility.
+    if (hdr10Originals.isNotEmpty && !await hdr10.displaySupportsHdr10()) {
+      hdr10Originals.clear();
+    }
+  }
 
   // A codec family in PlaybackInfo is not proof that the device can decode
   // this edition's profile, dimensions and frame rate.
@@ -376,6 +423,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       resumeAt: item.resumeAt,
       unsupportedVideoSources: unsupported,
       unsupportedAudioSources: audioUnsupported,
+      hdr10Originals: hdr10Originals,
     );
     if (selected.delivery == VideoDelivery.directPlay ||
         selected.delivery == VideoDelivery.remux ||
@@ -386,9 +434,13 @@ Future<MobileVideoSource> negotiateMobileSource(
     selectionError = error;
     if (unsupported.isEmpty && audioUnsupported.isEmpty) rethrow;
     if (mode.directPlayOnly) {
-      throw JellyfinApiException(unsupported.isNotEmpty
-          ? '强制原画：本机未确认支持该片源的视频规格。可换一个版本，或选择原画优先尝试兼容流。'
-          : '强制原画：本机不能解码该版本的音轨。可换一个版本，或选择原画优先尝试兼容流。');
+      final blockedHdr = plans.any(
+          (plan) => plan.isHdr && !hdr10Originals.contains(plan.mediaSourceId));
+      throw JellyfinApiException(blockedHdr
+          ? '强制原画：当前设备未确认支持此 HDR 片源，未请求转码。可换片源，或改用原画优先尝试兼容播放。'
+          : unsupported.isNotEmpty
+              ? '强制原画：本机未确认支持该片源的视频规格。可换一个版本，或选择原画优先尝试兼容流。'
+              : '强制原画：本机不能解码该版本的音轨。可换一个版本，或选择原画优先尝试兼容流。');
     }
   }
 
@@ -413,7 +465,9 @@ Future<MobileVideoSource> negotiateMobileSource(
       // Re-check fresh metadata if the server offered other editions.
       final rejectedVideo = {...unsupported};
       for (final plan in fallback) {
-        if (await unsupportedVideo(plan)) rejectedVideo.add(plan.mediaSourceId);
+        if (plan.isHdr || await unsupportedVideo(plan)) {
+          rejectedVideo.add(plan.mediaSourceId);
+        }
       }
       final withEncodedAudio = selectMobileSource(
         fallback,
@@ -459,6 +513,7 @@ MobileVideoSource selectMobileSource(
   Duration? resumeAt,
   Set<String> unsupportedVideoSources = const {},
   Set<String> unsupportedAudioSources = const {},
+  Set<String> hdr10Originals = const {},
   bool requireEncodedAudio = false,
 }) {
   MobileVideoSource? best;
@@ -482,7 +537,7 @@ MobileVideoSource selectMobileSource(
         canUseStatic &&
         plan.supportsDirectPlay &&
         direct != null &&
-        !plan.isHdr) {
+        (!plan.isHdr || hdr10Originals.contains(plan.mediaSourceId))) {
       return MobileVideoSource._(
         plan: plan,
         url: direct,
@@ -548,7 +603,7 @@ MobileVideoSource selectMobileSource(
   }
   if (best != null) return best;
   throw JellyfinApiException(switch (mode) {
-    MobileSourceMode.originalOnly => '强制原画：服务器没有返回可在安卓直放的 SDR 版本。',
+    MobileSourceMode.originalOnly => '强制原画：服务器没有返回可在当前安卓设备上直放的版本。',
     MobileSourceMode.originalPreferred => '服务器没有返回适合安卓的直放或兼容流，请检查片源及账号的转码权限。',
     MobileSourceMode.smooth => '服务器没有返回符合 12 Mbps 目标的安卓播放链接，可改用原画优先重试。',
   });

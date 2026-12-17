@@ -18,6 +18,8 @@ import 'mobile_search.dart';
 import 'mobile_video.dart';
 
 const mobileSplitWidth = 720.0;
+// Isolated A/B entry for explicitly enabled engineering builds only.
+const _hdrLab = bool.fromEnvironment('ENABLE_HDR_LAB');
 
 enum _HdrTrialPath { flutterTexture, nativeSurface }
 
@@ -470,7 +472,7 @@ class _LibraryState extends State<_Library> {
                       api: widget.api,
                       item: item,
                       play: _play,
-                      trial: _offerHdr10Trial),
+                      trial: _hdrLab ? _offerHdr10Trial : null),
                 )),
       ));
     }
@@ -483,7 +485,10 @@ class _LibraryState extends State<_Library> {
         splitWidth: mobileSplitWidth,
         library: _library,
         details: (item) => _Details(
-            api: widget.api, item: item, play: _play, trial: _offerHdr10Trial),
+            api: widget.api,
+            item: item,
+            play: _play,
+            trial: _hdrLab ? _offerHdr10Trial : null),
       ),
     )));
   }
@@ -724,7 +729,7 @@ class _LibraryState extends State<_Library> {
                                     api: widget.api,
                                     item: _selected!,
                                     play: _play,
-                                    trial: _offerHdr10Trial)),
+                                    trial: _hdrLab ? _offerHdr10Trial : null)),
                     ])
                   : content),
         );
@@ -788,7 +793,7 @@ class _Details extends StatefulWidget {
   final JellyfinApi api;
   final JellyfinItem item;
   final ValueChanged<JellyfinItem> play;
-  final ValueChanged<JellyfinItem> trial;
+  final ValueChanged<JellyfinItem>? trial;
 
   @override
   State<_Details> createState() => _DetailsState();
@@ -836,10 +841,11 @@ class _DetailsState extends State<_Details> {
                   icon: const Icon(Icons.play_arrow_rounded),
                   label: Text(item.hasResume ? '继续播放' : '播放'),
                 ),
-                OutlinedButton(
-                  onPressed: () => widget.trial(item),
-                  child: const Text('HDR10 试播'),
-                ),
+                if (widget.trial case final trial?)
+                  OutlinedButton(
+                    onPressed: () => trial(item),
+                    child: const Text('HDR10 试播'),
+                  ),
               ],
             ),
           ],
@@ -873,13 +879,16 @@ class _DetailsState extends State<_Details> {
                   title: Text(episode.name),
                   subtitle: Text(episode.subtitle),
                   onTap: () => widget.play(episode),
-                  trailing: PopupMenuButton<String>(
-                    tooltip: '剧集播放选项',
-                    onSelected: (_) => widget.trial(episode),
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'hdr10', child: Text('HDR10 试播')),
-                    ],
-                  ),
+                  trailing: widget.trial == null
+                      ? null
+                      : PopupMenuButton<String>(
+                          tooltip: '剧集播放选项',
+                          onSelected: (_) => widget.trial?.call(episode),
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                                value: 'hdr10', child: Text('HDR10 试播')),
+                          ],
+                        ),
                 );
               },
             );

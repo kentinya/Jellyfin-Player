@@ -6,10 +6,10 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-import '../lib/mobile_lan_http.dart';
-import '../lib/mobile_playback_session.dart';
-import '../lib/mobile_source_policy.dart';
-import '../lib/mobile_video_audio_focus.dart';
+import 'package:jellyfin_cinema_mobile/mobile_lan_http.dart';
+import 'package:jellyfin_cinema_mobile/mobile_playback_session.dart';
+import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
+import 'package:jellyfin_cinema_mobile/mobile_video_audio_focus.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();

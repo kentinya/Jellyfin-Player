@@ -38,6 +38,7 @@ import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import okhttp3.OkHttpClient
+import java.net.Proxy
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -64,6 +65,7 @@ private class DolbyMediaSurface(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
+    private val loopbackHttp = http.newBuilder().proxy(Proxy.NO_PROXY).build()
     private var expectedProfile: Int? = null
     private val textSelector = Media3DualTextSelector(context)
     private val captionWorker = Executors.newSingleThreadExecutor()
@@ -259,8 +261,16 @@ private class DolbyMediaSurface(
                     "open" -> {
                         val raw = call.argument<String>("uri") ?: error("No URI")
                         val url = Uri.parse(raw)
-                        require(url.scheme == "https" && !url.host.isNullOrEmpty() &&
+                        val relay = call.argument<Boolean>("lanRelay") == true
+                        if (relay) {
+                            require(url.scheme == "http" && url.host == "127.0.0.1" &&
+                                url.port in 1..65535 && url.userInfo == null &&
+                                url.encodedQuery == null && url.fragment == null &&
+                                Regex("^/media/[a-f0-9]{48}$").matches(url.encodedPath.orEmpty()))
+                        } else {
+                            require(url.scheme == "https" && !url.host.isNullOrEmpty() &&
                                 url.userInfo == null)
+                        }
                         expectedProfile = when (call.argument<Int>("dvProfile")) {
                             5 -> CodecProfileLevel.DolbyVisionProfileDvheStn
                             7 -> CodecProfileLevel.DolbyVisionProfileDvheDtb
@@ -268,7 +278,8 @@ private class DolbyMediaSurface(
                             else -> error("Unverified Dolby Vision profile")
                         }
                         val headers = call.argument<Map<String, String>>("headers") ?: emptyMap()
-                        val upstream = OkHttpDataSource.Factory(http)
+                        require(!relay || headers.isEmpty())
+                        val upstream = OkHttpDataSource.Factory(if (relay) loopbackHttp else http)
                             .setDefaultRequestProperties(headers)
                         val media = MediaItem.fromUri(url)
                         openGeneration++

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+
+import 'mobile_lan_http.dart';
 import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
@@ -128,8 +130,11 @@ class _MobileHdrSurfacePageState extends State<MobileHdrSurfacePage>
         return;
       }
       if (!_live) return;
+      final media = MobileLanMedia.resolve(widget.api, _source!.url, image: false);
+      if (media.relay) await protectLanMpv(_engine);
+      if (!_live) return;
       await _player.open(
-        Media(_source!.url.toString(), httpHeaders: widget.api.mediaHeaders),
+        Media(media.url.toString(), httpHeaders: media.headers),
       );
       final startup = Stopwatch()..start();
       while (_live && startup.elapsed < const Duration(seconds: 10)) {

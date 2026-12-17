@@ -110,11 +110,15 @@ class MobilePlaybackSession extends PlatformPlayer {
     required Duration start,
     required bool play,
     int? dolbyProfile,
+    bool lanRelay = false,
   }) =>
       open(
         Media(url.toString(),
             start: start,
-            extras: {if (dolbyProfile != null) 'dvProfile': dolbyProfile},
+            extras: {
+              if (dolbyProfile != null) 'dvProfile': dolbyProfile,
+              if (lanRelay) 'lanRelay': true,
+            },
             httpHeaders: headers),
         play: play,
       );

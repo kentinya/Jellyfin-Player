@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Android cannot express a user-approved runtime IP:port. This enables
+         the platform transport; MobileLanHttp enforces the exact private
+         origin, local-network identity, and no redirect before every request. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors><certificates src="system"/></trust-anchors>
+    </base-config>
+</network-security-config>

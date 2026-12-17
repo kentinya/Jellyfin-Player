@@ -19,6 +19,7 @@ import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_dolby_engine.dart';
 import 'mobile_media3_subtitles.dart';
+import 'mobile_lan_http.dart';
 import 'mobile_playback_session.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
@@ -787,14 +788,21 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _openCurrentFile(MobileVideoSource source,
-          {bool startPaused = false, Duration? resumeAt}) =>
-      _playback.openSource(
-        url: source.url,
-        start: resumeAt ?? source.engineStart,
-        headers: widget.api.mediaHeaders,
-        dolbyProfile: source.hdrRoute?.output.dolbyProfile,
-        play: !_background && !startPaused,
-      );
+      {bool startPaused = false, Duration? resumeAt}) async {
+    final media = MobileLanMedia.resolve(widget.api, source.url, image: false);
+    if (media.relay && _playback.native != null) {
+      await protectLanMpv(_playback.native!);
+    }
+    if (!mounted || _leaving) return;
+    await _playback.openSource(
+      url: media.url,
+      start: resumeAt ?? source.engineStart,
+      headers: media.headers,
+      dolbyProfile: source.hdrRoute?.output.dolbyProfile,
+      lanRelay: media.relay,
+      play: !_background && !startPaused,
+    );
+  }
 
   Future<void> _retrySameOriginalInSoftware(
       {Duration? failedAt, String? failedRenderSignature}) async {

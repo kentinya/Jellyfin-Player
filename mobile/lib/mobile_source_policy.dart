@@ -2,6 +2,7 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_delivery.dart';
 
 import 'mobile_device_audio.dart';
+import 'mobile_lan_http.dart';
 import 'mobile_device_video.dart';
 import 'mobile_hdr10_trial.dart';
 import 'mobile_hdr_format.dart';
@@ -509,7 +510,8 @@ Future<MobileVideoSource> negotiateMobileSource(
         if (usesDolby &&
             (!allowNativeDolby ||
                 !const {'mkv', 'mp4', 'm4v'}.contains(container) ||
-                plan.directUrl?.scheme != 'https')) {
+                (plan.directUrl?.scheme != 'https' &&
+                    mobileLanSessions[api]?.permits(plan.directUrl!) != true))) {
           continue;
         }
         final allowed = codec == 'hevc' && kind == MobileHdrSourceKind.hdr10

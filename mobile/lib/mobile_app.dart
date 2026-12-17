@@ -8,6 +8,9 @@ import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_catalog.dart';
 import 'mobile_home.dart';
+import 'mobile_lan_http.dart';
+
+export 'mobile_lan_http.dart' show mobileServer;
 import 'mobile_episode_autoplay.dart';
 import 'mobile_hdr_surface_page.dart';
 import 'mobile_music_page.dart';
@@ -22,20 +25,6 @@ const mobileSplitWidth = 720.0;
 const _hdrLab = bool.fromEnvironment('ENABLE_HDR_LAB');
 
 enum _HdrTrialPath { flutterTexture, nativeSurface }
-
-Uri mobileServer(String input) {
-  final uri = Uri.tryParse(input.trim());
-  if (uri == null ||
-      uri.scheme != 'https' ||
-      uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty ||
-      uri.hasQuery ||
-      uri.hasFragment) {
-    throw const FormatException(
-        '请输入 HTTPS 服务器地址，例如 https://jellyfin.example.com');
-  }
-  return uri;
-}
 
 class MobileApp extends StatefulWidget {
   const MobileApp({
@@ -53,16 +42,20 @@ class MobileApp extends StatefulWidget {
 }
 
 class _MobileAppState extends State<MobileApp> {
-  late final _api = widget.api ?? JellyfinApi(deviceLabel: 'Android');
+  final _lan = MobileLanHttp();
+  late final _api = widget.api ?? JellyfinApi(client: _lan, deviceLabel: 'Android');
   final _server = TextEditingController();
   final _user = TextEditingController();
   final _password = TextEditingController();
-  bool _ready = false, _restoring = true, _busy = false;
+  bool _ready = false, _restoring = true, _busy = false, _allowLan = false;
+  bool get _isLanInput =>
+      _server.text.trim().toLowerCase().startsWith('http://');
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    mobileLanSessions[_api] = _lan;
     unawaited(_restore());
   }
 
@@ -100,10 +93,24 @@ class _MobileAppState extends State<MobileApp> {
       _error = null;
     });
     try {
-      _api.setServer(mobileServer(_server.text).toString());
+      final target = mobileServer(_server.text, allowLanHttp: _allowLan);
+      if (target.scheme == 'http') {
+        if (widget.api != null) {
+          throw const FormatException('此连接未使用安全局域网传输。');
+        }
+        await _lan.authorize(target);
+        // Never restore a previous HTTPS token after changing to cleartext.
+        _api.logout();
+        await widget.sessions.clear();
+      } else {
+        _lan.revoke();
+      }
+      if (!mounted) return;
+      _api.setServer(target.toString());
       if (quickConnectContext == null) {
         await _api.login(username, _password.text);
       } else {
+        if (!quickConnectContext.mounted) return;
         FocusManager.instance.primaryFocus?.unfocus();
         final credentials = await showDialog<QuickConnectCredentials>(
           context: quickConnectContext,
@@ -121,7 +128,7 @@ class _MobileAppState extends State<MobileApp> {
       );
       // A storage failure should not discard a valid in-memory session.
       try {
-        await widget.sessions.save(saved);
+        if (target.scheme == 'https') await widget.sessions.save(saved);
       } catch (_) {
         if (mounted) {
           _error = '已连接，但这台设备无法保存登录，下次需重新连接。';
@@ -138,6 +145,7 @@ class _MobileAppState extends State<MobileApp> {
     } catch (_) {
       _error = '连接失败，请检查 Jellyfin 服务和网络。';
     } finally {
+      if (!_ready) _lan.revoke();
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -151,8 +159,10 @@ class _MobileAppState extends State<MobileApp> {
     }
     if (!mounted) return;
     _api.logout();
+    _lan.revoke();
     setState(() {
       _ready = false;
+      _allowLan = false;
       _error = null;
     });
   }
@@ -160,6 +170,7 @@ class _MobileAppState extends State<MobileApp> {
   @override
   void dispose() {
     _api.dispose();
+    _lan.close();
     _server.dispose();
     _user.dispose();
     _password.dispose();
@@ -226,10 +237,22 @@ class _MobileAppState extends State<MobileApp> {
                       enabled: !_busy,
                       keyboardType: TextInputType.url,
                       autocorrect: false,
+                      onChanged: (_) => setState(() => _allowLan = false),
                       decoration: const InputDecoration(
-                          labelText: '服务器地址（HTTPS）',
+                          labelText: '服务器地址（优先 HTTPS）',
                           border: OutlineInputBorder()),
                     ),
+                    if (_isLanInput)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _allowLan,
+                        onChanged: _busy ? null :
+                            (checked) => setState(() => _allowLan = checked == true),
+                        title: const Text('仅本次信任这个局域网 HTTP 地址'),
+                        subtitle: const Text(
+                          'HTTP 不加密，账号和播放数据可能被同网设备读取。请只在自己的 Wi-Fi 或有线网络使用。退出后需重新确认。',
+                        ),
+                      ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: _user,

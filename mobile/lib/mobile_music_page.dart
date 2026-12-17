@@ -9,6 +9,7 @@ import 'package:jellyfin_universal_player/queue_controller.dart';
 
 import 'mobile_home.dart';
 import 'mobile_music_engine.dart';
+import 'mobile_lan_http.dart';
 import 'mobile_music_system.dart';
 
 class MobileMusicPage extends StatefulWidget {
@@ -36,7 +37,9 @@ class _MobileMusicPageState extends State<MobileMusicPage>
   final _state = ValueNotifier(0);
   final _showQueue = ValueNotifier(false);
   final _scroll = ScrollController();
-  late final _engine = widget.engine ?? NativeMobileMusicEngine();
+  late final _engine = widget.engine ??
+      NativeMobileMusicEngine(
+          resolve: (uri) => MobileLanMedia.resolve(widget.api, uri, image: false));
   late final _session = MusicPlaybackSession(
     engine: _engine,
     onChange: () {

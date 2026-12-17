@@ -168,6 +168,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       'start': playable.start?.inMilliseconds ?? 0,
       'play': play,
       'dvProfile': playable.extras?['dvProfile'],
+      if (playable.extras?['lanRelay'] == true) 'lanRelay': true,
     });
   }
 

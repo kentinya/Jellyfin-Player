@@ -11,6 +11,8 @@ import android.media.AudioManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.OpenableColumns
 import android.view.Display
@@ -18,6 +20,8 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.Inet4Address
 
 class MainActivity : FlutterActivity() {
     private var videoPip: VideoPictureInPicture? = null
@@ -200,11 +204,52 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun lanNetwork(host: String?): String? {
+        val parts = host?.split('.') ?: return null
+        if (parts.size != 4) return null
+        val octets = parts.map { part ->
+            val n = part.toIntOrNull() ?: return null
+            if (n !in 0..255 || n.toString() != part) return null
+            n
+        }
+        if (!(octets[0] == 10 ||
+                (octets[0] == 172 && octets[1] in 16..31) ||
+                (octets[0] == 192 && octets[1] == 168))) return null
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val active = manager.activeNetwork ?: return null
+        val caps = manager.getNetworkCapabilities(active) ?: return null
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            !(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) return null
+        val link = manager.getLinkProperties(active) ?: return null
+        val address = InetAddress.getByAddress(octets.map { it.toByte() }.toByteArray())
+        // Require an explicit private-network route, not a generic default
+        // route towards a mobile carrier or arbitrary upstream router.
+        if (link.routes.none { it.destination.prefixLength > 0 && it.matches(address) }) {
+            return null
+        }
+        val candidates = link.linkAddresses.filter { it.address is Inet4Address }
+        val source = candidates.firstOrNull { candidate ->
+            val mask = if (candidate.prefixLength == 0) 0 else
+                -1 shl (32 - candidate.prefixLength)
+            fun intValue(bytes: ByteArray): Int =
+                bytes.fold(0) { acc, byte -> (acc shl 8) or (byte.toInt() and 0xff) }
+            (intValue(candidate.address.address) and mask) == (intValue(address.address) and mask)
+        } ?: candidates.firstOrNull() ?: return null
+        return "${active.networkHandle}|${source.address.hostAddress}"
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         videoPip = VideoPictureInPicture(this, flutterEngine.dartExecutor.binaryMessenger)
         videoLevels = VideoGestureLevels(this, flutterEngine.dartExecutor.binaryMessenger)
         MusicSystemBridge.bind(this, flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "app.jellyfincinema/lan_http",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "network") result.notImplemented()
+            else result.success(runCatching { lanNetwork(call.argument<String>("host")) }.getOrNull())
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger, "app.jellyfincinema/subtitle_picker",
         ).setMethodCallHandler { call, result ->
@@ -321,6 +366,9 @@ class MainActivity : FlutterActivity() {
         videoLevels = null
         videoPip?.dispose()
         videoPip = null
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "app.jellyfincinema/lan_http",
+        ).setMethodCallHandler(null)
         MusicSystemBridge.unbind(flutterEngine.dartExecutor.binaryMessenger)
         super.cleanUpFlutterEngine(flutterEngine)
     }

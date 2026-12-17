@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:jellyfin_universal_player/music_playback_session.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'mobile_lan_http.dart';
+
 abstract interface class MobileMusicEngine implements MusicPlaybackEngine {
   Duration get duration;
   Stream<void> get changes;
@@ -18,6 +20,8 @@ abstract interface class MobileMusicEngine implements MusicPlaybackEngine {
 
 /// Creates no native player until a song is selected.
 class NativeMobileMusicEngine implements MobileMusicEngine {
+  NativeMobileMusicEngine({this.resolve});
+  final MobileLanMedia Function(Uri)? resolve;
   Player? _player;
   final _changes = StreamController<void>.broadcast();
   final _completed = StreamController<bool>.broadcast();
@@ -58,8 +62,14 @@ class NativeMobileMusicEngine implements MobileMusicEngine {
     required Map<String, String> headers,
     Duration? start,
   }) async {
+    final media = resolve?.call(uri) ?? MobileLanMedia(uri, headers);
+    if (media.relay) {
+      final native = _player!.platform;
+      if (native is! NativePlayer) throw StateError('本地安全播放不可用');
+      await protectLanMpv(native);
+    }
     await _player!.open(
-      Media(uri.toString(), httpHeaders: headers, start: start),
+      Media(media.url.toString(), httpHeaders: media.headers, start: start),
       play: !_background,
     );
     if (_background) await _player?.pause();

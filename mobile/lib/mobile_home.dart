@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import 'mobile_lan_http.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 const cinemaBase = Color(0xFF0B1017);
@@ -36,9 +38,16 @@ class CinemaArtwork extends StatelessWidget {
         child: Icon(Icons.movie_outlined, color: Color(0xFF8298B8), size: 28),
       ),
     );
-    Widget request(Uri url, Widget onError) => Image.network(
-          url.toString(),
-          headers: api.mediaHeaders,
+    Widget request(Uri url, Widget onError) {
+      final MobileLanMedia source;
+      try {
+        source = MobileLanMedia.resolve(api, url, image: true);
+      } catch (_) {
+        return onError;
+      }
+      return Image.network(
+          source.url.toString(),
+          headers: source.headers,
           excludeFromSemantics: true,
           fit: BoxFit.cover,
           alignment: wide ? Alignment.center : Alignment.topCenter,
@@ -46,6 +55,7 @@ class CinemaArtwork extends StatelessWidget {
           height: double.infinity,
           errorBuilder: (_, __, ___) => onError,
         );
+    }
     final primary = request(api.imageUrl(id, width: 360), fallback);
     return wide ? request(api.backdropUrl(id, width: width), primary) : primary;
   }

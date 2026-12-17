@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/music_lyrics_view.dart';
@@ -8,6 +9,7 @@ import 'package:jellyfin_universal_player/queue_controller.dart';
 
 import 'mobile_home.dart';
 import 'mobile_music_engine.dart';
+import 'mobile_music_system.dart';
 
 class MobileMusicPage extends StatefulWidget {
   const MobileMusicPage({
@@ -16,11 +18,13 @@ class MobileMusicPage extends StatefulWidget {
     this.libraryId,
     this.title,
     this.engine,
+    this.system,
   });
 
   final JellyfinApi api;
   final String? libraryId, title;
   final MobileMusicEngine? engine;
+  final MobileMusicSystem? system;
 
   @override
   State<MobileMusicPage> createState() => _MobileMusicPageState();
@@ -36,16 +40,23 @@ class _MobileMusicPageState extends State<MobileMusicPage>
   late final _session = MusicPlaybackSession(
     engine: _engine,
     onChange: () {
-      if (!_disposed) _state.value++;
+      if (!_disposed) {
+        _state.value++;
+        _publishToSystem(force: true);
+      }
     },
   );
   late final _engineSubs = <StreamSubscription<dynamic>>[
     _engine.completed.listen((completed) {
-      if (completed && mounted && !_background) {
-        _run(() => _session.next(completed: true));
+      if (completed &&
+          mounted &&
+          _wantsMusic &&
+          (!_background || _backgroundReady)) {
+        _run(() => _startPlaying(() => _session.next(completed: true)));
       }
     }),
     _engine.errors.listen((_) => _session.engineError('无法播放这首歌')),
+    _engine.changes.listen((_) => _publishToSystem()),
   ];
   List<JellyfinItem> _items = [];
   Set<String> _ids = {};
@@ -57,6 +68,20 @@ class _MobileMusicPageState extends State<MobileMusicPage>
   var _autoSingles = true;
   var _background = false;
   var _disposed = false;
+  late final MobileMusicSystem? _system = widget.system ??
+      (!kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android &&
+              widget.engine == null
+          ? AndroidMobileMusicSystem.shared
+          : null);
+  final _systemOwner = DateTime.now().microsecondsSinceEpoch;
+  final _publishClock = Stopwatch()..start();
+  StreamSubscription<MobileMusicCommand>? _systemCommands;
+  bool _backgroundReady = false, _wantsMusic = false, _systemAcquired = false;
+  bool _startingMusic = false;
+  int _playIntent = 0, _publishedAt = -1000;
+  Object? _publishedKey;
+
   double? _seekPreview;
   String? _error;
 
@@ -65,6 +90,9 @@ class _MobileMusicPageState extends State<MobileMusicPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final _ = _engineSubs;
+    _systemCommands = _system?.commands
+        .where((command) => command.owner == _systemOwner)
+        .listen((command) => _receiveSystemAction(command.action));
     unawaited(_load());
   }
 
@@ -133,8 +161,124 @@ class _MobileMusicPageState extends State<MobileMusicPage>
     }));
   }
 
+  Future<void> _startPlaying(Future<void> Function() play) async {
+    if (_disposed || (_background && !_backgroundReady)) return;
+    final generation = ++_playIntent;
+    final access =
+        await _system?.acquire(_systemOwner) ?? MobileMusicAccess.foreground;
+    if (_disposed) {
+      await _system?.release(_systemOwner);
+      return;
+    }
+    if (generation != _playIntent) return;
+    _systemAcquired = access != MobileMusicAccess.denied && _system != null;
+    _backgroundReady = access == MobileMusicAccess.background;
+    if (access == MobileMusicAccess.denied) {
+      throw StateError('Android audio focus is not available');
+    }
+    if (_background && !_backgroundReady) return;
+    _wantsMusic = true;
+    _startingMusic = true;
+    _engine.allowForeground();
+    try {
+      await play();
+    } finally {
+      if (!_disposed && generation == _playIntent) {
+        _startingMusic = false;
+        _publishToSystem(force: true);
+      }
+    }
+  }
+
+  Future<void> _pauseMusic() async {
+    _playIntent++;
+    _wantsMusic = false;
+    _startingMusic = false;
+    // Blocks a song still loading from automatically playing after Pause.
+    await _engine.pauseForBackground();
+    _publishToSystem(force: true);
+  }
+
+  void _receiveSystemAction(MobileMusicAction action) {
+    if (_disposed) return;
+    if (action == MobileMusicAction.serviceStopped) {
+      _backgroundReady = false;
+      _systemAcquired = false;
+      if (_background) _run(_pauseMusic);
+      return;
+    }
+    if (action == MobileMusicAction.pause) {
+      _run(_pauseMusic);
+    } else if (action == MobileMusicAction.stop) {
+      _run(() async {
+        await _pauseMusic();
+        _backgroundReady = false;
+        _systemAcquired = false;
+        await _system?.release(_systemOwner);
+      });
+    } else if (_session.current != null && !_session.loading) {
+      switch (action) {
+        case MobileMusicAction.play:
+          if (!_engine.playing) _run(() => _startPlaying(_resumeMusic));
+        case MobileMusicAction.next:
+          if (_session.controller?.canGoNext == true) {
+            _run(() => _startPlaying(() => _session.next()));
+          }
+        case MobileMusicAction.previous:
+          if (_session.controller?.canGoPrevious == true) {
+            _run(() => _startPlaying(_session.previous));
+          }
+        case MobileMusicAction.pause ||
+              MobileMusicAction.stop ||
+              MobileMusicAction.serviceStopped:
+          break;
+      }
+    }
+  }
+
+  Future<void> _resumeMusic() async {
+    final currentIndex = _session.controller?.index;
+    if (_session.error != null && currentIndex != null) {
+      await _session.select(currentIndex);
+    } else {
+      await _engine.setPlaying(true);
+    }
+  }
+
+  void _publishToSystem({bool force = false}) {
+    final system = _system;
+    if (_disposed || !_systemAcquired || system == null) return;
+    final item = _session.current;
+    final controller = _session.controller;
+    final playing = _engine.playing && _wantsMusic;
+    final loading =
+        !playing && (_session.loading || _startingMusic) && _wantsMusic;
+    final previous = !loading && controller?.canGoPrevious == true;
+    final next = !loading && controller?.canGoNext == true;
+    final duration = _engine.duration + _session.streamOffset;
+    final key = (item?.id, playing, loading, previous, next, duration);
+    final now = _publishClock.elapsedMilliseconds;
+    if (!force && key == _publishedKey && now - _publishedAt < 900) return;
+    _publishedKey = key;
+    _publishedAt = now;
+    unawaited(system.publish(
+      _systemOwner,
+      MobileMusicSnapshot(
+        title: item?.name,
+        artist: item?.artist ?? item?.album,
+        duration: duration,
+        position: _session.position,
+        playing: playing,
+        loading: loading,
+        hasTrack: item != null,
+        previous: previous,
+        next: next,
+      ),
+    ));
+  }
+
   void _start(JellyfinItem item, List<JellyfinItem> queue) {
-    _run(() => _session.start(widget.api, item, queue));
+    _run(() => _startPlaying(() => _session.start(widget.api, item, queue)));
   }
 
   Future<void> _album(JellyfinItem album) async {
@@ -222,7 +366,8 @@ class _MobileMusicPageState extends State<MobileMusicPage>
                 ? null
                 : Text(item.artist!,
                     maxLines: 1, overflow: TextOverflow.ellipsis),
-            onTap: () => _run(() => _session.select(index)),
+            onTap: () =>
+                _run(() => _startPlaying(() => _session.select(index))),
           );
         },
       );
@@ -331,7 +476,7 @@ class _MobileMusicPageState extends State<MobileMusicPage>
                   IconButton(
                     tooltip: '上一首',
                     onPressed: !waiting && controller?.canGoPrevious == true
-                        ? () => _run(_session.previous)
+                        ? () => _run(() => _startPlaying(_session.previous))
                         : null,
                     icon: const Icon(Icons.skip_previous_rounded),
                   ),
@@ -339,10 +484,9 @@ class _MobileMusicPageState extends State<MobileMusicPage>
                   tooltip: _engine.playing ? '暂停' : '播放',
                   onPressed: waiting
                       ? null
-                      : _session.error == null
-                          ? () => _run(_engine.toggle)
-                          : () =>
-                              _run(() => _session.select(controller!.index)),
+                      : () => _run(_engine.playing
+                          ? _pauseMusic
+                          : () => _startPlaying(_resumeMusic)),
                   icon: Icon(_engine.playing
                       ? Icons.pause_rounded
                       : Icons.play_arrow_rounded),
@@ -350,7 +494,7 @@ class _MobileMusicPageState extends State<MobileMusicPage>
                 IconButton(
                   tooltip: '下一首',
                   onPressed: !waiting && controller?.canGoNext == true
-                      ? () => _run(() => _session.next())
+                      ? () => _run(() => _startPlaying(() => _session.next()))
                       : null,
                   icon: const Icon(Icons.skip_next_rounded),
                 ),
@@ -389,16 +533,19 @@ class _MobileMusicPageState extends State<MobileMusicPage>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _background = true;
-      _run(_engine.pauseForBackground);
+      if (!_backgroundReady) _run(_pauseMusic);
     } else if (state == AppLifecycleState.resumed) {
       _background = false;
-      _engine.allowForeground();
+      if (_wantsMusic) _engine.allowForeground();
     }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _playIntent++;
+    unawaited(_systemCommands?.cancel());
+    unawaited(_system?.release(_systemOwner));
     WidgetsBinding.instance.removeObserver(this);
     for (final subscription in _engineSubs) {
       unawaited(subscription.cancel());

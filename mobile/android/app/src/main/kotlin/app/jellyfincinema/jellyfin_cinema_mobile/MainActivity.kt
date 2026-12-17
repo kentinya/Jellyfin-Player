@@ -108,6 +108,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MusicSystemBridge.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "app.jellyfincinema/hdr_native_surface",
             HdrTrialSurfaceFactory(flutterEngine.dartExecutor.binaryMessenger)
@@ -188,6 +189,11 @@ class MainActivity : FlutterActivity() {
                 }
             }.start()
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        MusicSystemBridge.unbind(flutterEngine.dartExecutor.binaryMessenger)
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun supportsVideo(

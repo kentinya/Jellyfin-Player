@@ -9,6 +9,7 @@ abstract interface class MobileMusicEngine implements MusicPlaybackEngine {
   Stream<bool> get completed;
   Stream<String> get errors;
   Future<void> toggle();
+  Future<void> setPlaying(bool playing);
   Future<void> seek(Duration position);
   Future<void> pauseForBackground();
   void allowForeground();
@@ -67,6 +68,15 @@ class NativeMobileMusicEngine implements MobileMusicEngine {
   @override
   Future<void> toggle() async {
     if (!_background) await _player?.playOrPause();
+  }
+
+  @override
+  Future<void> setPlaying(bool playing) async {
+    if (playing && !_background) {
+      await _player?.play();
+    } else if (!playing) {
+      await _player?.pause();
+    }
   }
 
   @override

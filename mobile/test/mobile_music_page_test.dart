@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_cinema_mobile/mobile_music_engine.dart';
 import 'package:jellyfin_cinema_mobile/mobile_music_page.dart';
+import 'package:jellyfin_cinema_mobile/mobile_music_system.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 class _Engine implements MobileMusicEngine {
@@ -53,6 +54,12 @@ class _Engine implements MobileMusicEngine {
   }
 
   @override
+  Future<void> setPlaying(bool value) async {
+    playing = value;
+    _changes.add(null);
+  }
+
+  @override
   Future<void> stop() async {
     playing = false;
   }
@@ -73,6 +80,36 @@ class _Engine implements MobileMusicEngine {
   }
 }
 
+class _MusicSystem implements MobileMusicSystem {
+  final incoming = StreamController<MobileMusicCommand>.broadcast();
+  final snapshots = <MobileMusicSnapshot>[];
+  int? owner;
+  bool released = false;
+  @override
+  Stream<MobileMusicCommand> get commands => incoming.stream;
+  @override
+  Future<MobileMusicAccess> acquire(int token) async {
+    owner = token;
+    return MobileMusicAccess.background;
+  }
+
+  @override
+  Future<void> publish(int token, MobileMusicSnapshot snapshot) async {
+    expect(token, owner);
+    snapshots.add(snapshot);
+  }
+
+  @override
+  Future<void> release(int token) async {
+    expect(token, owner);
+    released = true;
+  }
+
+  void send(MobileMusicAction action, {bool wrongOwner = false}) {
+    incoming.add((owner: owner! + (wrongOwner ? 1 : 0), action: action));
+  }
+}
+
 http.Response _json(Map<String, Object?> value) => http.Response(
       jsonEncode(value),
       200,
@@ -84,6 +121,90 @@ const song2 = {'Id': 'two', 'Name': '末曲', 'Type': 'Audio', 'Album': '样本'
 const album = {'Id': 'record', 'Name': '样本专辑', 'Type': 'MusicAlbum'};
 
 void main() {
+  testWidgets('background music retains its queue and honours system commands',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/Items') &&
+          request.url.queryParameters['ParentId'] == 'record') {
+        return _json({
+          'Items': [song1, song2]
+        });
+      }
+      if (path.endsWith('/Items')) {
+        return _json({
+          'Items': [album],
+          'TotalRecordCount': 1
+        });
+      }
+      if (path.endsWith('/Items/one')) return _json(song1);
+      if (path.endsWith('/Items/two')) return _json(song2);
+      if (path.endsWith('/PlaybackInfo')) {
+        return _json({
+          'MediaSources': [
+            {'Id': 'source', 'SupportsDirectPlay': true}
+          ]
+        });
+      }
+      if (path.contains('/Sessions/Playing')) return _json({});
+      fail('Unexpected request: $path');
+    });
+    final api = JellyfinApi(client: client)
+      ..restoreSession(
+          serverUrl: 'https://demo.test/jf',
+          savedToken: 'session',
+          savedUserId: 'u',
+          savedUsername: 'listener');
+    addTearDown(api.dispose);
+    final engine = _Engine();
+    final system = _MusicSystem();
+    addTearDown(system.incoming.close);
+    await tester.pumpWidget(MaterialApp(
+      home: MobileMusicPage(
+          api: api, libraryId: 'library', engine: engine, system: system),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('样本专辑'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('首曲'));
+    await tester.pumpAndSettle();
+    expect(system.snapshots.last.title, '首曲');
+    expect(system.snapshots.last.playing, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    expect(engine.playing, isTrue);
+    expect(engine.opened, hasLength(1));
+
+    system.send(MobileMusicAction.pause, wrongOwner: true);
+    await tester.pump();
+    expect(engine.playing, isTrue);
+    system.send(MobileMusicAction.pause);
+    await tester.pump();
+    expect(engine.playing, isFalse);
+    system.send(MobileMusicAction.play);
+    await tester.pump();
+    expect(engine.playing, isTrue);
+    expect(engine.opened, hasLength(1));
+
+    system.send(MobileMusicAction.next);
+    await tester.pump();
+    await tester.pump();
+    expect(engine.opened.last.path, '/jf/Audio/two/stream');
+    expect(system.snapshots.last.title, '末曲');
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(engine.opened, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(system.released, isTrue);
+  });
+
   testWidgets('scopes album browsing, plays a queue and seeks timed lyrics',
       (tester) async {
     tester.view.devicePixelRatio = 1;

@@ -1,0 +1,71 @@
+name: Android local playback device smoke
+on:
+  push:
+    branches: [verify/android-local-playback]
+permissions:
+  contents: read
+jobs:
+  android-local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Boot a disposable Android 34 device
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?}"
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          avdmanager="$(dirname "$sdkmanager")/avdmanager"
+          "$sdkmanager" "system-images;android-34;google_apis;x86_64"
+          echo no | "$avdmanager" create avd --force -n cinema-lan -k "system-images;android-34;google_apis;x86_64"
+          nohup "$sdk/emulator/emulator" -avd cinema-lan -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+      - name: Build diagnostic x86-64 APK without uploading
+        working-directory: mobile
+        shell: bash
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub tool/lan_android_smoke.dart
+          flutter build apk --no-pub --debug --target-platform android-x64 --target tool/lan_android_smoke.dart
+      - name: Verify authenticated LAN video reaches a rendered frame on Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine=frequency=440 -t 5 -c:v libx264 -profile:v main -pix_fmt yuv420p -c:a aac -ac 2 -movflags +faststart "$RUNNER_TEMP/lan.mp4"
+          python tool/android_lan_fixture.py "$RUNNER_TEMP/lan.mp4" > "$RUNNER_TEMP/fixture.log" 2>&1 &
+          trap 'cat "$RUNNER_TEMP/fixture.log"; adb logcat -d -s flutter | grep CINEMA_LAN || true; tail -25 "$RUNNER_TEMP/emulator.log"' EXIT
+          timeout 90 adb wait-for-device
+          for n in $(seq 1 60); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell svc wifi enable
+          adb shell svc data disable
+          adb shell input keyevent 82
+          adb install mobile/build/app/outputs/flutter-apk/app-debug.apk
+          adb logcat -c
+          adb shell am start -n app.jellyfincinema.jellyfin_cinema_mobile/.MainActivity
+          for n in $(seq 1 40); do
+            result="$(adb logcat -d -s flutter | grep CINEMA_LAN_RESULT || true)"
+            if [[ "$result" == *"PASS 320x180"* ]]; then
+              grep -q 'FIXTURE: stream' "$RUNNER_TEMP/fixture.log"
+              exit 0
+            fi
+            if [[ "$result" == *"FAIL"* ]]; then exit 1; fi
+            sleep 2
+          done
+          exit 1

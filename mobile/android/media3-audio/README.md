@@ -9,6 +9,6 @@ under LGPL 2.1 or later. No GPL or nonfree FFmpeg components are enabled.
 The Android build run provides a separate `Jellyfin-Cinema-Media3-Audio-Source`
 artifact with the exact source archive, build recipe, and relinkable ARM64 JNI
 object. You can modify the FFmpeg source and relink with that object using the
-link command in the recipe (Android NDK 28.2.13676358). Local build from this
+link command in the recipe (Android NDK 27.3.13750724). Local build from this
 checkout: `bash mobile/tool/build-media3-audio.sh /path/to/ndk /tmp/jfc-audio-build`.
 The produced JNI library is picked up by ordinary Flutter APK builds.

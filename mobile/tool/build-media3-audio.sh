@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the pinned Media3 FFmpeg audio extension for the ARM64 preview.
-# Requires a Linux x86_64 host, Android NDK r28c, curl, xz, and make.
+# Requires a Linux x86_64 host, Android NDK r27d, curl, xz, and make.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

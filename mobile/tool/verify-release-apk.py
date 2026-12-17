@@ -13,11 +13,13 @@ def fingerprint(value):
     return re.sub(r"[:\s]", "", value).lower()
 
 def verify(cert_output, badging, *, expected, version, code):
-    # Recent Android build-tools print SDK-range labels instead of #1
-    # when reporting the certificate accepted on each Android version.
+    # Android SDKs report signer data as numbered signers, SDK-range
+    # signers, or signature-scheme lines, for example "V2 Signer:".
     line_pattern = re.compile(
-        r"^\s*Signer\s+(#[0-9]+|\(minSdkVersion\s*=\s*[0-9]+(?:\s*,\s*maxSdkVersion\s*=\s*[0-9]+)?\))"
-        r"\s+certificate\s+(SHA-256 digest|DN):\s*(.*?)\s*$", re.IGNORECASE)
+        r"^\s*((?:V[1-4](?:\.[0-9]+)?\s+)?Signer"
+        r"(?:\s+#[0-9]+|\s+\(minSdkVersion\s*=\s*[0-9]+"
+        r"(?:\s*,\s*maxSdkVersion\s*=\s*[0-9]+)?\))?)"
+        r"\s*:?\s+certificate\s+(SHA-256 digest|DN):\s*(.*?)\s*$", re.IGNORECASE)
     reported = set()
     fingerprints = set()
     numbered = set()
@@ -35,8 +37,8 @@ def verify(cert_output, badging, *, expected, version, code):
             raise ValueError("apksigner returned an invalid SHA-256 certificate digest")
         reported.add(label)
         fingerprints.add(digest)
-        if label.startswith("#"):
-            numbered.add(label)
+        if (number := re.search(r"#([0-9]+)$", label)) is not None:
+            numbered.add(number[1])
     if not fingerprints:
         public_lines = [line.strip() for line in cert_output.splitlines()
                         if "certificate SHA-256 digest" in line][:6]

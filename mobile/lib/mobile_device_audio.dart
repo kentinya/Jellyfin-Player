@@ -19,6 +19,7 @@ const _codecs = {
   'pcm_s24le',
   'pcm_s32le',
 };
+const _webm = {'vorbis', 'opus'};
 const _mp4 = {'aac', 'ac3', 'eac3', 'flac', 'mp3', 'alac'};
 const _mov = {
   'aac',
@@ -100,6 +101,7 @@ class MobileAudioCapabilities {
       switch (container?.split(',').first.trim().toLowerCase()) {
         'mp4' || 'm4v' => codecs.intersection(_mp4),
         'mov' => codecs.intersection(_mov),
+        'webm' => codecs.intersection(_webm),
         _ => codecs,
       };
 

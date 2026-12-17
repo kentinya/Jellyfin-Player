@@ -118,7 +118,41 @@ Map<String, Object?> _withAudio(
       if (url != null) 'TranscodingUrl': url,
     };
 
+class _ExtraCaps implements MobileExtraVideoCapabilities {
+  const _ExtraCaps(this.available);
+  final Set<String> available;
+
+  @override
+  Future<Set<String>> modes() async => available;
+
+  @override
+  Future<bool> supports(MediaTrackInfo video) async =>
+      (video.width ?? 0) <= 1920;
+}
+
+Map<String, Object?> _extra(
+        String id, String codec, String profile, int width, int bits) =>
+    {
+      'Id': id,
+      'Container': 'webm',
+      'SupportsDirectPlay': true,
+      'MediaStreams': [
+        {
+          'Type': 'Video',
+          'Width': width,
+          'Height': width == 3840 ? 2160 : 1080,
+          'AverageFrameRate': 30,
+          'Codec': codec,
+          'Profile': profile,
+          'BitDepth': bits,
+          'VideoRangeType': 'SDR'
+        },
+        {'Type': 'Audio', 'Codec': 'opus'},
+      ],
+    };
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('strict originality will not open a static DirectStream or encode', () {
     expect(
       () => selectMobileSource([
@@ -310,6 +344,47 @@ void main() {
     expect(requests, hasLength(2));
     expect(requests.last['AllowVideoStreamCopy'], isFalse);
     expect(source.delivery, VideoDelivery.videoTranscode);
+  });
+
+  for (final (codec, profile, mode, bits) in [
+    ('vp8', '0', 'vp8', 8),
+    ('vp9', 'Profile 0', 'vp9-8', 8),
+    ('av1', 'Main', 'av1-10', 10),
+  ]) {
+    test(
+        '$codec is negotiated only when Android confirms the specific SDR stream',
+        () async {
+      final requests = <Map<String, dynamic>>[];
+      final api = _negotiator(
+          requests,
+          (_) => [
+                _extra('too-wide', codec, profile, 3840, bits),
+                _extra('fitting', codec, profile, 1920, bits),
+              ]);
+      addTearDown(api.dispose);
+      final source = await negotiateMobileSource(api, _movie,
+          capabilities: _Caps({}),
+          extraVideo: _ExtraCaps({mode}),
+          audio: MobileAudioCapabilities.fromDecoders(['opus']));
+      expect(source.plan.mediaSourceId, 'fitting');
+      expect(source.delivery, VideoDelivery.directPlay);
+      final profiles =
+          requests.single['DeviceProfile']['DirectPlayProfiles'] as List;
+      final webm = profiles.singleWhere((p) => p['Container'] == 'webm');
+      expect(webm['VideoCodec'], codec);
+      expect(webm['AudioCodec'], 'opus');
+    });
+  }
+
+  test('VP9 high profile and AV1 unknown bit depth are not inferred', () {
+    expect(
+        extraVideoMode(const MediaTrackInfo(
+            type: 'Video', codec: 'vp9', profile: 'Profile 2', bitDepth: 10)),
+        isNull);
+    expect(
+        extraVideoMode(
+            const MediaTrackInfo(type: 'Video', codec: 'av1', profile: 'Main')),
+        isNull);
   });
 
   test('decoder JSON only adds real local audio codecs and scopes to container',

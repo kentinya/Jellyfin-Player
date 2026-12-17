@@ -22,6 +22,7 @@ enum MobileSourceMode {
 Map<String, Object?> androidSourceProfile(
   MobileSourceMode mode, {
   Set<String> hevcProfiles = const {},
+  Set<String> extraVideoModes = const {},
   MobileAudioCapabilities audio = const MobileAudioCapabilities.baseline(),
   bool preserveHevcForAudioFallback = false,
 }) =>
@@ -36,8 +37,30 @@ Map<String, Object?> androidSourceProfile(
           {
             'Type': 'Video',
             'Container': container,
-            'VideoCodec': hevcProfiles.isEmpty ? 'h264' : 'h264,hevc',
+            'VideoCodec': [
+              'h264',
+              if (hevcProfiles.isNotEmpty) 'hevc',
+              if (container == 'mkv' && extraVideoModes.contains('vp8')) 'vp8',
+              if (container == 'mkv' && extraVideoModes.contains('vp9-8'))
+                'vp9',
+              if (container != 'mov' && _av1Modes(extraVideoModes).isNotEmpty)
+                'av1',
+            ].join(','),
             'AudioCodec': audio.jellyfinCodecs(container),
+          },
+        if (extraVideoModes.isNotEmpty &&
+            audio.codecs.any((codec) => codec == 'opus' || codec == 'vorbis'))
+          {
+            'Type': 'Video',
+            'Container': 'webm',
+            'VideoCodec': [
+              if (extraVideoModes.contains('vp8')) 'vp8',
+              if (extraVideoModes.contains('vp9-8')) 'vp9',
+              if (_av1Modes(extraVideoModes).isNotEmpty) 'av1',
+            ].join(','),
+            'AudioCodec': audio.codecs
+                .where((codec) => codec == 'opus' || codec == 'vorbis')
+                .join(','),
           },
       ],
       'CodecProfiles': [
@@ -57,6 +80,48 @@ Map<String, Object?> androidSourceProfile(
                 'Property': 'VideoProfile',
                 'Value': hevcProfiles.join('|'),
                 'IsRequired': true,
+              },
+            ],
+          },
+        if (extraVideoModes.contains('vp8'))
+          {
+            'Type': 'Video',
+            'Codec': 'vp8',
+            'Conditions': const [_sdrCondition]
+          },
+        if (extraVideoModes.contains('vp9-8'))
+          {
+            'Type': 'Video',
+            'Codec': 'vp9',
+            'Conditions': [
+              _sdrCondition,
+              {
+                'Condition': 'EqualsAny',
+                'Property': 'VideoProfile',
+                'Value': 'profile 0|0',
+                'IsRequired': true
+              },
+            ],
+          },
+        if (_av1Modes(extraVideoModes).isNotEmpty)
+          {
+            'Type': 'Video',
+            'Codec': 'av1',
+            'Conditions': [
+              _sdrCondition,
+              {
+                'Condition': 'Equals',
+                'Property': 'VideoProfile',
+                'Value': 'main',
+                'IsRequired': true
+              },
+              {
+                'Condition': _av1Modes(extraVideoModes).length == 1
+                    ? 'Equals'
+                    : 'LessThanEqual',
+                'Property': 'VideoBitDepth',
+                'Value': _av1Modes(extraVideoModes).last,
+                'IsRequired': true
               },
             ],
           },
@@ -91,6 +156,11 @@ Map<String, Object?> androidSourceProfile(
         {'Format': 'ssa', 'Method': 'Embed'},
       ],
     };
+
+List<String> _av1Modes(Set<String> modes) => [
+      if (modes.contains('av1-8')) '8',
+      if (modes.contains('av1-10')) '10',
+    ];
 
 const _sdrCondition = {
   'Condition': 'Equals',
@@ -138,17 +208,44 @@ Future<MobileVideoSource> negotiateMobileSource(
   JellyfinItem item, {
   MobileSourceMode mode = MobileSourceMode.originalOnly,
   MobileVideoCapabilities capabilities = const AndroidVideoCapabilities(),
+  MobileExtraVideoCapabilities extraVideo =
+      const AndroidExtraVideoCapabilities(),
   MobileAudioCapabilities audio = const MobileAudioCapabilities.baseline(),
 }) async {
-  final profiles = await capabilities.hevcProfiles();
+  final videoCaps =
+      await (capabilities.hevcProfiles(), extraVideo.modes()).wait;
+  final (profiles, extraModes) = videoCaps;
+  Future<bool> unsupportedVideo(PlaybackPlan plan) async {
+    for (final track in plan.tracks) {
+      if (isHevcTrack(track) &&
+          (!profiles.contains(hevcProfile(track)) ||
+              !await capabilities.supportsHevc(track))) {
+        return true;
+      }
+      final codec = extraVideoCodec(track);
+      if (codec != null) {
+        final container = plan.container?.split(',').first.trim().toLowerCase();
+        final supportedContainer = container == null ||
+            container.isEmpty ||
+            container == 'mkv' ||
+            container == 'webm' ||
+            (codec == 'av1' && (container == 'mp4' || container == 'm4v'));
+        if (!supportedContainer ||
+            !extraModes.contains(extraVideoMode(track)) ||
+            !await extraVideo.supports(track)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   final plans = await api.negotiateSources(
     item,
     directPlayOnly: mode.directPlayOnly,
     maxStreamingBitrate: mode.maxStreamingBitrate,
     deviceProfile: androidSourceProfile(mode,
-        hevcProfiles: profiles,
-        audio: audio,
-        preserveHevcForAudioFallback: false),
+        hevcProfiles: profiles, extraVideoModes: extraModes, audio: audio),
   );
 
   // A codec family in PlaybackInfo is not proof that the device can decode
@@ -159,13 +256,7 @@ Future<MobileVideoSource> negotiateMobileSource(
     if (audio.hasKnownIncompatibleAudio(plan)) {
       audioUnsupported.add(plan.mediaSourceId);
     }
-    for (final track in plan.tracks.where(isHevcTrack)) {
-      if (!profiles.contains(hevcProfile(track)) ||
-          !await capabilities.supportsHevc(track)) {
-        unsupported.add(plan.mediaSourceId);
-        break;
-      }
-    }
+    if (await unsupportedVideo(plan)) unsupported.add(plan.mediaSourceId);
   }
 
   MobileVideoSource? selected;
@@ -188,7 +279,7 @@ Future<MobileVideoSource> negotiateMobileSource(
     if (unsupported.isEmpty && audioUnsupported.isEmpty) rethrow;
     if (mode.directPlayOnly) {
       throw JellyfinApiException(unsupported.isNotEmpty
-          ? '强制原画：本机未确认支持该 HEVC 片源的规格。可换一个版本，或选择原画优先尝试兼容流。'
+          ? '强制原画：本机未确认支持该片源的视频规格。可换一个版本，或选择原画优先尝试兼容流。'
           : '强制原画：本机不能解码该版本的音轨。可换一个版本，或选择原画优先尝试兼容流。');
     }
   }
@@ -207,19 +298,14 @@ Future<MobileVideoSource> negotiateMobileSource(
         maxStreamingBitrate: mode.maxStreamingBitrate,
         deviceProfile: androidSourceProfile(mode,
             hevcProfiles: profiles,
+            extraVideoModes: extraModes,
             audio: audio,
             preserveHevcForAudioFallback: preserveHevc),
       );
       // Re-check fresh metadata if the server offered other editions.
       final rejectedVideo = {...unsupported};
       for (final plan in fallback) {
-        for (final track in plan.tracks.where(isHevcTrack)) {
-          if (!profiles.contains(hevcProfile(track)) ||
-              !await capabilities.supportsHevc(track)) {
-            rejectedVideo.add(plan.mediaSourceId);
-            break;
-          }
-        }
+        if (await unsupportedVideo(plan)) rejectedVideo.add(plan.mediaSourceId);
       }
       final withEncodedAudio = selectMobileSource(
         fallback,

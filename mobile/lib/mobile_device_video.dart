@@ -75,3 +75,86 @@ String? hevcProfile(MediaTrackInfo video) {
 bool isHevcTrack(MediaTrackInfo track) =>
     track.type == 'Video' &&
     const {'hevc', 'h265', 'h.265'}.contains(track.codec?.trim().toLowerCase());
+
+abstract interface class MobileExtraVideoCapabilities {
+  Future<Set<String>> modes();
+  Future<bool> supports(MediaTrackInfo video);
+}
+
+class AndroidExtraVideoCapabilities implements MobileExtraVideoCapabilities {
+  const AndroidExtraVideoCapabilities();
+  static const _knownModes = {'vp8', 'vp9-8', 'av1-8', 'av1-10'};
+  static Future<Set<String>>? _snapshot;
+
+  @override
+  Future<Set<String>> modes() => _snapshot ??= _discover();
+
+  static Future<Set<String>> _discover() async {
+    try {
+      final result = await AndroidVideoCapabilities._channel
+          .invokeListMethod<String>('extraVideoModes');
+      return Set.unmodifiable(
+          (result ?? const <String>[]).where(_knownModes.contains));
+    } on PlatformException {
+      return const {};
+    } on MissingPluginException {
+      return const {};
+    }
+  }
+
+  @override
+  Future<bool> supports(MediaTrackInfo video) async {
+    final mode = extraVideoMode(video);
+    final width = video.width, height = video.height, fps = video.frameRate;
+    if (mode == null ||
+        width == null ||
+        width <= 0 ||
+        height == null ||
+        height <= 0 ||
+        fps == null ||
+        fps <= 0 ||
+        !fps.isFinite) {
+      return false;
+    }
+    try {
+      return await AndroidVideoCapabilities._channel
+              .invokeMethod<bool>('supportsExtraVideo', {
+            'profile': mode,
+            'width': width,
+            'height': height,
+            'fps': fps,
+            'bitrate': video.bitRate,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+}
+
+String? extraVideoCodec(MediaTrackInfo video) {
+  if (video.type != 'Video') return null;
+  final name = video.codec?.trim().toLowerCase();
+  return switch (name) {
+    'vp8' || 'vp08' => 'vp8',
+    'vp9' || 'vp09' => 'vp9',
+    'av1' || 'av01' => 'av1',
+    _ => null,
+  };
+}
+
+String? extraVideoMode(MediaTrackInfo video) {
+  final profile = video.profile?.trim().toLowerCase();
+  final bits = video.bitDepth;
+  return switch (extraVideoCodec(video)) {
+    'vp8' when bits == null || bits == 8 => 'vp8',
+    'vp9'
+        when (profile == 'profile 0' || profile == '0') &&
+            (bits == null || bits == 8) =>
+      'vp9-8',
+    'av1' when profile == 'main' && (bits == 8 || bits == 10) => 'av1-$bits',
+    _ => null,
+  };
+}

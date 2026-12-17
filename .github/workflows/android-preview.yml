@@ -6,6 +6,10 @@ on:
         description: Test release packaging with a disposable key; upload no APK
         type: boolean
         default: false
+      test_production_signing:
+        description: Verify the configured release signer on main; upload no APK
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       release_tag:
@@ -37,11 +41,17 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     env:
-      RUN_DISPOSABLE_SIGNING: ${{ inputs.release_tag == '' && (inputs.test_release_signing == true || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+      RUN_PRODUCTION_SIGNING_SMOKE: ${{ inputs.release_tag == '' && github.ref == 'refs/heads/main' && (inputs.test_production_signing == true || (github.event_name == 'push' && github.event.head_commit.message == 'Validate configured Android signing without uploading assets')) }}
+      RUN_DISPOSABLE_SIGNING: ${{ inputs.release_tag == '' && (inputs.test_release_signing == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message != 'Validate configured Android signing without uploading assets')) }}
     defaults:
       run:
         working-directory: mobile
     steps:
+      - name: Require main and a single signing test mode
+        if: inputs.test_production_signing == true && (github.ref != 'refs/heads/main' || inputs.test_release_signing == true)
+        run: |
+          echo 'Use main and select only the production signing test.' >&2
+          exit 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -77,24 +87,25 @@ jobs:
           echo "897d7d9dd838105038810e8a0aff69f59fb6cc9a2d639349819e445a0e00cfb9  $archive" | sha256sum --check
           tar -xzf "$archive" --no-same-owner -C build/media3-audio/assets/licenses
       - name: Build debug preview
-        if: inputs.release_tag == '' && env.RUN_DISPOSABLE_SIGNING != 'true'
+        if: inputs.release_tag == '' && env.RUN_DISPOSABLE_SIGNING != 'true' && env.RUN_PRODUCTION_SIGNING_SMOKE != 'true'
         run: |
           version="$(sed -nE 's/^version: ([^+ ]+)\+[0-9]+$/\1/p' pubspec.yaml)"
           test -n "$version"
           flutter build apk --debug --target-platform android-arm64 --dart-define=APP_VERSION="$version"
       - name: Build and verify signed ARM64 release
-        if: inputs.release_tag != '' || env.RUN_DISPOSABLE_SIGNING == 'true'
+        if: inputs.release_tag != '' || env.RUN_DISPOSABLE_SIGNING == 'true' || env.RUN_PRODUCTION_SIGNING_SMOKE == 'true'
         env:
           DISPOSABLE_SIGNING: ${{ env.RUN_DISPOSABLE_SIGNING == 'true' }}
+          PRODUCTION_SIGNING_SMOKE: ${{ env.RUN_PRODUCTION_SIGNING_SMOKE == 'true' }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-          SIGNER_SHA256: ${{ inputs.signer_sha256 }}
+          SIGNER_SHA256: ${{ inputs.signer_sha256 || vars.ANDROID_SIGNING_SHA256 }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ "$DISPOSABLE_SIGNING" == true ]]; then
+          if [[ "$DISPOSABLE_SIGNING" == true || "$PRODUCTION_SIGNING_SMOKE" == true ]]; then
             RELEASE_TAG="v$(sed -nE 's/^version: ([^+ ]+)\+[0-9]+$/\1/p' pubspec.yaml)"
           fi
           [[ "$RELEASE_TAG" =~ ^v([1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || { echo "Expected vMAJOR.MINOR.PATCH"; exit 1; }
@@ -134,7 +145,7 @@ jobs:
           (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
       - name: Verify APK and native libraries
         env:
-          APK_MODE: ${{ (inputs.release_tag != '' || env.RUN_DISPOSABLE_SIGNING == 'true') && 'release' || 'debug' }}
+          APK_MODE: ${{ (inputs.release_tag != '' || env.RUN_DISPOSABLE_SIGNING == 'true' || env.RUN_PRODUCTION_SIGNING_SMOKE == 'true') && 'release' || 'debug' }}
         run: |
           python3 - <<'PY'
           import hashlib, os, struct, zipfile
@@ -186,7 +197,7 @@ jobs:
             mobile/build/app/outputs/flutter-apk/SHA256SUMS.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: inputs.release_tag != '' || (env.RUN_DISPOSABLE_SIGNING != 'true' && github.ref != 'refs/heads/main')
+        if: inputs.release_tag != '' || (env.RUN_DISPOSABLE_SIGNING != 'true' && env.RUN_PRODUCTION_SIGNING_SMOKE != 'true' && github.ref != 'refs/heads/main')
         with:
           name: Jellyfin-Cinema-Media3-Audio-Source
           path: ${{ runner.temp }}/media3-audio/corresponding-source/

@@ -21,6 +21,10 @@ jobs:
           channel: stable
           flutter-version: '3.47.9'
           cache: true
+      - name: Install FFmpeg for the deterministic test clip
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Boot a disposable Android 34 device
         shell: bash
         run: |
@@ -55,6 +59,8 @@ jobs:
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           adb shell svc wifi enable
           adb shell svc data disable
+          sleep 5
+          adb shell ip -4 route
           adb shell input keyevent 82
           adb install mobile/build/app/outputs/flutter-apk/app-debug.apk
           adb logcat -c

@@ -1,12 +1,18 @@
 name: Android local playback device smoke
 on:
   push:
-    branches: [verify/android-local-playback]
+    branches: [verify/android-local-playback, verify/android-samsung-path]
 permissions:
   contents: read
 jobs:
   android-local:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        main10: ["false", "true"]
+    env:
+      LAN_MAIN10: ${{ matrix.main10 }}
     timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +50,7 @@ jobs:
           printf '%s\n' "ANDROID_USER_HOME=$ANDROID_USER_HOME" "ANDROID_EMULATOR_HOME=$ANDROID_EMULATOR_HOME" "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$avdmanager" create avd --force -n cinema-lan -k "system-images;android-34;google_apis;x86_64" -p "$ANDROID_AVD_HOME/cinema-lan.avd"
           "$sdk/emulator/emulator" -list-avds | grep -Fx cinema-lan
-          nohup "$sdk/emulator/emulator" -avd cinema-lan -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          nohup "$sdk/emulator/emulator" -avd cinema-lan -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -cores 4 -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
           pid=$!
           sleep 3
           kill -0 "$pid" || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
@@ -55,13 +61,22 @@ jobs:
         run: |
           flutter pub get --enforce-lockfile
           flutter analyze --no-pub tool/lan_android_smoke.dart
-          flutter build apk --no-pub --debug --target-platform android-x64 --target tool/lan_android_smoke.dart
+          flutter build apk --no-pub --debug --target-platform android-x64 --target tool/lan_android_smoke.dart --dart-define="LAN_MAIN10=$LAN_MAIN10"
       - name: Verify authenticated LAN video reaches a rendered frame on Android
         shell: bash
         run: |
           set -euo pipefail
-          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine=frequency=440 -t 5 -c:v libx264 -profile:v main -pix_fmt yuv420p -c:a aac -ac 2 -movflags +faststart "$RUNNER_TEMP/lan.mp4"
-          python tool/android_lan_fixture.py "$RUNNER_TEMP/lan.mp4" > "$RUNNER_TEMP/fixture.log" 2>&1 &
+          if [[ "$LAN_MAIN10" == true ]]; then
+            printf '1\n00:00:00,100 --> 00:00:03,000\nCI test subtitle\n' > "$RUNNER_TEMP/lan.srt"
+            ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1920x960:rate=24000/1001 -f lavfi -i sine=frequency=440 -i "$RUNNER_TEMP/lan.srt" -map 0:v -map 1:a -map 2:s -t 5 -c:v libx265 -preset ultrafast -x265-params 'pools=2:frame-threads=1:log-level=error' -profile:v main10 -pix_fmt yuv420p10le -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a eac3 -ac 6 -c:s srt -disposition:s:0 default "$RUNNER_TEMP/lan.mkv"
+            sample="$RUNNER_TEMP/lan.mkv"
+            expected=1920x960
+          else
+            ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine=frequency=440 -t 5 -c:v libx264 -profile:v main -pix_fmt yuv420p -c:a aac -ac 2 -movflags +faststart "$RUNNER_TEMP/lan.mp4"
+            sample="$RUNNER_TEMP/lan.mp4"
+            expected=320x180
+          fi
+          python tool/android_lan_fixture.py "$sample" > "$RUNNER_TEMP/fixture.log" 2>&1 &
           trap 'cat "$RUNNER_TEMP/fixture.log"; adb logcat -d -s flutter | grep CINEMA_LAN | tail -70 || true; tail -25 "$RUNNER_TEMP/emulator.log"' EXIT
           timeout 90 adb wait-for-device
           for n in $(seq 1 60); do
@@ -79,7 +94,7 @@ jobs:
           adb shell am start -n app.jellyfincinema.jellyfin_cinema_mobile/.MainActivity
           for n in $(seq 1 40); do
             result="$(adb logcat -d -s flutter | grep CINEMA_LAN_RESULT || true)"
-            if [[ "$result" == *"PASS 320x180"* ]]; then
+            if [[ "$result" == *"PASS $expected"* ]]; then
               grep -q 'FIXTURE: stream' "$RUNNER_TEMP/fixture.log"
               exit 0
             fi

@@ -82,7 +82,8 @@ class MobileVideoPage extends StatefulWidget {
 class _MobileVideoPageState extends State<MobileVideoPage>
     with WidgetsBindingObserver {
   late final _playback = MobilePlaybackSession(
-    Player(configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn)),
+    Player(
+        configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn)),
     videoAudioFocus: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
         ? MobileVideoAudioFocus(onPaused: _onVideoAudioPaused)
         : null,
@@ -99,6 +100,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }),
     ));
   }
+
   late final _player = Player(platformPlayer: _playback);
   MobileMpvDirectAudio? _mpvDirectAudio;
   Timer? _mpvAudioWatch;
@@ -611,10 +613,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _syncDisplayChrome() => _displayChromeWork =
           _displayChromeWork.catchError((Object _) {}).then((_) async {
-        if (_videoFullscreen &&
-            mounted &&
-            !_leaving &&
-            !_disposeStarted) {
+        if (_videoFullscreen && mounted && !_leaving && !_disposeStarted) {
           await SystemChrome.setEnabledSystemUIMode(
               SystemUiMode.immersiveSticky);
           await SystemChrome.setPreferredOrientations(
@@ -722,6 +721,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   String get _deliveryLabel => _source?.delivery.label ?? '未确认';
   Timer? _heartbeat;
   bool _opened = false, _background = false;
+  bool _firstTextureFrame = false;
+  Timer? _initialPlaybackDeadline;
+  static const _noFirstFrame = '播放器未收到视频画面。请返回后重试，或切换播放策略。';
+
+  bool get _awaitingFirstFrame =>
+      !_firstTextureFrame && !_nativeActive && !_dolbyReady && !_sdrVerified;
+
   String? _error;
   Future<void>? _exitReport;
   bool get _leaving => _exitReport != null;
@@ -818,8 +824,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           if (_canUseTools &&
               !_background &&
               !(_nativeVisible && _nativeFailed)) {
-            unawaited((play ? _playback.playFromUser() : _playback.pauseFromUser())
-                .catchError((Object _) {}));
+            unawaited(
+                (play ? _playback.playFromUser() : _playback.pauseFromUser())
+                    .catchError((Object _) {}));
           }
         },
       );
@@ -1308,6 +1315,21 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           !_media3Recovering);
 
   Future<void> _open() async {
+    _initialPlaybackDeadline?.cancel();
+    _initialPlaybackDeadline = Timer(const Duration(seconds: 25), () {
+      if (!mounted ||
+          _leaving ||
+          _background ||
+          !_awaitingFirstFrame ||
+          _error != null ||
+          _retrying ||
+          _startupRecovery.pending) {
+        return;
+      }
+      setState(() {
+        _error = _source == null ? '等待服务器返回可播片源超时。请返回后重试。' : _noFirstFrame;
+      });
+    });
     try {
       final (audio, software) = await (
         MobileAudioCapabilities.probe(_playback.primary),
@@ -1452,7 +1474,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (!nativeReady) {
         await _prepareTexture();
-        if (!mounted || _leaving) return;
+        if (!mounted || _leaving || _error != null) return;
+        final video = _video;
+        if (video != null) {
+          unawaited(video.waitUntilFirstFrameRendered.then<void>((_) {
+            if (!mounted || _leaving || !identical(_video, video)) return;
+            _initialPlaybackDeadline?.cancel();
+            setState(() {
+              _firstTextureFrame = true;
+              if (_error == _noFirstFrame) _error = null;
+            });
+          }).catchError((Object _) {}));
+        }
         if (_eligibleForStartupRecovery) _startupClock.start();
         _openingFile =
             _openCurrentFile(source, startPaused: restoreEpisodeTracks);
@@ -1464,6 +1497,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (!mounted || _leaving) return;
       setState(() => _opened = true);
+      if (!_awaitingFirstFrame) _initialPlaybackDeadline?.cancel();
       if (_watchHdmi && _playback.native != null) {
         unawaited(_refreshMpvAudio());
         _mpvAudioWatch = Timer.periodic(
@@ -1565,6 +1599,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   @override
   void dispose() {
+    _initialPlaybackDeadline?.cancel();
     _disposeStarted = true;
     final pending = _nativeSurface;
     if (pending != null && !pending.isCompleted) pending.complete(null);
@@ -2086,6 +2121,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     Widget labels() => Stack(fit: StackFit.expand, children: [
           if (_sdrPending) const ColoredBox(color: Colors.black),
           if ((!_opened ||
+                  _awaitingFirstFrame ||
                   _sdrPending ||
                   _retrying ||
                   _startupRecovery.pending) &&
@@ -2096,10 +2132,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     const CircularProgressIndicator(),
-                    if (_retrying || _startupRecovery.pending) ...[
-                      const SizedBox(height: 12),
-                      const Text('正在恢复播放…'),
-                    ],
+                    const SizedBox(height: 12),
+                    Text(_retrying || _startupRecovery.pending
+                        ? '正在恢复播放…'
+                        : _source == null
+                            ? '正在获取片源…'
+                            : '正在加载视频…'),
                   ],
                 ),
               ),

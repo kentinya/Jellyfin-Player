@@ -121,6 +121,11 @@ class JellyfinApiException implements Exception {
   String toString() => message;
 }
 
+/// PlaybackInfo returned media metadata but no authorized delivery URL.
+class JellyfinNoPlaybackPath extends JellyfinApiException {
+  const JellyfinNoPlaybackPath(super.message);
+}
+
 class JellyfinApi {
   final http.Client _client;
   final String deviceLabel;
@@ -1064,8 +1069,8 @@ class JellyfinApi {
       }
       if (directPlayOnly) throw const JellyfinApiException(noDirectSource);
       if (noSmoothSource != null) throw JellyfinApiException(noSmoothSource);
-      throw JellyfinApiException(
-        'Jellyfin 返回了 ${sources.length} 个媒体源，但没有一个同时具备直放/封装能力或服务器转码地址。请检查账号的转码/重封装权限和服务器转码配置。');
+      throw JellyfinNoPlaybackPath(
+        'Jellyfin 找到了 ${sources.length} 个媒体源，但没有提供可播放的直放或转码链接。');
     }
     return results;
   }

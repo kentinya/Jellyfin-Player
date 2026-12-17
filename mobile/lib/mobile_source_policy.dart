@@ -474,33 +474,55 @@ Future<MobileVideoSource> negotiateMobileSource(
     return false;
   }
 
-  final plans = await api.negotiateSources(
-    item,
-    directPlayOnly: mode.directPlayOnly,
-    maxStreamingBitrate: mode.maxStreamingBitrate,
-    deviceProfile: androidSourceProfile(
-      mode,
-      hevcProfiles: {...profiles, ...local.hevcProfiles},
-      extraVideoModes: {
-        ...extraModes,
-        ...local.extraModes,
-        if (av1HdrRanges.isNotEmpty) 'av1-10',
-        if (vp9HdrRanges.isNotEmpty) 'vp9-10',
-      },
-      audio: audio,
-      legacyCodecs: {
-        ...local.legacy,
-        ...extraModes.intersection(const {'mpeg2video', 'mpeg4'})
-      },
-      allowHdr10: advertiseHdr10 || (localToneMap && canProbeHdr10),
-      extendedHdrRanges: canProbeHevc
-          ? jellyfinExtendedHdrRanges(advertisedTypes,
-              allowNativeDolby: allowNativeDolby, allowSdrBase: true)
-          : const {},
-      av1HdrRanges: av1HdrRanges,
-      vp9HdrRanges: vp9HdrRanges,
-    ),
-  );
+  late final List<PlaybackPlan> plans;
+  try {
+    plans = await api.negotiateSources(
+      item,
+      directPlayOnly: mode.directPlayOnly,
+      maxStreamingBitrate: mode.maxStreamingBitrate,
+      deviceProfile: androidSourceProfile(
+        mode,
+        hevcProfiles: {...profiles, ...local.hevcProfiles},
+        extraVideoModes: {
+          ...extraModes,
+          ...local.extraModes,
+          if (av1HdrRanges.isNotEmpty) 'av1-10',
+          if (vp9HdrRanges.isNotEmpty) 'vp9-10',
+        },
+        audio: audio,
+        legacyCodecs: {
+          ...local.legacy,
+          ...extraModes.intersection(const {'mpeg2video', 'mpeg4'})
+        },
+        allowHdr10: advertiseHdr10 || (localToneMap && canProbeHdr10),
+        extendedHdrRanges: canProbeHevc
+            ? jellyfinExtendedHdrRanges(advertisedTypes,
+                allowNativeDolby: allowNativeDolby, allowSdrBase: true)
+            : const {},
+        av1HdrRanges: av1HdrRanges,
+        vp9HdrRanges: vp9HdrRanges,
+      ),
+    );
+  } on JellyfinNoPlaybackPath {
+    if (mode != MobileSourceMode.originalPreferred) rethrow;
+    // The first negotiation can throw before the track-level fallback runs.
+    // Ask Jellyfin once for a compatible H.264/AAC stream, never manufacture
+    // a static URL or send this request for strict-original playback.
+    final fallback = await api.negotiateSources(
+      item,
+      forceVideoTranscode: true,
+      allowAudioStreamCopy: false,
+      deviceProfile: androidSourceProfile(mode),
+    );
+    return selectMobileSource(
+      fallback,
+      mode: mode,
+      resumeAt: item.resumeAt,
+      unsupportedVideoSources:
+          fallback.map((plan) => plan.mediaSourceId).toSet(),
+      requireEncodedAudio: true,
+    );
+  }
 
   if (canProbeHevc || canProbeAv1 || canProbeVp9) {
     final staticHevc = <String>{};

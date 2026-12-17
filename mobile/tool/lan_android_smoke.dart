@@ -8,9 +8,13 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'package:jellyfin_cinema_mobile/mobile_lan_http.dart';
+import 'package:jellyfin_cinema_mobile/mobile_device_audio.dart';
+import 'package:jellyfin_cinema_mobile/mobile_software_video.dart';
 import 'package:jellyfin_cinema_mobile/mobile_playback_session.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_audio_focus.dart';
+
+const _main10 = bool.fromEnvironment('LAN_MAIN10');
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -57,9 +61,14 @@ class _ProbeState extends State<_Probe> {
       await _api.login('ci-viewer', 'ci-fixture');
       debugPrint('CINEMA_LAN_STAGE: login accepted');
       stage = 'PlaybackInfo';
-      const item = JellyfinItem(id: 'movie', name: 'LAN fixture', type: 'Movie');
+      const item =
+          JellyfinItem(id: 'movie', name: 'LAN fixture', type: 'Movie');
       final source = await negotiateMobileSource(
-        _api, item, mode: MobileSourceMode.originalOnly,
+        _api,
+        item,
+        mode: MobileSourceMode.originalOnly,
+        audio: await MobileAudioCapabilities.probe(_session.primary),
+        software: await MobileSoftwareVideo.probe(_session.primary),
       );
       debugPrint('CINEMA_LAN_STAGE: original source negotiated');
       stage = 'LAN media relay';
@@ -72,9 +81,11 @@ class _ProbeState extends State<_Probe> {
       try {
         final request = await reader.getUrl(media.url);
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
-        final response = await request.close().timeout(const Duration(seconds: 8));
+        final response =
+            await request.close().timeout(const Duration(seconds: 8));
         final bytes = await response.expand((data) => data).toList();
-        debugPrint('CINEMA_LAN_STAGE: loopback range status ${response.statusCode} bytes ${bytes.length}');
+        debugPrint(
+            'CINEMA_LAN_STAGE: loopback range status ${response.statusCode} bytes ${bytes.length}');
         if (response.statusCode != 206 || bytes.length != 1) {
           throw StateError('Relay failed to deliver the requested byte');
         }
@@ -91,23 +102,29 @@ class _ProbeState extends State<_Probe> {
       logs = _player.stream.log.listen((entry) {
         if (const {'error', 'fatal', 'warn'}.contains(entry.level) ||
             RegExp(r'http|network|demux|open|stream').hasMatch(entry.prefix)) {
-          final redacted = entry.text.replaceAll(RegExp(r'https?://\S+'), '[fixture URL]');
-          debugPrint('CINEMA_LAN_ENGINE: ${entry.prefix} ${entry.level}: $redacted');
+          final redacted =
+              entry.text.replaceAll(RegExp(r'https?://\S+'), '[fixture URL]');
+          debugPrint(
+              'CINEMA_LAN_ENGINE: ${entry.prefix} ${entry.level}: $redacted');
         }
       });
       stage = 'decoder open';
-      await _session.openSource(
-        url: media.url,
-        headers: media.headers,
-        start: Duration.zero,
-        lanRelay: media.relay,
-        play: true,
-      ).timeout(const Duration(seconds: 10));
+      await _session
+          .openSource(
+            url: media.url,
+            headers: media.headers,
+            start: Duration.zero,
+            lanRelay: media.relay,
+            play: true,
+          )
+          .timeout(const Duration(seconds: 10));
       debugPrint('CINEMA_LAN_STAGE: player open issued');
       stage = 'first video frame';
-      await _video.waitUntilFirstFrameRendered.timeout(const Duration(seconds: 15));
+      await _video.waitUntilFirstFrameRendered
+          .timeout(const Duration(seconds: 15));
       final params = _player.state.videoParams;
-      if ((params.w ?? 0) != 320 || (params.h ?? 0) != 180) {
+      if ((params.w ?? 0) != (_main10 ? 1920 : 320) ||
+          (params.h ?? 0) != (_main10 ? 960 : 180)) {
         throw StateError('Unexpected decoded video size');
       }
       stage = 'playback clock';
@@ -116,7 +133,8 @@ class _ProbeState extends State<_Probe> {
             .firstWhere((p) => p >= const Duration(milliseconds: 300))
             .timeout(const Duration(seconds: 5));
       }
-      debugPrint('CINEMA_LAN_RESULT: PASS 320x180 and advancing playback clock');
+      debugPrint(
+          'CINEMA_LAN_RESULT: PASS ${params.w}x${params.h} and advancing playback clock');
     } on JellyfinApiException catch (e) {
       // Messages are from synthetic CI data only.
       debugPrint('CINEMA_LAN_RESULT: FAIL [$stage] ${e.message}');
@@ -129,6 +147,7 @@ class _ProbeState extends State<_Probe> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        body: Center(child: Video(controller: _video, controls: NoVideoControls)),
+        body:
+            Center(child: Video(controller: _video, controls: NoVideoControls)),
       );
 }

@@ -196,6 +196,69 @@ Map<String, Object?> _hdr({String range = 'HDR10', String? serverPath}) => {
     };
 
 void main() {
+  const rejectedMkv = {
+    'Id': 'mkv',
+    'Container': 'mkv',
+    'SupportsDirectPlay': false,
+    'SupportsDirectStream': false,
+    'DefaultSubtitleStreamIndex': 2,
+    'MediaStreams': [
+      {
+        'Type': 'Video',
+        'Codec': 'hevc',
+        'Profile': 'Main 10',
+        'Width': 3840,
+        'Height': 2160,
+        'AverageFrameRate': 23.976,
+        'VideoRangeType': 'DOVIWithHDR10',
+      },
+      {'Type': 'Audio', 'Codec': 'truehd', 'Index': 1, 'Channels': 8},
+      {'Type': 'Subtitle', 'Codec': 'pgssub', 'Index': 2, 'IsDefault': true},
+    ],
+  };
+
+  test('original preferred negotiates H264/AAC if an HDR MKV has no path',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(
+        requests,
+        (body) => [
+              if (body['AllowVideoStreamCopy'] == false)
+                {
+                  ...rejectedMkv,
+                  'TranscodingUrl':
+                      '/Videos/movie/master.m3u8?VideoCodec=h264&AudioCodec=aac&AllowAudioStreamCopy=false',
+                  'TranscodingSubProtocol': 'hls',
+                }
+              else
+                rejectedMkv,
+            ]);
+    final source = await negotiateMobileSource(
+      api,
+      _movie,
+      mode: MobileSourceMode.originalPreferred,
+      capabilities: _Caps({'main 10'}),
+    );
+    expect(source.delivery, VideoDelivery.videoTranscode);
+    expect(source.url.queryParameters['AudioCodec'], 'aac');
+    expect(requests.length, 3);
+    expect(requests[1]['SubtitleStreamIndex'], -1);
+    expect(requests.last['AllowVideoStreamCopy'], false);
+    expect(requests.last['AllowAudioStreamCopy'], false);
+  });
+
+  test('strict original never requests conversion for the same HDR MKV',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [rejectedMkv]);
+    await expectLater(
+      negotiateMobileSource(api, _movie, capabilities: _Caps({'main 10'})),
+      throwsA(isA<JellyfinApiException>()),
+    );
+    expect(requests.length, 2);
+    expect(requests.every((body) => body['EnableTranscoding'] == false), true);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('strict originality will not open a static DirectStream or encode', () {
     expect(

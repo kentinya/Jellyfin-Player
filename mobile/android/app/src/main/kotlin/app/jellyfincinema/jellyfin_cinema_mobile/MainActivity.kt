@@ -133,6 +133,10 @@ class MainActivity : FlutterActivity() {
         videoLevels = VideoGestureLevels(this, flutterEngine.dartExecutor.binaryMessenger)
         MusicSystemBridge.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         flutterEngine.platformViewsController.registry.registerViewFactory(
+            "app.jellyfincinema/dolby_surface",
+            DolbyMediaSurfaceFactory(flutterEngine.dartExecutor.binaryMessenger)
+        )
+        flutterEngine.platformViewsController.registry.registerViewFactory(
             "app.jellyfincinema/hdr_native_surface",
             HdrTrialSurfaceFactory(flutterEngine.dartExecutor.binaryMessenger)
         )
@@ -201,7 +205,7 @@ class MainActivity : FlutterActivity() {
                         "supportsHdr10" -> width != null && height != null && fps != null &&
                             supportsVideo("hevc-hdr10", width, height, fps, bitrate)
                         "supportsHdrFormat" -> width != null && height != null && fps != null &&
-                            profile in setOf("hdr10", "hdr10plus", "hlg") &&
+                            profile in setOf("hdr10", "hdr10plus", "hlg", "dv5", "dv8") &&
                             supportsVideo("hevc-$profile", width, height, fps, bitrate)
                         else -> profile != null && width != null && height != null && fps != null &&
                             supportsVideo(profile, width, height, fps, bitrate)
@@ -234,6 +238,8 @@ class MainActivity : FlutterActivity() {
             "main 10" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
             "hevc-hdr10" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
             "hevc-hdr10plus" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus
+            "hevc-dv5" -> MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION to MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheStn
+            "hevc-dv8" -> MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION to MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt
             "hevc-hlg" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
             "vp8" -> MediaFormat.MIMETYPE_VIDEO_VP8 to null
             "vp9-8" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile0

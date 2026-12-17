@@ -337,6 +337,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   MobileHdr10Capabilities hdr10 = const AndroidHdr10Capabilities(),
   MobileHdrFormatCapabilities extendedHdr =
       const AndroidHdrFormatCapabilities(),
+  bool allowNativeDolby = true,
   MobileVideoCapabilities capabilities = const AndroidVideoCapabilities(),
   MobileExtraVideoCapabilities extraVideo =
       const AndroidExtraVideoCapabilities(),
@@ -390,7 +391,8 @@ Future<MobileVideoSource> negotiateMobileSource(
       extraVideoModes: extraModes,
       audio: audio,
       allowHdr10: advertiseHdr10,
-      extendedHdrRanges: jellyfinExtendedHdrRanges(displays),
+      extendedHdrRanges: jellyfinExtendedHdrRanges(displays,
+          allowNativeDolby: allowNativeDolby),
     ),
   );
 
@@ -410,6 +412,14 @@ Future<MobileVideoSource> negotiateMobileSource(
       final kind = hdrSourceKind(video);
       if (kind == null) continue;
       for (final output in hdrOutputOrder(kind)) {
+        final usesDolby = output == MobileHdrFormat.dolby5 ||
+            output == MobileHdrFormat.dolby8;
+        if (usesDolby &&
+            (!allowNativeDolby ||
+                !const {'mkv', 'mp4', 'm4v'}.contains(container) ||
+                plan.directUrl?.scheme != 'https')) {
+          continue;
+        }
         final allowed = kind == MobileHdrSourceKind.hdr10
             ? advertiseHdr10 && await hdr10.supportsHdr10Video(video)
             : displays.contains(output.displayType) &&

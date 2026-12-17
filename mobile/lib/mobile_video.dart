@@ -17,6 +17,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
+import 'mobile_dolby_engine.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_network_recovery.dart';
 import 'mobile_native_hdr.dart';
@@ -64,8 +65,64 @@ class MobileVideoPage extends StatefulWidget {
 
 class _MobileVideoPageState extends State<MobileVideoPage>
     with WidgetsBindingObserver {
-  late final _player = Player(
+  late final _mpv = Player(
       configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn));
+  late Player _player = _mpv;
+  Completer<MethodChannel?>? _dolbySurface;
+  Future<DolbyStartup>? _dolbyOpening;
+  MobileDolbyEngine? _dolby;
+  bool _dolbyVisible = false, _dolbyReady = false;
+
+  void _dolbySurfaceReady(MethodChannel channel) {
+    final pending = _dolbySurface;
+    if (pending != null && !pending.isCompleted) pending.complete(channel);
+  }
+
+  Future<DolbyStartup> _tryDolby(MobileVideoSource source) async {
+    _dolbySurface = Completer<MethodChannel?>();
+    setState(() => _dolbyVisible = true);
+    final channel = await _dolbySurface!.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => null,
+    );
+    if (channel == null || !mounted || _leaving || _background) {
+      return DolbyStartup.unsupported;
+    }
+    await _cancelPlayerObservers();
+    if (!mounted || _leaving) return DolbyStartup.unsupported;
+    final engine = MobileDolbyEngine(channel);
+    _dolby = engine;
+    setState(() => _player = Player(platformPlayer: engine));
+    _observePlayer();
+    try {
+      await _openCurrentFile(source).timeout(const Duration(seconds: 3));
+      final result = await engine.waitForStartup();
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      if (result != DolbyStartup.ready) return result;
+      if (!_episodeTracks.empty) await _restoreEpisodeTracks();
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      if (_background) await _player.pause();
+      await engine.unmute();
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      setState(() => _dolbyReady = true);
+      return DolbyStartup.ready;
+    } catch (_) {
+      return DolbyStartup.unsupported;
+    }
+  }
+
+  Future<void> _useMpvAfterDolby() async {
+    if (_dolby case final engine?) {
+      await _cancelPlayerObservers();
+      await engine.dispose();
+      if (!mounted || _leaving) return;
+      _player = _mpv;
+      _dolby = null;
+      _observePlayer();
+    }
+    if (mounted && !_leaving) setState(() => _dolbyVisible = false);
+  }
+
   VideoController? _video;
   MobileNativeHdrSession? _nativeHdr;
   Completer<MethodChannel?>? _nativeSurface;
@@ -240,7 +297,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
 
   Future<void> _enterVideoFullscreen(BuildContext surface) =>
-      _nativeVisible ? _setNativeFullscreen(true) : enterFullscreen(surface);
+      _nativeVisible || _dolbyVisible
+          ? _setNativeFullscreen(true)
+          : enterFullscreen(surface);
 
   Future<void> _exitVideoFullscreen(BuildContext surface) =>
       _nativeColorFullscreen
@@ -281,7 +340,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _applyPrimarySubtitle(SubtitleTrack track) async {
-    await _secondary?.resetBeforePrimaryChange();
+    if (_dolby == null) await _secondary?.resetBeforePrimaryChange();
     if (_canUseTools) await _player.setSubtitleTrack(track);
   }
 
@@ -290,10 +349,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     onSyncStatus: (_) {},
     canSend: () => widget.api.token != null,
   );
-  late final StreamSubscription<String> _errors;
-  late final StreamSubscription<bool> _playing;
-  late final StreamSubscription<PlayerLog> _decoderLogs;
-  late final StreamSubscription<VideoParams> _decodedFrames;
+  late StreamSubscription<String> _errors;
+  late StreamSubscription<bool> _playing;
+  late StreamSubscription<PlayerLog> _decoderLogs;
+  late StreamSubscription<VideoParams> _decodedFrames;
   final _startupRecovery = MobileStartupRecovery();
   final _startupClock = Stopwatch();
   Timer? _retryDelay, _retryDeadline;
@@ -307,8 +366,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   int _nextSeconds = MobileEpisodeAutoplay.countdown, _nextEpoch = 0;
   bool _advancing = false, _handledEof = false, _restoredFullscreen = false;
 
-  late final StreamSubscription<bool> _networkBuffering, _networkCompleted;
-  late final StreamSubscription<Duration> _networkPosition;
+  late StreamSubscription<bool> _networkBuffering, _networkCompleted;
+  late StreamSubscription<Duration> _networkPosition;
   bool _rangeReconnect = false, _waitingForConnection = false;
   bool _connectionTakingLong = false;
   Timer? _networkWaitDeadline;
@@ -398,6 +457,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       );
       unawaited(_probePip());
     }
+    _observePlayer();
+    unawaited(_open());
+  }
+
+  bool _observing = false;
+  void _observePlayer() {
+    _observing = true;
     _decoderLogs = _player.stream.log.listen(_onDecoderLog);
     _decodedFrames = _player.stream.videoParams.listen(_onVideoParams);
     _errors = _player.stream.error.listen(_onPlayerError);
@@ -444,7 +510,20 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       _report.progress(position: _position, paused: !playing || _background);
     });
-    unawaited(_open());
+  }
+
+  Future<void> _cancelPlayerObservers() async {
+    if (!_observing) return;
+    _observing = false;
+    await Future.wait([
+      _errors.cancel(),
+      _decoderLogs.cancel(),
+      _networkBuffering.cancel(),
+      _networkCompleted.cancel(),
+      _networkPosition.cancel(),
+      _decodedFrames.cancel(),
+      _playing.cancel(),
+    ]);
   }
 
   bool get _eligibleForStartupRecovery {
@@ -718,7 +797,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     try {
       final audio = await MobileAudioCapabilities.probe(_player);
       if (!mounted || _leaving) return;
-      final source = widget.hdr10Trial
+      var source = widget.hdr10Trial
           ? await negotiateMobileHdr10Trial(widget.api, widget.item,
               audio: audio)
           : await negotiateMobileSource(
@@ -729,6 +808,32 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             );
       if (!mounted || _leaving) return;
       _source = source;
+      var dolbyPlaying = false;
+      if (source.hdrRoute?.usesMedia3 == true) {
+        _dolbyOpening = _tryDolby(source);
+        final result = await _dolbyOpening!;
+        if (!mounted || _leaving) return;
+        dolbyPlaying = result == DolbyStartup.ready;
+        if (!dolbyPlaying) {
+          await _useMpvAfterDolby();
+          if (!mounted || _leaving) return;
+          if (result == DolbyStartup.network) {
+            throw const JellyfinApiException('无法读取杜比视界原片，请检查服务器连接或登录。');
+          }
+          // Re-negotiate at most once without advertising a Dolby decoder.
+          // Strict originals can choose a compatible base or another original,
+          // never a server conversion; P5 has no base layer.
+          source = await negotiateMobileSource(
+            widget.api,
+            widget.item,
+            mode: widget.sourceMode,
+            audio: audio,
+            allowNativeDolby: false,
+          );
+          if (!mounted || _leaving) return;
+          _source = source;
+        }
+      }
       final plan = source.plan;
       final native = _player.platform;
       if (widget.highBitrateCache && native is NativePlayer) {
@@ -761,8 +866,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (!mounted || _leaving) return;
       final restoreEpisodeTracks = !widget.hdr10Trial && !_episodeTracks.empty;
-      var nativeReady = false;
-      if (!widget.hdr10Trial &&
+      var nativeReady = dolbyPlaying;
+      if (!dolbyPlaying &&
+          !widget.hdr10Trial &&
           !_background &&
           !kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android &&
@@ -871,6 +977,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _disposePlayback() async {
+    if (_dolbyOpening != null) {
+      _dolby?.abortStartup();
+      await _dolbyOpening?.catchError((Object _) => DolbyStartup.unsupported);
+    }
     if (_nativeOpening != null) {
       await _nativeOpening?.catchError((Object _) => false);
       await _nativeFallback?.catchError((Object _) {});
@@ -878,6 +988,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     try {
       await _player.dispose();
+      if (!identical(_player, _mpv)) await _mpv.dispose();
     } catch (_) {}
   }
 
@@ -886,18 +997,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _disposeStarted = true;
     final pending = _nativeSurface;
     if (pending != null && !pending.isCompleted) pending.complete(null);
+    final dolbyPending = _dolbySurface;
+    if (dolbyPending != null && !dolbyPending.isCompleted) {
+      dolbyPending.complete(null);
+    }
     if (_nativeColorFullscreen) {
       unawaited(_syncDisplayChrome().catchError((Object _) {}));
     }
     WidgetsBinding.instance.removeObserver(this);
     _pip?.dispose();
-    unawaited(_errors.cancel());
-    unawaited(_decoderLogs.cancel());
-    unawaited(_networkBuffering.cancel());
-    unawaited(_networkCompleted.cancel());
-    unawaited(_networkPosition.cancel());
-    unawaited(_decodedFrames.cancel());
-    unawaited(_playing.cancel());
+    unawaited(_cancelPlayerObservers());
     unawaited(_finish());
     _secondary?.dispose();
     unawaited(_disposePlayback());
@@ -954,9 +1063,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final hdr = MobileHdrDiagnostics.read(
       plan: plan,
       property: property,
-      surface: _nativeActive && !_nativeFailed
-          ? MobileHdrSurfacePath.nativeDirect
-          : MobileHdrSurfacePath.flutterTexture,
+      surface: _dolbyReady
+          ? MobileHdrSurfacePath.media3Dolby
+          : _nativeActive && !_nativeFailed
+              ? MobileHdrSurfacePath.nativeDirect
+              : MobileHdrSurfacePath.flutterTexture,
     );
     final audio = MobileAudioDiagnostics.read(
       property: property,
@@ -982,7 +1093,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     return {
       '协商的送流方式': _deliveryLabel,
       if (_source?.hdrRoute case final hdrRoute?)
-        '当前 HDR 路径': _nativeActive && !_nativeFailed
+        '当前 HDR 路径': (_nativeActive && !_nativeFailed) || _dolbyReady
             ? '${hdrRoute.label} · 屏幕输出未回读'
             : '${hdrRoute.label} · 已走通用渲染，不保证 HDR 输出',
       if (_source case final source? when source.deliveryReasons.isNotEmpty)
@@ -1247,7 +1358,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   List<ExternalSubtitle> _externalSubtitles() {
-    if (!_canUseTools || !_originalTimeline) return const [];
+    if (!_canUseTools || !_originalTimeline || _dolby != null) return const [];
     return _plan?.externalSubtitles
             .where((subtitle) =>
                 RegExp(r'\.(srt|ass|ssa|vtt|webvtt)$', caseSensitive: false)
@@ -1296,7 +1407,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             _episodeTracks = _episodeTracks.withSubtitle(track);
           }
         },
-        secondary: _originalTimeline ? _secondary : null,
+        secondary: _originalTimeline && _dolby == null ? _secondary : null,
         serverSubtitles: _externalSubtitles,
         activeServerSubtitle: () => _subtitles.external,
         selectServerSubtitle: (subtitle) async {
@@ -1332,6 +1443,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                     surface.mounted &&
                     ModalRoute.of(surface)?.isCurrent == true,
             enterPictureInPicture: !_nativeVisible &&
+                    !_dolbyVisible &&
                     _pipSupported &&
                     _canUseTools &&
                     _startupRecovery.decoded
@@ -1346,7 +1458,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             },
             toggleFullscreen: () => _toggleVideoFullscreen(surface),
             activeSegment: _activeSegment,
-            secondaryText: _secondary?.text,
+            secondaryText: _dolby == null ? _secondary?.text : null,
             loadPreview: _originalTimeline ? _loadTrickplay : null,
             tools: [
               if (!widget.hdr10Trial &&
@@ -1391,7 +1503,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           body: Stack(
             fit: StackFit.expand,
             children: [
-              if (_nativeVisible) ...[
+              if (_dolbyVisible) ...[
+                MobileDolbySurface(onReady: _dolbySurfaceReady),
+                if (!_dolbyReady) const ColoredBox(color: Colors.black),
+                Builder(
+                    builder: (_) => KeyedSubtree(
+                        key: ObjectKey(_player),
+                        child: Builder(builder: _playbackControls))),
+              ] else if (_nativeVisible) ...[
                 MobileNativeHdrView(
                   aspect: _nativeAspect,
                   onReady: _nativeViewReady,

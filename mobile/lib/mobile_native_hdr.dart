@@ -26,7 +26,8 @@ bool canTryNativeHdr({
   return video.length == 1 &&
       (route == null
           ? isHdr10TrialTrack(video.single)
-          : hdrSourceKind(video.single) == route.source &&
+          : !route.usesMedia3 &&
+              hdrSourceKind(video.single) == route.source &&
               hdrOutputOrder(route.source).contains(route.output)) &&
       tracks.where((item) => item.type == 'Subtitle').every((track) {
         return const {

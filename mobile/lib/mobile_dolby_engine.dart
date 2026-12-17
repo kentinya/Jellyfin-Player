@@ -1,0 +1,191 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+
+const _dolbySurfaceType = 'app.jellyfincinema/dolby_surface';
+
+class MobileDolbySurface extends StatelessWidget {
+  const MobileDolbySurface({super.key, required this.onReady});
+  final ValueChanged<MethodChannel> onReady;
+
+  @override
+  Widget build(BuildContext context) => PlatformViewLink(
+        viewType: _dolbySurfaceType,
+        onCreatePlatformView: (params) =>
+            PlatformViewsService.initExpensiveAndroidView(
+          id: params.id,
+          viewType: _dolbySurfaceType,
+          layoutDirection: TextDirection.ltr,
+          onFocus: () => params.onFocusChanged(true),
+        )
+              ..addOnPlatformViewCreatedListener(params.onPlatformViewCreated)
+              ..addOnPlatformViewCreatedListener(
+                  (id) => onReady(MethodChannel('$_dolbySurfaceType/$id')))
+              ..create(),
+        surfaceFactory: (_, controller) => AndroidViewSurface(
+          controller: controller as AndroidViewController,
+          hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+          gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
+        ),
+      );
+}
+
+enum DolbyStartup { ready, unsupported, network }
+
+/// Exposes Media3's live state to the existing playback chrome and Jellyfin
+/// reporting, without using the mpv controller for a Dolby-only bitstream.
+class MobileDolbyEngine extends PlatformPlayer {
+  MobileDolbyEngine(this.channel)
+      : super(configuration: const PlayerConfiguration()) {
+    channel.setMethodCallHandler(_event);
+  }
+
+  final MethodChannel channel;
+  final _startup = Completer<DolbyStartup>();
+  bool _closed = false;
+  bool dolbyDecoderConfirmed = false;
+  Future<DolbyStartup> waitForStartup({
+    Duration timeout = const Duration(seconds: 9),
+  }) =>
+      _startup.future
+          .timeout(timeout, onTimeout: () => DolbyStartup.unsupported);
+
+  void abortStartup() => _settle(DolbyStartup.unsupported);
+
+  void _settle(DolbyStartup result) {
+    if (!_startup.isCompleted) _startup.complete(result);
+  }
+
+  Future<void> _event(MethodCall call) async {
+    if (_closed) return;
+    if (call.method == 'failure') {
+      final result = call.arguments == 'network'
+          ? DolbyStartup.network
+          : DolbyStartup.unsupported;
+      if (!_startup.isCompleted) {
+        _settle(result);
+      } else {
+        errorController.add(result == DolbyStartup.network
+            ? 'network connection failed'
+            : 'Dolby Vision 播放器无法继续解码');
+      }
+    }
+    if (call.method != 'state' || call.arguments is! Map) return;
+    final data = call.arguments as Map;
+    final videos = (data['width'] as int? ?? 0, data['height'] as int? ?? 0);
+    final params =
+        VideoParams(dw: videos.$1, dh: videos.$2, w: videos.$1, h: videos.$2);
+    final audio = <AudioTrack>[];
+    final subtitle = <SubtitleTrack>[];
+    AudioTrack? audioSelected;
+    SubtitleTrack? subtitleSelected;
+    for (final m in (data['audio'] as List? ?? const []).whereType<Map>()) {
+      if (m['id'] is! String) continue;
+      final track = AudioTrack(
+          m['id'] as String, m['title'] as String?, m['language'] as String?,
+          codec: m['codec'] as String?);
+      audio.add(track);
+      if (m['selected'] == true) audioSelected = track;
+    }
+    for (final m in (data['text'] as List? ?? const []).whereType<Map>()) {
+      if (m['id'] is! String) continue;
+      final track = SubtitleTrack(
+          m['id'] as String, m['title'] as String?, m['language'] as String?,
+          codec: m['codec'] as String?);
+      subtitle.add(track);
+      if (m['selected'] == true) subtitleSelected = track;
+    }
+    final before = state;
+    final video = VideoTrack('1', null, null, codec: 'dolby-vision');
+    final tracks = Tracks(video: [video], audio: audio, subtitle: subtitle);
+    final selected = Track(
+        video: video,
+        audio: audioSelected ?? AudioTrack.auto(),
+        subtitle: subtitleSelected ?? SubtitleTrack.no());
+    state = state.copyWith(
+      playing: data['playing'] == true,
+      completed: data['completed'] == true,
+      buffering: data['buffering'] == true,
+      position: Duration(milliseconds: data['position'] as int? ?? 0),
+      duration: Duration(milliseconds: data['duration'] as int? ?? 0),
+      rate: (data['rate'] as num?)?.toDouble() ?? 1.0,
+      videoParams: params,
+      track: selected,
+      tracks: tracks,
+    );
+    if (before.videoParams.w != params.w || before.videoParams.h != params.h) {
+      videoParamsController.add(params);
+    }
+    playingController.add(state.playing);
+    completedController.add(state.completed);
+    bufferingController.add(state.buffering);
+    positionController.add(state.position);
+    durationController.add(state.duration);
+    rateController.add(state.rate);
+    tracksController.add(tracks);
+    trackController.add(selected);
+
+    dolbyDecoderConfirmed = data['dolby'] == true;
+    if (dolbyDecoderConfirmed) _settle(DolbyStartup.ready);
+  }
+
+  Future<void> _invoke(String method, [Map<String, Object?>? args]) async {
+    if (_closed) return;
+    await channel.invokeMethod<void>(method, args ?? const {});
+  }
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) {
+    if (playable is! Media) {
+      throw UnsupportedError('Expected one Dolby Vision source.');
+    }
+    return _invoke('open', {
+      'uri': playable.uri,
+      'headers': playable.httpHeaders ?? const <String, String>{},
+      'start': playable.start?.inMilliseconds ?? 0,
+      'play': play,
+    });
+  }
+
+  Future<void> unmute() => _invoke('unmute');
+  @override
+  Future<void> play() => _invoke('play');
+  @override
+  Future<void> pause() => _invoke('pause');
+  @override
+  Future<void> stop() => _invoke('stop');
+  @override
+  Future<void> playOrPause() => state.playing ? pause() : play();
+  @override
+  Future<void> seek(Duration duration) =>
+      _invoke('seek', {'position': duration.inMilliseconds});
+  @override
+  Future<void> setRate(double rate) => _invoke('speed', {'value': rate});
+  @override
+  Future<void> setAudioTrack(AudioTrack track) =>
+      _invoke('audio', {'track': track.id});
+  @override
+  Future<void> setSubtitleTrack(SubtitleTrack track) =>
+      _invoke('subtitle', {'track': track.id});
+
+  @override
+  Future<void> dispose() async {
+    if (_closed) return;
+    abortStartup();
+    _closed = true;
+    channel.setMethodCallHandler(null);
+    try {
+      await channel
+          .invokeMethod<void>('shutdown')
+          .timeout(const Duration(milliseconds: 450));
+    } catch (_) {
+      // The platform view also owns and releases its player on removal.
+    }
+    await super.dispose();
+  }
+}

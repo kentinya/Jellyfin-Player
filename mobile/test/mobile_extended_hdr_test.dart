@@ -218,7 +218,7 @@ void main() {
         negotiateMobileSource(_api(metadata, requests), movie,
             capabilities: _Hevc(), extendedHdr: caps),
         throwsA(isA<JellyfinApiException>()));
-    expect(caps.checks, isEmpty);
+    expect(caps.checks, [MobileHdrFormat.dolby5]);
     expect(requests.single['EnableTranscoding'], isFalse);
     requests.clear();
     final converted = await negotiateMobileSource(
@@ -245,6 +245,60 @@ void main() {
           extendedHdr: _Formats({1, 2}),
         ),
         throwsA(isA<JellyfinApiException>()));
+  });
+
+  test('P5 uses Dolby Media3 only when exact hardware and screen qualify',
+      () async {
+    final metadata = _fixture('DOVI', dv: 5, compatibility: 0);
+    final requests = <Map<String, dynamic>>[];
+    final result = await negotiateMobileSource(
+      _api(metadata, requests),
+      movie,
+      capabilities: _Hevc(),
+      extendedHdr: _Formats({1}, decoders: {MobileHdrFormat.dolby5}),
+    );
+    expect(result.hdrRoute?.usesMedia3, isTrue);
+    expect(result.hdrRoute?.output, MobileHdrFormat.dolby5);
+    expect(requests, hasLength(1));
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(
+        canTryNativeHdr(
+          delivery: result.delivery,
+          route: result.hdrRoute,
+          tracks: result.plan.tracks,
+        ),
+        isFalse);
+    await expectLater(
+        negotiateMobileSource(
+          _api(metadata, []),
+          movie,
+          capabilities: _Hevc(),
+          allowNativeDolby: false,
+          extendedHdr: _Formats({1}, decoders: {MobileHdrFormat.dolby5}),
+        ),
+        throwsA(isA<JellyfinApiException>()));
+  });
+
+  test('P8.4 prefers native Dolby, then carries its HLG base if disabled',
+      () async {
+    final metadata = _fixture('DOVIWithHLG', dv: 8, compatibility: 4);
+    final formats = {MobileHdrFormat.dolby8, MobileHdrFormat.hlg};
+    final direct = await negotiateMobileSource(
+      _api(metadata, []),
+      movie,
+      capabilities: _Hevc(),
+      extendedHdr: _Formats({1, 3}, decoders: formats),
+    );
+    expect(direct.hdrRoute?.output, MobileHdrFormat.dolby8);
+    final fallback = await negotiateMobileSource(
+      _api(metadata, []),
+      movie,
+      capabilities: _Hevc(),
+      allowNativeDolby: false,
+      extendedHdr: _Formats({1, 3}, decoders: formats),
+    );
+    expect(fallback.hdrRoute?.output, MobileHdrFormat.hlg);
+    expect(fallback.hdrRoute?.baseLayer, isTrue);
   });
 
   test('HDR10+ display does not substitute for the matching decoder', () async {

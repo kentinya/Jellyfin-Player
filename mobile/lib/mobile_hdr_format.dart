@@ -8,7 +8,9 @@ import 'mobile_hdr_diagnostics.dart';
 enum MobileHdrFormat {
   hdr10('hdr10', 'HDR10', 2),
   hdr10Plus('hdr10plus', 'HDR10+', 4),
-  hlg('hlg', 'HLG', 3);
+  hlg('hlg', 'HLG', 3),
+  dolby5('dv5', '杜比视界 P5', 1),
+  dolby8('dv8', '杜比视界 P8', 1);
 
   const MobileHdrFormat(this.wire, this.label, this.displayType);
   final String wire, label;
@@ -23,12 +25,15 @@ class MobileHdrRoute {
 
   /// A requested native path, not physical display readback.
   final MobileHdrFormat output;
+  bool get usesMedia3 =>
+      output == MobileHdrFormat.dolby5 || output == MobileHdrFormat.dolby8;
   bool get baseLayer =>
-      source == MobileHdrSourceKind.dv7 ||
-      source == MobileHdrSourceKind.dv81 ||
-      source == MobileHdrSourceKind.dv84 ||
-      (source == MobileHdrSourceKind.hdr10Plus &&
-          output == MobileHdrFormat.hdr10);
+      !usesMedia3 &&
+      (source == MobileHdrSourceKind.dv7 ||
+          source == MobileHdrSourceKind.dv81 ||
+          source == MobileHdrSourceKind.dv84 ||
+          (source == MobileHdrSourceKind.hdr10Plus &&
+              output == MobileHdrFormat.hdr10));
   String get label =>
       baseLayer ? '${output.label} 兼容底层（不含增强信息）' : '${output.label} 原片路径';
 }
@@ -84,6 +89,12 @@ MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
   final primaries = _normal(track.colorPrimaries);
   final bc = track.dvBlSignalCompatibilityId;
   if (track.isDolbyVision && track.dolbyVisionProfile == 5) {
+    if (bc != null && bc != 0 ||
+        track.blPresentFlag == 0 ||
+        track.rpuPresentFlag == 0 ||
+        (track.elPresentFlag ?? 0) > 0) {
+      return null;
+    }
     return MobileHdrSourceKind.dv5; // No compatible HDR10/HLG base layer.
   }
   if (track.bitDepth != 10 ||
@@ -135,17 +146,25 @@ List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind) =>
           MobileHdrFormat.hdr10Plus,
           MobileHdrFormat.hdr10
         ],
-      MobileHdrSourceKind.hlg || MobileHdrSourceKind.dv84 => const [
+      MobileHdrSourceKind.hlg => const [MobileHdrFormat.hlg],
+      MobileHdrSourceKind.dv84 => const [
+          MobileHdrFormat.dolby8,
           MobileHdrFormat.hlg
         ],
-      MobileHdrSourceKind.hdr10 ||
-      MobileHdrSourceKind.dv7 ||
-      MobileHdrSourceKind.dv81 =>
-        const [MobileHdrFormat.hdr10],
+      MobileHdrSourceKind.hdr10 || MobileHdrSourceKind.dv7 => const [
+          MobileHdrFormat.hdr10
+        ],
+      MobileHdrSourceKind.dv81 => const [
+          MobileHdrFormat.dolby8,
+          MobileHdrFormat.hdr10
+        ],
+      MobileHdrSourceKind.dv5 => const [MobileHdrFormat.dolby5],
       _ => const [],
     };
 
-Set<String> jellyfinExtendedHdrRanges(Set<int> types) => {
+Set<String> jellyfinExtendedHdrRanges(Set<int> types,
+        {bool allowNativeDolby = true}) =>
+    {
       if (types.contains(2) || types.contains(4)) 'HDR10Plus',
       if (types.contains(2)) ...[
         'DOVIWithHDR10',
@@ -154,4 +173,10 @@ Set<String> jellyfinExtendedHdrRanges(Set<int> types) => {
         'DOVIWithELHDR10Plus',
       ],
       if (types.contains(3)) ...['HLG', 'DOVIWithHLG'],
+      if (allowNativeDolby && types.contains(1)) ...[
+        'DOVI',
+        'DOVIWithHDR10',
+        'DOVIWithHDR10Plus',
+        'DOVIWithHLG',
+      ],
     };

@@ -90,7 +90,7 @@ class MainActivity : FlutterActivity() {
                 AudioDeviceInfo.TYPE_HDMI_EARC -> "earc"
                 else -> "other"
             }
-            val encodings = device.encodings.mapNotNull { encoding ->
+            val encodings = device.encodings.asSequence().mapNotNull { encoding ->
                 when (encoding) {
                     AudioFormat.ENCODING_AC3 -> "ac3"
                     AudioFormat.ENCODING_E_AC3 -> "eac3"
@@ -101,7 +101,7 @@ class MainActivity : FlutterActivity() {
                     AudioFormat.ENCODING_DTS_HD -> "dtshd"
                     else -> null
                 }
-            }.distinct()
+            }.distinct().toList()
             mapOf("type" to type, "encodings" to encodings)
         }
     }

@@ -3,6 +3,7 @@ import 'package:jellyfin_universal_player/video_chapters.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 
 import 'mobile_player_panel.dart';
+import 'mobile_playback_smoothness.dart';
 
 const mobilePlaybackRates = <double>[.5, .75, 1, 1.25, 1.5, 1.75, 2];
 
@@ -24,6 +25,8 @@ class MobileVideoOptionsButton extends StatelessWidget {
     required this.readSegment,
     required this.seekTo,
     this.showSeekPreview,
+    this.readSmoothness,
+    this.setAudioDelay,
   });
 
   final double Function() readRate;
@@ -34,6 +37,8 @@ class MobileVideoOptionsButton extends StatelessWidget {
   final VideoSegment? Function() readSegment;
   final Future<void> Function(Duration) seekTo;
   final Future<void> Function(BuildContext)? showSeekPreview;
+  final Future<MobilePlaybackSmoothness?> Function()? readSmoothness;
+  final Future<bool> Function(int)? setAudioDelay;
 
   Future<T?> _sheet<T>(BuildContext context, List<Widget> children) =>
       showMobilePlayerPanel<T>(
@@ -81,6 +86,12 @@ class MobileVideoOptionsButton extends StatelessWidget {
                 title: Text(segment.label),
                 trailing: Text(mobilePlaybackClock(segment.end)),
                 onTap: () => nav.pop('skip'),
+              ),
+            if (readSmoothness != null)
+              ListTile(
+                leading: const Icon(Icons.monitor_heart_outlined),
+                title: const Text('播放流畅度'),
+                onTap: () => nav.pop('smoothness'),
               ),
             ListTile(
               leading: const Icon(Icons.info_outline_rounded),
@@ -141,6 +152,14 @@ class MobileVideoOptionsButton extends StatelessWidget {
               await showSeekPreview?.call(surface);
             } else if (choice == 'skip' && segment != null) {
               if (identical(segment, readSegment())) await seekTo(segment.end);
+            } else if (choice == 'smoothness' && readSmoothness != null) {
+              await showMobilePlayerPanel<void>(
+                surface,
+                builder: (_) => MobileSmoothnessPanel(
+                  read: readSmoothness!,
+                  setDelay: setAudioDelay,
+                ),
+              );
             } else if (choice == 'diagnostics') {
               final data = readDiagnostics();
               await _sheet<void>(surface, [

@@ -51,6 +51,20 @@ class MainActivity : FlutterActivity() {
         return mapOf("types" to types.toList(), "modeSpecific" to modeSpecific)
     }
 
+    private fun displayTimingSnapshot(): Map<String, Double>? {
+        val active: Display = window.decorView.display ?: return null
+        return buildMap {
+            // The refresh rate reported to this application and the mode's
+            // nominal refresh may differ. Neither measures presentation.
+            val appRate = active.refreshRate.toDouble()
+            if (appRate.isFinite() && appRate > 0) put("refreshHz", appRate)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val modeRate = active.mode.refreshRate.toDouble()
+                if (modeRate.isFinite() && modeRate > 0) put("modeHz", modeRate)
+            }
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(
@@ -58,6 +72,13 @@ class MainActivity : FlutterActivity() {
             "app.jellyfincinema/android_video_capabilities"
         ).setMethodCallHandler { call, result ->
             val method = call.method
+            if (method == "displayTimingSnapshot") {
+                runCatching { displayTimingSnapshot() }.fold(
+                    onSuccess = { result.success(it) },
+                    onFailure = { result.error("display_timing_failed", "Unable to query active display", null) }
+                )
+                return@setMethodCallHandler
+            }
             if (method == "displayHdrSnapshot") {
                 runCatching { displayHdrSnapshot() }.fold(
                     onSuccess = { result.success(it) },

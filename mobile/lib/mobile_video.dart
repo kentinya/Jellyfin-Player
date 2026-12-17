@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/playback_reporter.dart';
 import 'package:jellyfin_universal_player/video_playback_reporting.dart';
+import 'package:jellyfin_universal_player/video_audio_timing.dart';
 import 'package:jellyfin_universal_player/video_chapters.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 import 'package:jellyfin_universal_player/video_trickplay.dart';
@@ -15,6 +16,7 @@ import 'mobile_device_audio.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_episode_picker.dart';
 import 'mobile_playback_exit.dart';
+import 'mobile_playback_smoothness.dart';
 import 'mobile_source_policy.dart';
 import 'mobile_secondary_subtitle.dart';
 import 'mobile_subtitle_selection.dart';
@@ -300,6 +302,39 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     };
   }
 
+  Future<MobilePlaybackSmoothness?> _readSmoothness() async {
+    final plan = _plan;
+    final native = _player.platform;
+    if (!_canUseTools || plan == null || native is! NativePlayer) return null;
+    final result = await MobilePlaybackSmoothness.read(property: (key) async {
+      try {
+        return await native
+            .getProperty(key, waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 450));
+      } catch (_) {
+        return null;
+      }
+    });
+    return _canUseTools && identical(plan, _plan) ? result : null;
+  }
+
+  Future<bool> _setCurrentAudioDelay(int ms) async {
+    final plan = _plan;
+    final native = _player.platform;
+    if (!_canUseTools || plan == null || native is! NativePlayer) return false;
+    const timeout = Duration(milliseconds: 500);
+    return VideoAudioTiming.apply(
+      ms,
+      isCurrent: () => _canUseTools && identical(plan, _plan),
+      write: (key, value) => native
+          .setProperty(key, value, waitForInitialization: false)
+          .timeout(timeout),
+      read: (key) => native
+          .getProperty(key, waitForInitialization: false)
+          .timeout(timeout),
+    );
+  }
+
   Future<void> _chooseEpisode(BuildContext surface) async {
     final id = widget.item.seriesId;
     if (!_canUseTools || id == null || id.isEmpty) return;
@@ -367,6 +402,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         },
         readChapters: _readChapters,
         readDiagnostics: _readDiagnostics,
+        readSmoothness: _readSmoothness,
+        setAudioDelay: _setCurrentAudioDelay,
         currentPosition: () => _player.state.position,
         readSegment: _activeSegment,
         showSeekPreview: _originalTimeline ? _seekPreview : null,

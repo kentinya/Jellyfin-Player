@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_secondary_subtitle.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -8,14 +9,23 @@ typedef ObserveMobileSubtitleCue = Future<void> Function(
     String property, Future<void> Function(String) listener);
 
 class MobileSecondaryOptions {
-  const MobileSecondaryOptions(this.tracks, this.activeId);
+  const MobileSecondaryOptions(this.tracks, this.activeId,
+      {this.external = const [], this.activeExternal});
+  final List<ExternalSubtitle> external;
+  final ExternalSubtitle? activeExternal;
   final List<SubtitleTrack> tracks;
   final String activeId;
 }
 
+abstract class MobileSecondarySelector {
+  Future<MobileSecondaryOptions?> options();
+  Future<bool> select(String id);
+  Future<bool> selectExternal(ExternalSubtitle subtitle) async => false;
+}
+
 /// libmpv decodes and times the text; Flutter draws it separately from the
 /// existing primary subtitle, without enabling native subtitle rendering.
-class MobileSecondarySubtitle {
+class MobileSecondarySubtitle extends MobileSecondarySelector {
   MobileSecondarySubtitle(
       {required this.current,
       required this.available,
@@ -41,6 +51,7 @@ class MobileSecondarySubtitle {
   Future<void>? _observer;
   bool get _eligible => !_disposed && current();
 
+  @override
   Future<MobileSecondaryOptions?> options() async {
     if (!_eligible) return null;
     final main = (await read('sid')).trim();
@@ -54,6 +65,7 @@ class MobileSecondarySubtitle {
     );
   }
 
+  @override
   Future<bool> select(String id) async {
     final revision = ++_revision;
     bool valid() => _eligible && revision == _revision;

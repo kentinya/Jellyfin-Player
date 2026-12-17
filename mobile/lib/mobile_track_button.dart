@@ -34,7 +34,7 @@ class MobileTrackButton extends StatelessWidget {
   final List<ExternalSubtitle> Function()? serverSubtitles;
   final ExternalSubtitle? Function()? activeServerSubtitle;
   final Future<void> Function(ExternalSubtitle)? selectServerSubtitle;
-  final MobileSecondarySubtitle? secondary;
+  final MobileSecondarySelector? secondary;
   static const _secondMenu = ValueKey('secondary-menu');
 
   bool get _audioMenu => kind == MobileTrackKind.audio;
@@ -150,12 +150,13 @@ class MobileTrackButton extends StatelessWidget {
       );
       return;
     }
-    final choice = await _showCompactMenu<String>(
+    final choice = await _showCompactMenu<Object>(
       context,
       title: '第二条字幕',
       entries: (sheet) => [
-        _option(sheet, 'no', '关闭第二条字幕', options.activeId == 'no'),
-        if (options.tracks.isEmpty)
+        _option(sheet, 'no', '关闭第二条字幕',
+            options.activeId == 'no' && options.activeExternal == null),
+        if (options.tracks.isEmpty && options.external.isEmpty)
           const ListTile(dense: true, title: Text('没有其他可用的文本字幕')),
         for (final (index, track) in options.tracks.indexed)
           _option(
@@ -168,9 +169,23 @@ class MobileTrackButton extends StatelessWidget {
             options.activeId == track.id,
             details: trackDetails(codec: track.codec, isDefault: false),
           ),
+        if (options.external.isNotEmpty) ...[
+          const Divider(height: 12),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+            child: Text('服务器外挂字幕', style: Theme.of(sheet).textTheme.labelSmall),
+          ),
+          for (final subtitle in options.external)
+            _option(sheet, subtitle, subtitle.label,
+                subtitle.uri == options.activeExternal?.uri),
+        ],
       ],
     );
-    if (choice != null && !await controller.select(choice)) {
+    if (choice == null) return;
+    final applied = choice is ExternalSubtitle
+        ? await controller.selectExternal(choice)
+        : await controller.select(choice as String);
+    if (!applied) {
       if (!context.mounted) return;
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         const SnackBar(content: Text('未能确认第二条字幕已切换。')),

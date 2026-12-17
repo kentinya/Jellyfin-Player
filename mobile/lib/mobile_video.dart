@@ -18,6 +18,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_dolby_engine.dart';
+import 'mobile_media3_subtitles.dart';
 import 'mobile_playback_session.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
@@ -74,6 +75,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Completer<MethodChannel?>? _dolbySurface;
   Future<DolbyStartup>? _dolbyOpening;
   MobileDolbyEngine? _dolby;
+  MobileMedia3Subtitles? _media3Subtitles;
   bool _dolbyVisible = false, _dolbyReady = false;
 
   void _dolbySurfaceReady(MethodChannel channel) {
@@ -93,6 +95,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     final engine = MobileDolbyEngine(channel);
     _dolby = engine;
+    _media3Subtitles = MobileMedia3Subtitles(
+      engine: engine,
+      current: () => _canUseTools && _originalTimeline && identical(_dolby, engine),
+      available: _externalSubtitles,
+      primaryExternal: () => _subtitles.external,
+      download: widget.api.downloadSubtitle,
+    );
     _playback.attachAlternate(engine);
     try {
       await _openCurrentFile(source).timeout(const Duration(seconds: 3));
@@ -114,6 +123,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void> _useMpvAfterDolby() async {
     await _playback.usePrimary();
     _dolby = null;
+    _media3Subtitles = null;
     if (mounted && !_leaving) {
       setState(() {
         _dolbyReady = false;
@@ -323,6 +333,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   late final _subtitles = MobileSubtitleSelection(
     apply: _applyPrimarySubtitle,
     isCurrent: () => _canUseTools,
+    applyExternal: (subtitle, text) async {
+      if (_media3Subtitles case final media3?) {
+        return media3.applyPrimary(subtitle, text);
+      }
+      await _applyPrimarySubtitle(SubtitleTrack.data(text, title: subtitle.label));
+      return _canUseTools;
+    },
   );
   late final MobileSecondarySubtitle? _secondary = _createSecondary();
 
@@ -1482,13 +1499,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   List<ExternalSubtitle> _externalSubtitles() {
-    if (!_canUseTools || !_originalTimeline || _playback.usingAlternate) {
-      return const [];
-    }
+    if (!_canUseTools || !_originalTimeline) return const [];
     return _plan?.externalSubtitles
-            .where((subtitle) =>
-                RegExp(r'\.(srt|ass|ssa|vtt|webvtt)$', caseSensitive: false)
-                    .hasMatch(subtitle.uri.path))
+            .where((subtitle) => media3SubtitleFormat(subtitle.uri) != null)
             .toList() ??
         const [];
   }
@@ -1533,8 +1546,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             _episodeTracks = _episodeTracks.withSubtitle(track);
           }
         },
-        secondary: _originalTimeline && !_playback.usingAlternate
-            ? _secondary
+        secondary: _originalTimeline
+            ? (_playback.usingAlternate ? _media3Subtitles : _secondary)
             : null,
         serverSubtitles: _externalSubtitles,
         activeServerSubtitle: () => _subtitles.external,

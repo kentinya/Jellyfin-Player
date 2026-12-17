@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -51,6 +52,8 @@ class MobileDolbyEngine extends PlatformPlayer {
   final _startup = Completer<DolbyStartup>();
   bool _closed = false;
   bool dolbyDecoderConfirmed = false;
+  Set<String> secondarySubtitleIds = const {};
+  String secondarySubtitleId = 'no';
   Future<DolbyStartup> waitForStartup({
     Duration timeout = const Duration(seconds: 9),
   }) =>
@@ -88,6 +91,7 @@ class MobileDolbyEngine extends PlatformPlayer {
         VideoParams(dw: videos.$1, dh: videos.$2, w: videos.$1, h: videos.$2);
     final audio = <AudioTrack>[];
     final subtitle = <SubtitleTrack>[];
+    final secondary = <String>{};
     AudioTrack? audioSelected;
     SubtitleTrack? subtitleSelected;
     for (final m in (data['audio'] as List? ?? const []).whereType<Map>()) {
@@ -108,7 +112,10 @@ class MobileDolbyEngine extends PlatformPlayer {
           codec: m['codec'] as String?);
       subtitle.add(track);
       if (m['selected'] == true) subtitleSelected = track;
+      if (m['secondaryText'] == true) secondary.add(track.id);
     }
+    secondarySubtitleIds = secondary;
+    secondarySubtitleId = data['secondaryTextId'] as String? ?? 'no';
     final before = state;
     final video = VideoTrack('1', null, null, codec: 'dolby-vision');
     final tracks = Tracks(video: [video], audio: audio, subtitle: subtitle);
@@ -165,6 +172,25 @@ class MobileDolbyEngine extends PlatformPlayer {
   }
 
   Future<void> unmute() => _invoke('unmute');
+
+  Future<void> setSecondarySubtitle(String id) =>
+      _invoke('secondarySubtitle', {'track': id});
+
+  Future<bool> setExternalSubtitle(String text, String format,
+      {required bool secondary}) async {
+    if (_closed) return false;
+    final bytes = Uint8List.fromList(utf8.encode(text));
+    if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
+      throw const FormatException('字幕文件无效或超过 2 MB');
+    }
+    return await channel.invokeMethod<bool>('externalSubtitle', {
+          'data': bytes,
+          'format': format,
+          'secondary': secondary,
+        }) ??
+        false;
+  }
+
   @override
   Future<void> play() => _invoke('play');
   @override

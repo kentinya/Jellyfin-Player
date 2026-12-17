@@ -4,10 +4,15 @@ import 'package:media_kit/media_kit.dart';
 /// Serializes user intent rather than subtitle downloads. A late download
 /// must not turn subtitles back on after the user picked another option.
 class MobileSubtitleSelection {
-  MobileSubtitleSelection({required this.apply, required this.isCurrent});
+  MobileSubtitleSelection({
+    required this.apply,
+    required this.isCurrent,
+    this.applyExternal,
+  });
 
   final Future<void> Function(SubtitleTrack) apply;
   final bool Function() isCurrent;
+  final Future<bool> Function(ExternalSubtitle, String)? applyExternal;
   int _generation = 0;
   ExternalSubtitle? external;
 
@@ -29,7 +34,11 @@ class MobileSubtitleSelection {
     if (text.trim().isEmpty) {
       throw const FormatException('字幕内容为空');
     }
-    await apply(SubtitleTrack.data(text, title: subtitle.label));
+    if (applyExternal case final externalHandler?) {
+      if (!await externalHandler(subtitle, text)) return;
+    } else {
+      await apply(SubtitleTrack.data(text, title: subtitle.label));
+    }
     if (isCurrent() && generation == _generation) external = subtitle;
   }
 }

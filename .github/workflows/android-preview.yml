@@ -36,6 +36,8 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      RUN_DISPOSABLE_SIGNING: ${{ inputs.release_tag == '' && (inputs.test_release_signing == true || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     defaults:
       run:
         working-directory: mobile
@@ -75,15 +77,15 @@ jobs:
           echo "897d7d9dd838105038810e8a0aff69f59fb6cc9a2d639349819e445a0e00cfb9  $archive" | sha256sum --check
           tar -xzf "$archive" --no-same-owner -C build/media3-audio/assets/licenses
       - name: Build debug preview
-        if: inputs.release_tag == '' && inputs.test_release_signing != true
+        if: inputs.release_tag == '' && env.RUN_DISPOSABLE_SIGNING != 'true'
         run: |
           version="$(sed -nE 's/^version: ([^+ ]+)\+[0-9]+$/\1/p' pubspec.yaml)"
           test -n "$version"
           flutter build apk --debug --target-platform android-arm64 --dart-define=APP_VERSION="$version"
       - name: Build and verify signed ARM64 release
-        if: inputs.release_tag != '' || inputs.test_release_signing == true
+        if: inputs.release_tag != '' || env.RUN_DISPOSABLE_SIGNING == 'true'
         env:
-          DISPOSABLE_SIGNING: ${{ inputs.test_release_signing == true }}
+          DISPOSABLE_SIGNING: ${{ env.RUN_DISPOSABLE_SIGNING == 'true' }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           SIGNER_SHA256: ${{ inputs.signer_sha256 }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -145,7 +147,7 @@ jobs:
           (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
       - name: Verify APK and native libraries
         env:
-          APK_MODE: ${{ (inputs.release_tag != '' || inputs.test_release_signing == true) && 'release' || 'debug' }}
+          APK_MODE: ${{ (inputs.release_tag != '' || env.RUN_DISPOSABLE_SIGNING == 'true') && 'release' || 'debug' }}
         run: |
           python3 - <<'PY'
           import hashlib, os, struct, zipfile
@@ -189,7 +191,7 @@ jobs:
           path: mobile/build/android-release/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: inputs.release_tag == '' && inputs.test_release_signing != true && github.ref != 'refs/heads/main'
+        if: inputs.release_tag == '' && env.RUN_DISPOSABLE_SIGNING != 'true' && github.ref != 'refs/heads/main'
         with:
           name: Jellyfin-Cinema-Android-ARM64-preview
           path: |
@@ -197,7 +199,7 @@ jobs:
             mobile/build/app/outputs/flutter-apk/SHA256SUMS.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: inputs.release_tag != '' || (inputs.test_release_signing != true && github.ref != 'refs/heads/main')
+        if: inputs.release_tag != '' || (env.RUN_DISPOSABLE_SIGNING != 'true' && github.ref != 'refs/heads/main')
         with:
           name: Jellyfin-Cinema-Media3-Audio-Source
           path: ${{ runner.temp }}/media3-audio/corresponding-source/

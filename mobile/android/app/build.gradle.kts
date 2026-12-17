@@ -43,6 +43,10 @@ android {
         assets.srcDir("../../build/media3-audio/assets")
     }
 
+    buildFeatures {
+        resValues = true
+    }
+
     packaging {
         // Preserve the inspected ELF bytes so the installed binaries can be
         // matched directly to the pinned source/recipes in release checks.

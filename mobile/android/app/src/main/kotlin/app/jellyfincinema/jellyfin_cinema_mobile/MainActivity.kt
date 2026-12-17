@@ -1,5 +1,7 @@
 package app.jellyfincinema.jellyfin_cinema_mobile
 
+import android.app.ActivityManager
+import android.content.Context
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -72,6 +74,24 @@ class MainActivity : FlutterActivity() {
             "app.jellyfincinema/android_video_capabilities"
         ).setMethodCallHandler { call, result ->
             val method = call.method
+            if (method == "videoMemorySnapshot") {
+                runCatching {
+                    val manager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                    val memory = ActivityManager.MemoryInfo()
+                    manager.getMemoryInfo(memory)
+                    mapOf(
+                        "totalBytes" to memory.totalMem,
+                        "availableBytes" to memory.availMem,
+                        "thresholdBytes" to memory.threshold,
+                        "lowRam" to manager.isLowRamDevice,
+                        "lowMemory" to memory.lowMemory
+                    )
+                }.fold(
+                    onSuccess = { result.success(it) },
+                    onFailure = { result.error("video_memory_failed", "Unable to query available memory", null) }
+                )
+                return@setMethodCallHandler
+            }
             if (method == "displayTimingSnapshot") {
                 runCatching { displayTimingSnapshot() }.fold(
                     onSuccess = { result.success(it) },

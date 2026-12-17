@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_app.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video.dart';
@@ -123,6 +124,47 @@ void main() {
     expect(() => mobileServer('https://user:pw@example.test'),
         throwsFormatException);
     expect(mobileVideoProfile['TranscodingProfiles'], isEmpty);
+  });
+
+  testWidgets('video cache menu defaults off and persists separately',
+      (tester) async {
+    const channel =
+        MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final values = <String, String>{};
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final args = call.arguments as Map;
+      final key = args['key'] as String;
+      if (call.method == 'write') values[key] = args['value'] as String;
+      if (call.method == 'read') return values[key];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(MobileApp(api: _Api(), sessions: _Sessions()));
+    await tester.pumpAndSettle();
+    Future<void> cacheMenu() async {
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('视频缓存'));
+      await tester.pumpAndSettle();
+    }
+
+    bool selected(String title) =>
+        tester.widget<ListTile>(find.widgetWithText(ListTile, title)).selected;
+    await cacheMenu();
+    expect(selected('默认缓存'), isTrue);
+    await tester.tap(find.text('高码率缓存'));
+    await tester.pumpAndSettle();
+    expect(values, {'mobile_video_high_bitrate_cache_v1': 'on'});
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(MobileApp(api: _Api(), sessions: _Sessions()));
+    await tester.pumpAndSettle();
+    await cacheMenu();
+    expect(selected('高码率缓存'), isTrue);
+    await tester.tap(find.text('默认缓存'));
+    await tester.pumpAndSettle();
+    expect(values, {'mobile_video_high_bitrate_cache_v1': 'off'});
   });
 
   testWidgets('phone uses touch navigation and opens playback route',

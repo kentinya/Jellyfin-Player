@@ -297,6 +297,25 @@ class _LibraryState extends State<_Library> {
       MobilePlaybackPreferences.load();
   MobileSourceMode? _sourceMode;
 
+  late final Future<bool> _savedHighCache =
+      MobilePlaybackPreferences.loadHighBitrateCache();
+  bool? _highCache;
+
+  Future<void> _showVideoCachePreferences() async {
+    final current = _highCache ?? await _savedHighCache;
+    if (!mounted) return;
+    final chosen =
+        await MobilePlaybackPreferences.chooseCache(context, current);
+    if (!mounted || chosen == null || chosen == current) return;
+    _highCache = chosen;
+    final saved = await MobilePlaybackPreferences.saveHighBitrateCache(chosen);
+    if (mounted && !saved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('缓存选项只在当前会话生效，未能保存到设备。')),
+      );
+    }
+  }
+
   Future<void> _showPlaybackPreferences() async {
     final current = _sourceMode ?? await _savedMode;
     if (!mounted) return;
@@ -465,6 +484,7 @@ class _LibraryState extends State<_Library> {
     final mode = custom == null
         ? (_sourceMode ?? await _savedMode)
         : MobileSourceMode.originalOnly;
+    final highCache = custom == null && (_highCache ?? await _savedHighCache);
     if (!mounted) return;
     final navigator = Navigator.of(context);
     var target = item;
@@ -474,7 +494,12 @@ class _LibraryState extends State<_Library> {
         MaterialPageRoute(
           builder: (context) =>
               custom?.call(widget.api, playing) ??
-              MobileVideoPage(api: widget.api, item: playing, sourceMode: mode),
+              MobileVideoPage(
+                api: widget.api,
+                item: playing,
+                sourceMode: mode,
+                highBitrateCache: highCache,
+              ),
         ),
       );
       final next = exit?.next;
@@ -541,6 +566,10 @@ class _LibraryState extends State<_Library> {
               PopupMenuButton<String>(
                 tooltip: '更多操作',
                 onSelected: (choice) async {
+                  if (choice == 'video-cache') {
+                    await _showVideoCachePreferences();
+                    return;
+                  }
                   if (choice == 'strategy') {
                     await _showPlaybackPreferences();
                     return;
@@ -563,6 +592,7 @@ class _LibraryState extends State<_Library> {
                 },
                 itemBuilder: (_) => const [
                   PopupMenuItem(value: 'strategy', child: Text('播放策略')),
+                  PopupMenuItem(value: 'video-cache', child: Text('视频缓存')),
                   PopupMenuItem(value: 'sign-out', child: Text('退出登录')),
                 ],
               ),

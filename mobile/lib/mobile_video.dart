@@ -23,6 +23,7 @@ import 'mobile_subtitle_selection.dart';
 import 'mobile_trickplay.dart';
 import 'mobile_track_button.dart';
 import 'mobile_video_options.dart';
+import 'mobile_video_cache.dart';
 import 'mobile_video_chrome.dart';
 
 // Keep the conservative/default profile available to the Android baseline test.
@@ -34,10 +35,12 @@ class MobileVideoPage extends StatefulWidget {
     required this.api,
     required this.item,
     this.sourceMode = MobileSourceMode.originalOnly,
+    this.highBitrateCache = false,
   });
   final JellyfinApi api;
   final JellyfinItem item;
   final MobileSourceMode sourceMode;
+  final bool highBitrateCache;
 
   @override
   State<MobileVideoPage> createState() => _MobileVideoPageState();
@@ -86,6 +89,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   late final StreamSubscription<String> _errors;
   late final StreamSubscription<bool> _playing;
   MobileVideoSource? _source;
+  MobileVideoCache _videoCache = MobileVideoCache.disabled;
   PlaybackPlan? get _plan => _source?.plan;
   String get _reportMethod => _source?.reportMethod ?? 'DirectPlay';
   List<VideoSegment> _segments = const [];
@@ -147,6 +151,19 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (!mounted || _leaving) return;
       _source = source;
       final plan = source.plan;
+      final native = _player.platform;
+      if (widget.highBitrateCache && native is NativePlayer) {
+        _videoCache = await MobileVideoCache.prepare(
+          enabled: true,
+          isNetworkVideo: const {'https', 'http'}.contains(source.url.scheme),
+          isCurrent: () => mounted && !_leaving && identical(source, _source),
+          // Audio capability probing has already initialized this instance.
+          read: (key) => native.getProperty(key, waitForInitialization: false),
+          write: (key, value) =>
+              native.setProperty(key, value, waitForInitialization: false),
+        );
+      }
+      if (!mounted || _leaving) return;
       await _player.open(
         Media(
           source.url.toString(),
@@ -274,6 +291,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       property('audio-out-params/format'),
       property('audio-out-params/channels'),
       property('audio-out-params/samplerate'),
+      property(MobileVideoCache.property),
     ]);
     final colour = await hdr;
     if (!_canUseTools || !identical(plan, _plan)) return const {};
@@ -295,6 +313,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '当前渲染器': properties[1] ?? unknown,
       ...colour.rows,
       '渲染丢帧': drops != null && drops >= 0 ? '$drops' : unknown,
+      '视频缓存策略': _videoCache.status,
+      '播放器前向缓存上限': MobileVideoCache.describe(properties[7]),
       '前向缓存': cache != null && cache.isFinite && cache >= 0
           ? '${cache.toStringAsFixed(1)} 秒'
           : unknown,

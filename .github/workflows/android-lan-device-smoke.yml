@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine=frequency=440 -t 5 -c:v libx264 -profile:v main -pix_fmt yuv420p -c:a aac -ac 2 -movflags +faststart "$RUNNER_TEMP/lan.mp4"
           python tool/android_lan_fixture.py "$RUNNER_TEMP/lan.mp4" > "$RUNNER_TEMP/fixture.log" 2>&1 &
-          trap 'cat "$RUNNER_TEMP/fixture.log"; adb logcat -d -s flutter | grep CINEMA_LAN || true; tail -25 "$RUNNER_TEMP/emulator.log"' EXIT
+          trap 'cat "$RUNNER_TEMP/fixture.log"; adb logcat -d -s flutter | grep CINEMA_LAN | tail -70 || true; tail -25 "$RUNNER_TEMP/emulator.log"' EXIT
           timeout 90 adb wait-for-device
           for n in $(seq 1 60); do
             if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi

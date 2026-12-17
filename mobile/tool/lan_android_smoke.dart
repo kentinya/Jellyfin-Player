@@ -1,5 +1,6 @@
 // CI-only entry point: no user server, credentials, or release output.
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
@@ -28,7 +29,8 @@ class _ProbeState extends State<_Probe> {
   final _lan = MobileLanHttp();
   late final _api = JellyfinApi(client: _lan, deviceLabel: 'Android CI');
   late final _session = MobilePlaybackSession(
-    Player(), videoAudioFocus: MobileVideoAudioFocus(onPaused: (_) {}),
+    Player(configuration: const PlayerConfiguration(logLevel: MPVLogLevel.v)),
+    videoAudioFocus: MobileVideoAudioFocus(onPaused: (_) {}),
   );
   late final _player = Player(platformPlayer: _session);
   late final _video = VideoController(
@@ -44,6 +46,7 @@ class _ProbeState extends State<_Probe> {
 
   Future<void> _run() async {
     var stage = 'LAN authorization';
+    StreamSubscription<PlayerLog>? logs;
     final base = Uri.parse('http://10.0.2.2:18189/jellyfin');
     try {
       await _lan.authorize(base);
@@ -64,6 +67,20 @@ class _ProbeState extends State<_Probe> {
       if (!media.relay || media.headers.isNotEmpty) {
         throw StateError('Expected credential-free loopback media');
       }
+      stage = 'loopback range request';
+      final reader = HttpClient();
+      try {
+        final request = await reader.getUrl(media.url);
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
+        final response = await request.close().timeout(const Duration(seconds: 8));
+        final bytes = await response.expand((data) => data).toList();
+        debugPrint('CINEMA_LAN_STAGE: loopback range status ${response.statusCode} bytes ${bytes.length}');
+        if (response.statusCode != 206 || bytes.length != 1) {
+          throw StateError('Relay failed to deliver the requested byte');
+        }
+      } finally {
+        reader.close(force: true);
+      }
       final native = _session.native;
       if (native == null) throw StateError('Native player did not initialize');
       stage = 'native video controller';
@@ -71,6 +88,13 @@ class _ProbeState extends State<_Probe> {
       stage = 'mpv restricted options';
       await protectLanMpv(native, hls: media.hls);
       debugPrint('CINEMA_LAN_STAGE: restricted mpv ready');
+      logs = _player.stream.log.listen((entry) {
+        if (const {'error', 'fatal', 'warn'}.contains(entry.level) ||
+            RegExp(r'http|network|demux|open|stream').hasMatch(entry.prefix)) {
+          final redacted = entry.text.replaceAll(RegExp(r'https?://\S+'), '[fixture URL]');
+          debugPrint('CINEMA_LAN_ENGINE: ${entry.prefix} ${entry.level}: $redacted');
+        }
+      });
       stage = 'decoder open';
       await _session.openSource(
         url: media.url,
@@ -98,6 +122,8 @@ class _ProbeState extends State<_Probe> {
       debugPrint('CINEMA_LAN_RESULT: FAIL [$stage] ${e.message}');
     } catch (e) {
       debugPrint('CINEMA_LAN_RESULT: FAIL [$stage] ${e.runtimeType}: $e');
+    } finally {
+      await logs?.cancel();
     }
   }
 

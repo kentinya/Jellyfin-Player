@@ -371,6 +371,8 @@ Future<MobileVideoSource> negotiateMobileSource(
   MobileHdrFormatCapabilities extendedHdr =
       const AndroidHdrFormatCapabilities(),
   bool allowNativeDolby = true,
+  bool allowLocalHdrToneMap = false,
+  bool sdrCompatibilityOnly = false,
   MobileSoftwareVideo software = const MobileSoftwareVideo.disabled(),
   MobileVideoCapabilities capabilities = const AndroidVideoCapabilities(),
   MobileExtraVideoCapabilities extraVideo =
@@ -386,16 +388,20 @@ Future<MobileVideoSource> negotiateMobileSource(
   final softwareSources = <String>{};
   // Do not change the low-bandwidth preset. An HDR bitstream requiring
   // conversion stays on the established compatibility profile.
-  final canProbeHevc = mode != MobileSourceMode.smooth && profiles.isNotEmpty;
+  final canProbeHevc = !sdrCompatibilityOnly &&
+      mode != MobileSourceMode.smooth &&
+      profiles.isNotEmpty;
   final canProbeHdr10 = canProbeHevc && profiles.contains('main 10');
-  final canProbeAv1 = mode != MobileSourceMode.smooth &&
+  final canProbeAv1 = !sdrCompatibilityOnly &&
+      mode != MobileSourceMode.smooth &&
       extraModes.any((value) => const {
             'av1-10',
             'av1-hdr10',
             'av1-hdr10plus',
             'av1-hlg'
           }.contains(value));
-  final canProbeVp9 = mode != MobileSourceMode.smooth &&
+  final canProbeVp9 = !sdrCompatibilityOnly &&
+      mode != MobileSourceMode.smooth &&
       extraModes.any(
           (value) => const {'vp9-10', 'vp9-hdr10', 'vp9-hlg'}.contains(value));
   final (advertiseHdr10, displays) = await (
@@ -404,14 +410,25 @@ Future<MobileVideoSource> negotiateMobileSource(
         ? extendedHdr.displayTypes()
         : Future.value(const <int>{}),
   ).wait;
+  final localToneMap = allowLocalHdrToneMap &&
+      !sdrCompatibilityOnly &&
+      mode != MobileSourceMode.smooth;
+  final advertisedTypes = {
+    ...displays,
+    // These are eligible HDR inputs, not claims about the screen. Each
+    // concrete original still needs an exact decoder check before selection.
+    if (localToneMap) ...{2, 3},
+  };
   final av1HdrRanges = canProbeAv1
-      ? extraCodecHdrRanges(displays, codec: 'av1')
+      ? extraCodecHdrRanges(advertisedTypes, codec: 'av1')
       : const <String>{};
   final vp9HdrRanges = canProbeVp9
-      ? extraCodecHdrRanges(displays, codec: 'vp9')
+      ? extraCodecHdrRanges(advertisedTypes, codec: 'vp9')
       : const <String>{};
 
   final hdrRoutes = <String, MobileHdrRoute>{};
+  final pathsForLocalToneMap =
+      <String, (MobileHdrSourceKind, MediaTrackInfo, String?)>{};
   Future<bool> unsupportedVideo(PlaybackPlan plan,
       {bool rememberSoftware = false}) async {
     if (plan.isHdr) return !hdrRoutes.containsKey(plan.mediaSourceId);
@@ -470,9 +487,9 @@ Future<MobileVideoSource> negotiateMobileSource(
         ...local.legacy,
         ...extraModes.intersection(const {'mpeg2video', 'mpeg4'})
       },
-      allowHdr10: advertiseHdr10,
+      allowHdr10: advertiseHdr10 || (localToneMap && canProbeHdr10),
       extendedHdrRanges: canProbeHevc
-          ? jellyfinExtendedHdrRanges(displays,
+          ? jellyfinExtendedHdrRanges(advertisedTypes,
               allowNativeDolby: allowNativeDolby, allowSdrBase: true)
           : const {},
       av1HdrRanges: av1HdrRanges,
@@ -505,13 +522,15 @@ Future<MobileVideoSource> negotiateMobileSource(
       if (!allowedContainer) continue;
       final kind = hdrSourceKind(video);
       if (kind == null) continue;
+      pathsForLocalToneMap[plan.mediaSourceId] = (kind, video, codec);
       for (final output in hdrOutputOrder(kind, codec: codec)) {
         final usesDolby = output.dolbyProfile != null;
         if (usesDolby &&
             (!allowNativeDolby ||
                 !const {'mkv', 'mp4', 'm4v'}.contains(container) ||
                 (plan.directUrl?.scheme != 'https' &&
-                    mobileLanSessions[api]?.permits(plan.directUrl!) != true))) {
+                    mobileLanSessions[api]?.permits(plan.directUrl!) !=
+                        true))) {
           continue;
         }
         final allowed = codec == 'hevc' && kind == MobileHdrSourceKind.hdr10
@@ -541,6 +560,33 @@ Future<MobileVideoSource> negotiateMobileSource(
           !staticHevc.contains(id) &&
           route.output.displayType != 0 &&
           !current.contains(route.output.displayType));
+    }
+  }
+
+  if (localToneMap) {
+    for (final entry in pathsForLocalToneMap.entries) {
+      if (hdrRoutes.containsKey(entry.key)) continue;
+      final (kind, video, codec) = entry.value;
+      final base = mobileSdrToneMapBase(kind);
+      if (base == null) continue;
+      // Do not infer a 10-bit decode from SDR support or from a display's
+      // advertised HDR formats. For Dolby, only use declared PQ/HLG bases.
+      final exact = codec == 'hevc' && kind == MobileHdrSourceKind.hdr10
+          ? await hdr10.supportsHdr10Video(video)
+          : await extendedHdr.supports(base, video);
+      // Some SDR devices expose Main10/Profile 2 but don't advertise an
+      // HDR presentation profile. A verified 10-bit decoder may still
+      // supply pixels; the actual PQ/HLG readback gates display at startup.
+      final supported = exact ||
+          (codec == 'hevc' &&
+              hevcProfile(video) == 'main 10' &&
+              await capabilities.supportsHevc(video)) ||
+          (const {'av1', 'vp9'}.contains(codec) &&
+              const {'av1-10', 'vp9-10'}.contains(extraVideoMode(video)) &&
+              await extraVideo.supports(video));
+      if (supported) {
+        hdrRoutes[entry.key] = MobileHdrRoute(kind, base, toneMapToSdr: true);
+      }
     }
   }
 

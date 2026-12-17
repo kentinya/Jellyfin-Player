@@ -24,6 +24,7 @@ import 'mobile_playback_session.dart';
 import 'mobile_playback_visibility.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
+import 'mobile_hdr_sdr.dart';
 import 'mobile_network_recovery.dart';
 import 'mobile_software_video.dart';
 import 'mobile_native_hdr.dart';
@@ -79,6 +80,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   MobileDolbyEngine? _dolby;
   MobileMedia3Subtitles? _media3Subtitles;
   bool _dolbyVisible = false, _dolbyReady = false;
+  bool _sdrPending = false, _sdrVerified = false, _sdrNetworkFailure = false;
   int _dolbyViewGeneration = 0;
   final _visibility = MobilePlaybackVisibility();
 
@@ -185,6 +187,99 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
     }
     await _video!.platform.future;
+  }
+
+  bool get _allowSdrToneMap => !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android && !widget.hdr10Trial;
+
+  Future<bool> _tryLocalSdr(MobileVideoSource source) async {
+    final native = _playback.native;
+    final route = source.hdrRoute;
+    final track = source.plan.videoTrack;
+    if (native == null || route == null || track == null) return false;
+    bool current() => mounted && !_leaving && identical(source, _source);
+    final revision = _visibility.revision;
+    _sdrNetworkFailure = false;
+    setState(() => _sdrPending = true);
+    Future<String> read(String key) async {
+      try {
+        return await native.getProperty(key, waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 450));
+      } catch (_) {
+        return '';
+      }
+    }
+
+    final profile = MobileHdrSdrSession(
+      read: read,
+      write: (key, value) => native.setProperty(
+          key, value, waitForInitialization: false).timeout(const Duration(milliseconds: 450)),
+    );
+    try {
+      await _prepareTexture();
+      if (!current() || !await _visibility.whenVisible() || !current()) return false;
+      if (!await profile.prepare(current: current) || !current()) return false;
+      _openingFile = _openCurrentFile(source, startPaused: true);
+      await _openingFile!.timeout(const Duration(seconds: 9));
+      final width = track.width ?? 0;
+      final height = track.height ?? 0;
+      final softAllowed = width > 0 && height > 0 &&
+          width * height <= 1920 * 1080 &&
+          (track.frameRate ?? 1000) <= 30;
+      for (var attempt = 0; attempt < 50 && current(); attempt++) {
+        if (!await _visibility.whenVisible() || !current() || _sdrNetworkFailure) {
+          break;
+        }
+        final values = await Future.wait([
+          read('current-vo'),
+          read('video-out-params/gamma'),
+          read('video-out-params/pixelformat'),
+          read('hwdec-current'),
+          read('video-target-params/gamma'),
+          read('video-target-params/primaries'),
+          read('video-out-params/w'),
+        ]);
+        if (!current()) return false;
+        if ((int.tryParse(values[6].trim()) ?? 0) > 0 &&
+            MobileHdrSdrSession.validFrame(
+              base: route.output,
+              renderer: values[0],
+              gamma: values[1],
+              pixelFormat: values[2],
+              activeDecoder: values[3],
+              softAllowed: softAllowed,
+              targetGamma: values[4],
+              targetPrimaries: values[5],
+            )) {
+          if (!_episodeTracks.empty) await _restoreEpisodeTracks();
+          if (!current()) return false;
+          setState(() => _sdrVerified = true);
+          if (!_background && revision == _visibility.revision) {
+            await _player.play();
+          }
+          return true;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+      }
+      return false;
+    } catch (_) {
+      if (_sdrVerified && current()) setState(() => _sdrVerified = false);
+      return false;
+    } finally {
+      if (current()) {
+        if (!_sdrVerified) {
+          try {
+            await _player.stop().timeout(const Duration(seconds: 2));
+          } catch (_) {
+            throw const JellyfinApiException('无法安全结束本机色调映射，请返回后重开。');
+          }
+          if (current() && !await profile.restore()) {
+            throw const JellyfinApiException('无法安全切回普通播放，请返回后重开。');
+          }
+        }
+        if (current()) setState(() => _sdrPending = false);
+      }
+    }
   }
 
   double get _nativeAspect {
@@ -617,6 +712,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   void _onPlayerError(String message) {
     if (!mounted || _leaving) return;
+    if (_sdrPending) {
+      _sdrNetworkFailure |= MobileStartupRecovery.networkFailure(message);
+      return;
+    }
     if (_dolbyReady && message == mobileDolbyAudioError) {
       // Keep playback controls usable so another embedded track can be selected.
       ScaffoldMessenger.maybeOf(context)
@@ -988,6 +1087,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               mode: widget.sourceMode,
               audio: audio,
               software: software,
+              allowLocalHdrToneMap: _allowSdrToneMap,
             );
       if (!mounted || _leaving) return;
       _source = source;
@@ -1026,6 +1126,29 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             audio: audio,
             software: software,
             allowNativeDolby: false,
+            allowLocalHdrToneMap: _allowSdrToneMap,
+          );
+          if (!mounted || _leaving) return;
+          _source = source;
+        }
+      }
+      if (!dolbyPlaying && source.hdrRoute?.toneMapToSdr == true) {
+        final mapped = await _tryLocalSdr(source);
+        if (!mounted || _leaving) return;
+        if (!mapped) {
+          if (_sdrNetworkFailure) {
+            throw const JellyfinApiException('无法读取 HDR 原片，请检查服务器连接。');
+          }
+          if (widget.sourceMode.directPlayOnly) {
+            throw const JellyfinApiException('本机没能确认 HDR 转 SDR，强制原画未请求转码。可换 SDR 版本，或改用原画优先。');
+          }
+          source = await negotiateMobileSource(
+            widget.api,
+            widget.item,
+            mode: widget.sourceMode,
+            audio: audio,
+            software: software,
+            sdrCompatibilityOnly: true,
           );
           if (!mounted || _leaving) return;
           _source = source;
@@ -1063,8 +1186,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (!mounted || _leaving) return;
       final restoreEpisodeTracks = !widget.hdr10Trial && !_episodeTracks.empty;
-      var nativeReady = dolbyPlaying;
-      if (!dolbyPlaying &&
+      var nativeReady = dolbyPlaying || _sdrVerified;
+      if (!nativeReady &&
           !widget.hdr10Trial &&
           !_background &&
           !kIsWeb &&
@@ -1292,9 +1415,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     return {
       '协商的送流方式': _deliveryLabel,
       if (_source?.hdrRoute case final hdrRoute?)
-        '当前 HDR 路径': (_nativeActive && !_nativeFailed) || _dolbyReady
-            ? '${hdrRoute.label} · 屏幕输出未回读'
-            : '${hdrRoute.label} · 已走通用渲染，不保证 HDR 输出',
+        '当前 HDR 路径': _sdrVerified
+            ? '${hdrRoute.label} · 非屏幕回读'
+            : (_nativeActive && !_nativeFailed) || _dolbyReady
+                ? '${hdrRoute.label} · 屏幕输出未回读'
+                : '${hdrRoute.label} · 已走通用渲染，不保证 HDR 输出',
       if (_source case final source? when source.deliveryReasons.isNotEmpty)
         '服务器请求的原因': source.deliveryReasons.join(' · '),
       '内核解码尺寸': w != null && w > 0 && h != null && h > 0 ? '$w × $h' : unknown,
@@ -1739,7 +1864,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                 )
               else
                 Builder(builder: _playbackControls),
-              if ((!_opened || _retrying || _startupRecovery.pending) &&
+              if (_sdrPending) const ColoredBox(color: Colors.black),
+              if ((!_opened || _sdrPending || _retrying || _startupRecovery.pending) &&
                   _error == null)
                 IgnorePointer(
                   child: Center(

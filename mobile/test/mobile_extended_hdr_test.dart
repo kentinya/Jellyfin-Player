@@ -132,6 +132,128 @@ JellyfinApi _api(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('SDR display can use the original HDR base without requesting transcode',
+      () async {
+    for (final (metadata, expected) in [
+      (_fixture('HDR10'), MobileHdrFormat.hdr10),
+      (_fixture('HDR10Plus'), MobileHdrFormat.hdr10),
+      (_fixture('HLG', transfer: 'arib-std-b67'), MobileHdrFormat.hlg),
+      (
+        _fixture('DOVIWithEL', dv: 7, compatibility: 6, enhancement: true),
+        MobileHdrFormat.hdr10
+      ),
+      (
+        _fixture('DOVIWithHDR10', dv: 8, compatibility: 1),
+        MobileHdrFormat.hdr10
+      ),
+      (
+        _fixture('DOVIWithHLG',
+            dv: 8, compatibility: 4, transfer: 'arib-std-b67'),
+        MobileHdrFormat.hlg
+      ),
+    ]) {
+      final requests = <Map<String, dynamic>>[];
+      final source = await negotiateMobileSource(
+        _api(metadata, requests),
+        movie,
+        capabilities: _Hevc(),
+        extendedHdr: _Formats({}),
+        allowLocalHdrToneMap: true,
+      );
+      expect(source.delivery, VideoDelivery.directPlay, reason: '$metadata');
+      expect(source.engineStart, const Duration(seconds: 21));
+      expect(source.hdrRoute?.output, expected);
+      expect(source.hdrRoute?.toneMapToSdr, isTrue);
+      expect(source.hdrRoute?.usesMedia3, isFalse);
+      expect(
+          canTryNativeHdr(
+              delivery: source.delivery,
+              tracks: source.plan.tracks,
+              route: source.hdrRoute),
+          isFalse);
+      expect(requests, hasLength(1));
+      expect(requests.single['EnableTranscoding'], isFalse);
+    }
+  });
+
+  test('local SDR mode does not displace a verified matching HDR output',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final source = await negotiateMobileSource(
+        _api(_fixture('DOVIWithHDR10', dv: 8, compatibility: 1), requests),
+        movie,
+        capabilities: _Hevc(),
+        extendedHdr: _Formats({1, 2}, decoders: {MobileHdrFormat.dolby8}),
+        allowLocalHdrToneMap: true);
+    expect(source.hdrRoute?.usesMedia3, isTrue);
+    expect(source.hdrRoute?.toneMapToSdr, isFalse);
+  });
+
+  test('AV1 and VP9 can use a verified 10-bit local mapping path', () async {
+    for (final (codec, range, modes, patch, base) in [
+      ('av1', 'HDR10', {'av1-hdr10'}, 'Main', MobileHdrFormat.hdr10),
+      ('vp9', 'HLG', {'vp9-hlg'}, 'Profile 2', MobileHdrFormat.hlg),
+    ]) {
+      final requests = <Map<String, dynamic>>[];
+      final meta = {..._fixture(range), 'Codec': codec, 'Profile': patch};
+      final source = await negotiateMobileSource(
+        _api(meta, requests),
+        movie,
+        capabilities: const _NoHevc(),
+        extraVideo: _Extra(modes),
+        extendedHdr: _Formats({}),
+        allowLocalHdrToneMap: true,
+      );
+      expect(source.delivery, VideoDelivery.directPlay);
+      expect(source.hdrRoute?.output, base);
+      expect(source.hdrRoute?.toneMapToSdr, isTrue);
+    }
+  });
+
+  test(
+      'a failed local mapping can ask for real conversion only in compatibility policy',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _api(_fixture('HDR10'), requests, compatible: true);
+    final source = await negotiateMobileSource(
+      api,
+      movie,
+      mode: MobileSourceMode.originalPreferred,
+      capabilities: _Hevc(),
+      extendedHdr: _Formats({2}),
+      allowLocalHdrToneMap: true,
+      sdrCompatibilityOnly: true,
+    );
+    expect(source.delivery, VideoDelivery.videoTranscode);
+    expect(source.hdrRoute, isNull);
+  });
+
+  test('SDR local mapping does not invent a compatible Dolby P5 base',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _api(_fixture('DOVI', dv: 5, compatibility: 0), requests);
+    await expectLater(
+        negotiateMobileSource(
+          api,
+          movie,
+          capabilities: _Hevc(),
+          extendedHdr: _Formats({}),
+          allowLocalHdrToneMap: true,
+        ),
+        throwsA(isA<JellyfinApiException>()));
+    expect(requests.single['EnableTranscoding'], isFalse);
+    final codec =
+        (requests.single['DeviceProfile'] as Map)['CodecProfiles'] as List;
+    expect(
+        codec
+            .whereType<Map>()
+            .where((m) => m['Codec'] == 'hevc')
+            .single
+            .toString()
+            .contains('SDR|HDR10|DOVI|'),
+        isFalse);
+  });
+
   final paths = [
     (
       'HDR10+',

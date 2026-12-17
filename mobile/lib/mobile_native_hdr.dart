@@ -27,6 +27,8 @@ bool canTryNativeHdr({
       (route == null
           ? isHdr10TrialTrack(video.single)
           : !route.usesMedia3 &&
+              !route.toneMapToSdr &&
+              route.output != MobileHdrFormat.sdrBase &&
               hdrSourceKind(video.single) == route.source &&
               hdrOutputOrder(route.source, codec: mobileHdrCodec(video.single))
                   .contains(route.output)) &&

@@ -30,12 +30,13 @@ String? mobileHdrCodec(MediaTrackInfo track) =>
     isHevcTrack(track) ? 'hevc' : extraVideoCodec(track);
 
 class MobileHdrRoute {
-  const MobileHdrRoute(this.source, this.output);
+  const MobileHdrRoute(this.source, this.output, {this.toneMapToSdr = false});
   final MobileHdrSourceKind source;
+  final bool toneMapToSdr;
 
   /// A requested native path, not physical display readback.
   final MobileHdrFormat output;
-  bool get usesMedia3 => output.dolbyProfile != null;
+  bool get usesMedia3 => !toneMapToSdr && output.dolbyProfile != null;
   bool get baseLayer =>
       !usesMedia3 &&
       (source == MobileHdrSourceKind.dv7 ||
@@ -44,8 +45,11 @@ class MobileHdrRoute {
           source == MobileHdrSourceKind.dv84 ||
           (source == MobileHdrSourceKind.hdr10Plus &&
               output == MobileHdrFormat.hdr10));
-  String get label =>
-      baseLayer ? '${output.label} 兼容底层（不含增强信息）' : '${output.label} 原片路径';
+  String get label => toneMapToSdr
+      ? '${output.label}${baseLayer ? '兼容底层' : '原片'} → 本机 SDR 色调映射'
+      : baseLayer
+          ? '${output.label} 兼容底层（不含增强信息）'
+          : '${output.label} 原片路径';
 }
 
 abstract interface class MobileHdrFormatCapabilities {
@@ -213,6 +217,21 @@ List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind,
         ],
       MobileHdrSourceKind.dv5 => const [MobileHdrFormat.dolby5],
       _ => const [],
+    };
+
+/// The legacy Android GPU renderer can map a verified HDR10 or HLG base;
+/// it cannot reconstruct a Dolby-only P5 picture or a P7 enhancement layer.
+MobileHdrFormat? mobileSdrToneMapBase(MobileHdrSourceKind kind) =>
+    switch (kind) {
+      MobileHdrSourceKind.hdr10 ||
+      MobileHdrSourceKind.hdr10Plus ||
+      MobileHdrSourceKind.dv7 ||
+      MobileHdrSourceKind.dv81 =>
+        MobileHdrFormat.hdr10,
+      MobileHdrSourceKind.hlg ||
+      MobileHdrSourceKind.dv84 =>
+        MobileHdrFormat.hlg,
+      _ => null,
     };
 
 Set<String> jellyfinExtendedHdrRanges(

@@ -42,10 +42,12 @@ Map<String, Object?> androidSourceProfile(
               vp9HdrRanges.isNotEmpty
           ? 'Jellyfin Cinema Android · HDR10'
           : 'Jellyfin Cinema Android · SDR',
-      if (mode.maxStreamingBitrate case final cap?) ...{
-        'MaxStreamingBitrate': cap,
-        'MaxStaticBitrate': cap,
-      },
+      // Jellyfin defaults both omitted fields to 8 Mbps, which can turn
+      // an otherwise compatible 4K original into an unnecessary transcode.
+      // Match the desktop profile for originals; keep the smooth preset
+      // and Jellyfin's own per-user/remote limits intact.
+      'MaxStreamingBitrate': mode.maxStreamingBitrate ?? 200000000,
+      'MaxStaticBitrate': mode.maxStreamingBitrate ?? 200000000,
       'DirectPlayProfiles': [
         for (final container in ['mkv', 'mp4,m4v', 'mov'])
           {

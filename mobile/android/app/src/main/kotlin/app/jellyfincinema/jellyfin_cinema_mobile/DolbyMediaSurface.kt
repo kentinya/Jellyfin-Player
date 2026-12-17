@@ -150,6 +150,7 @@ private class DolbyMediaSurface(
     ).setTrackSelector(textSelector).build()
     private val view = PlayerView(context).apply {
         useController = false
+        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         keepScreenOn = true
         if (Build.VERSION.SDK_INT >= 34) {

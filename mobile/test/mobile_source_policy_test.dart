@@ -202,11 +202,20 @@ void main() {
     final requests = <Map<String, dynamic>>[];
     final cap = _Caps({'main 10'}, maxWidth: 3840);
     final source = await negotiateMobileSource(
-      _negotiator(
-          requests,
-          (_) =>
-              [_withAudio(_hevc('4k-sdr', 3840, profile: 'Main10'), 'eac3')]),
-      _movie,
+      _negotiator(requests, (request) {
+          final profile = request['DeviceProfile'] as Map;
+          final limit = profile['MaxStreamingBitrate'] as int? ?? 8000000;
+          final staticLimit = profile['MaxStaticBitrate'] as int? ?? 8000000;
+          return [
+            {
+              ..._withAudio(_hevc('4k-sdr', 3840, profile: 'Main10'), 'eac3'),
+              'Bitrate': 11000000,
+              'SupportsDirectPlay':
+                  limit >= 11000000 && staticLimit >= 11000000,
+            },
+          ];
+        }),
+        _movie,
       capabilities: cap,
       audio: MobileAudioCapabilities.fromDecoders(['eac3']),
     );

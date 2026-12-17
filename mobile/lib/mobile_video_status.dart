@@ -23,15 +23,15 @@ class MobileVideoStatus extends StatelessWidget {
     final problem = error;
     final status = reconnecting
         ? connectionTakingLong
-            ? '网络仍未恢复，可返回重开'
-            : '连接恢复中…'
+              ? '网络仍未恢复，可返回重开'
+              : '连接恢复中…'
         : recovering
-            ? '正在恢复播放…'
-            : loading
-                ? hasSource
-                    ? '正在加载视频…'
-                    : '正在获取片源…'
-                : null;
+        ? '正在恢复播放…'
+        : loading
+        ? hasSource
+              ? '正在加载视频…'
+              : '正在获取片源…'
+        : null;
     return IgnorePointer(
       child: Stack(
         fit: StackFit.expand,
@@ -51,13 +51,18 @@ class MobileVideoStatus extends StatelessWidget {
             )
           else if (status != null)
             Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const CircularProgressIndicator(),
-                  const SizedBox(height: 12),
-                  Text(status),
-                ],
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black87,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  child: Text(status, textAlign: TextAlign.center),
+                ),
               ),
             ),
         ],

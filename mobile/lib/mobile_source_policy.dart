@@ -4,6 +4,7 @@ import 'package:jellyfin_universal_player/video_delivery.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_device_video.dart';
 import 'mobile_hdr10_trial.dart';
+import 'mobile_hdr_format.dart';
 
 /// A choice for the next opening only. Never modifies Jellyfin configuration.
 enum MobileSourceMode {
@@ -27,9 +28,10 @@ Map<String, Object?> androidSourceProfile(
   MobileAudioCapabilities audio = const MobileAudioCapabilities.baseline(),
   bool preserveHevcForAudioFallback = false,
   bool allowHdr10 = false,
+  Set<String> extendedHdrRanges = const {},
 }) =>
     {
-      'Name': allowHdr10
+      'Name': allowHdr10 || extendedHdrRanges.isNotEmpty
           ? 'Jellyfin Cinema Android · HDR10'
           : 'Jellyfin Cinema Android · SDR',
       if (mode.maxStreamingBitrate case final cap?) ...{
@@ -78,11 +80,15 @@ Map<String, Object?> androidSourceProfile(
             'Type': 'Video',
             'Codec': 'hevc',
             'Conditions': [
-              if (allowHdr10)
-                const {
+              if (allowHdr10 || extendedHdrRanges.isNotEmpty)
+                {
                   'Condition': 'EqualsAny',
                   'Property': 'VideoRangeType',
-                  'Value': 'SDR|HDR10',
+                  'Value': [
+                    'SDR',
+                    if (allowHdr10) 'HDR10',
+                    ...extendedHdrRanges,
+                  ].join('|'),
                   'IsRequired': true,
                 }
               else
@@ -299,6 +305,7 @@ class MobileVideoSource {
     required this.serverPath,
     required this.deliveryReasons,
     required this.sourceCount,
+    this.hdrRoute,
   });
 
   final PlaybackPlan plan;
@@ -308,6 +315,7 @@ class MobileVideoSource {
   final String reportMethod;
   final bool serverPath;
   final List<String> deliveryReasons;
+  final MobileHdrRoute? hdrRoute;
 
   /// Number of candidates returned for this negotiation, not total files in the library.
   final int sourceCount;
@@ -327,6 +335,8 @@ Future<MobileVideoSource> negotiateMobileSource(
   JellyfinItem item, {
   MobileSourceMode mode = MobileSourceMode.originalOnly,
   MobileHdr10Capabilities hdr10 = const AndroidHdr10Capabilities(),
+  MobileHdrFormatCapabilities extendedHdr =
+      const AndroidHdrFormatCapabilities(),
   MobileVideoCapabilities capabilities = const AndroidVideoCapabilities(),
   MobileExtraVideoCapabilities extraVideo =
       const AndroidExtraVideoCapabilities(),
@@ -337,13 +347,15 @@ Future<MobileVideoSource> negotiateMobileSource(
   final (profiles, extraModes) = videoCaps;
   // Do not change the low-bandwidth preset. An HDR bitstream requiring
   // conversion stays on the established compatibility profile.
-  final advertiseHdr10 = mode != MobileSourceMode.smooth &&
-      profiles.contains('main 10') &&
-      await hdr10.displaySupportsHdr10();
+  final canProbeHdr =
+      mode != MobileSourceMode.smooth && profiles.contains('main 10');
+  final (advertiseHdr10, displays) = canProbeHdr
+      ? await (hdr10.displaySupportsHdr10(), extendedHdr.displayTypes()).wait
+      : (false, const <int>{});
 
-  final hdr10Originals = <String>{};
+  final hdrRoutes = <String, MobileHdrRoute>{};
   Future<bool> unsupportedVideo(PlaybackPlan plan) async {
-    if (plan.isHdr) return !hdr10Originals.contains(plan.mediaSourceId);
+    if (plan.isHdr) return !hdrRoutes.containsKey(plan.mediaSourceId);
     for (final track in plan.tracks) {
       if (isHevcTrack(track) &&
           (!profiles.contains(hevcProfile(track)) ||
@@ -378,28 +390,50 @@ Future<MobileVideoSource> negotiateMobileSource(
       extraVideoModes: extraModes,
       audio: audio,
       allowHdr10: advertiseHdr10,
+      extendedHdrRanges: jellyfinExtendedHdrRanges(displays),
     ),
   );
 
-  if (advertiseHdr10) {
+  if (advertiseHdr10 || displays.isNotEmpty) {
     for (final plan in plans) {
       final videos =
           plan.tracks.where((track) => track.type == 'Video').toList();
       final container = plan.container?.split(',').first.trim().toLowerCase();
-      if (plan.isHdr &&
-          plan.supportsDirectPlay &&
-          plan.directUrl != null &&
-          const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container) &&
-          videos.length == 1 &&
-          isHdr10TrialTrack(videos.single) &&
-          await hdr10.supportsHdr10Video(videos.single)) {
-        hdr10Originals.add(plan.mediaSourceId);
+      if (!plan.isHdr ||
+          !plan.supportsDirectPlay ||
+          plan.directUrl == null ||
+          !const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container) ||
+          videos.length != 1) {
+        continue;
+      }
+      final video = videos.single;
+      final kind = hdrSourceKind(video);
+      if (kind == null) continue;
+      for (final output in hdrOutputOrder(kind)) {
+        final allowed = kind == MobileHdrSourceKind.hdr10
+            ? advertiseHdr10 && await hdr10.supportsHdr10Video(video)
+            : displays.contains(output.displayType) &&
+                await extendedHdr.supports(output, video);
+        if (allowed) {
+          hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(kind, output);
+          break;
+        }
       }
     }
-    // A dock/display can change during server negotiation. Fail closed if
-    // the screen changed; never infer HDR output from source eligibility.
-    if (hdr10Originals.isNotEmpty && !await hdr10.displaySupportsHdr10()) {
-      hdr10Originals.clear();
+    // A dock or display can change during negotiation. Recheck only the
+    // display capability that justified each proposed route.
+    if (hdrRoutes.values
+            .any((route) => route.source == MobileHdrSourceKind.hdr10) &&
+        !await hdr10.displaySupportsHdr10()) {
+      hdrRoutes
+          .removeWhere((_, route) => route.source == MobileHdrSourceKind.hdr10);
+    }
+    if (hdrRoutes.values
+        .any((route) => route.source != MobileHdrSourceKind.hdr10)) {
+      final current = await extendedHdr.displayTypes();
+      hdrRoutes.removeWhere((_, route) =>
+          route.source != MobileHdrSourceKind.hdr10 &&
+          !current.contains(route.output.displayType));
     }
   }
 
@@ -423,7 +457,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       resumeAt: item.resumeAt,
       unsupportedVideoSources: unsupported,
       unsupportedAudioSources: audioUnsupported,
-      hdr10Originals: hdr10Originals,
+      hdrRoutes: hdrRoutes,
     );
     if (selected.delivery == VideoDelivery.directPlay ||
         selected.delivery == VideoDelivery.remux ||
@@ -435,7 +469,7 @@ Future<MobileVideoSource> negotiateMobileSource(
     if (unsupported.isEmpty && audioUnsupported.isEmpty) rethrow;
     if (mode.directPlayOnly) {
       final blockedHdr = plans.any(
-          (plan) => plan.isHdr && !hdr10Originals.contains(plan.mediaSourceId));
+          (plan) => plan.isHdr && !hdrRoutes.containsKey(plan.mediaSourceId));
       throw JellyfinApiException(blockedHdr
           ? '强制原画：当前设备未确认支持此 HDR 片源，未请求转码。可换片源，或改用原画优先尝试兼容播放。'
           : unsupported.isNotEmpty
@@ -513,7 +547,7 @@ MobileVideoSource selectMobileSource(
   Duration? resumeAt,
   Set<String> unsupportedVideoSources = const {},
   Set<String> unsupportedAudioSources = const {},
-  Set<String> hdr10Originals = const {},
+  Map<String, MobileHdrRoute> hdrRoutes = const {},
   bool requireEncodedAudio = false,
 }) {
   MobileVideoSource? best;
@@ -537,7 +571,7 @@ MobileVideoSource selectMobileSource(
         canUseStatic &&
         plan.supportsDirectPlay &&
         direct != null &&
-        (!plan.isHdr || hdr10Originals.contains(plan.mediaSourceId))) {
+        (!plan.isHdr || hdrRoutes.containsKey(plan.mediaSourceId))) {
       return MobileVideoSource._(
         plan: plan,
         url: direct,
@@ -549,6 +583,7 @@ MobileVideoSource selectMobileSource(
         serverPath: false,
         deliveryReasons: const [],
         sourceCount: candidates.length,
+        hdrRoute: hdrRoutes[plan.mediaSourceId],
       );
     }
 
@@ -602,6 +637,15 @@ MobileVideoSource selectMobileSource(
     );
   }
   if (best != null) return best;
+  if (candidates.isNotEmpty &&
+      candidates.every((plan) =>
+          plan.videoTrack != null &&
+          hdrSourceKind(plan.videoTrack!) == MobileHdrSourceKind.dv5)) {
+    throw JellyfinApiException(mode.directPlayOnly
+        ? '杜比视界 P5 没有 HDR10/HLG 兼容底层，当前内核不能原生直放。切到原画优先可尝试 Jellyfin 色调映射。'
+        : '杜比视界 P5 没有兼容底层，Jellyfin 没有返回可用的转换流。请检查服务器色调映射和转码权限。');
+  }
+
   throw JellyfinApiException(switch (mode) {
     MobileSourceMode.originalOnly => '强制原画：服务器没有返回可在当前安卓设备上直放的版本。',
     MobileSourceMode.originalPreferred => '服务器没有返回适合安卓的直放或兼容流，请检查片源及账号的转码权限。',

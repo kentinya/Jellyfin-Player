@@ -1195,13 +1195,14 @@ class MediaTrackInfo {
     final p = (profile ?? '').toLowerCase();
     return isDolbyVision || transfer.contains('smpte2084') || transfer.contains('pq') ||
         transfer.contains('arib-std-b67') || transfer.contains('hlg') ||
-        range.contains('hdr') || range.contains('dolby') || range.contains('dovi') ||
+        range.contains('hdr') || range.contains('hlg') || range.contains('dolby') || range.contains('dovi') ||
         p.contains('dolby vision') || p.contains('hdr10');
   }
   String get hdrLabel {
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
     final transfer = (colorTransfer ?? '').toLowerCase();
     if (isDolbyVisionProfile81) return 'Dolby Vision P8.1';
+    if (dolbyVisionProfile == 8 && dvBlSignalCompatibilityId == 4) return 'Dolby Vision P8.4';
     // For P7, show the codec level separately from the profile and BL ID.
     final level = dvLevel;
     if (dolbyVisionProfile == 7 && level != null && level > 0) {

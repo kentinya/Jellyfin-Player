@@ -767,7 +767,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           !kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android &&
           native is NativePlayer &&
-          canTryNativeHdr(delivery: source.delivery, tracks: plan.tracks)) {
+          canTryNativeHdr(
+              delivery: source.delivery,
+              tracks: plan.tracks,
+              route: source.hdrRoute)) {
         _nativeOpening = _tryNative(source, native, restoreEpisodeTracks);
         nativeReady = await _nativeOpening!;
         if (!mounted || _leaving) return;
@@ -978,6 +981,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final h = video.h;
     return {
       '协商的送流方式': _deliveryLabel,
+      if (_source?.hdrRoute case final hdrRoute?)
+        '当前 HDR 路径': _nativeActive && !_nativeFailed
+            ? '${hdrRoute.label} · 屏幕输出未回读'
+            : '${hdrRoute.label} · 已走通用渲染，不保证 HDR 输出',
       if (_source case final source? when source.deliveryReasons.isNotEmpty)
         '服务器请求的原因': source.deliveryReasons.join(' · '),
       '内核解码尺寸': w != null && w > 0 && h != null && h > 0 ? '$w × $h' : unknown,

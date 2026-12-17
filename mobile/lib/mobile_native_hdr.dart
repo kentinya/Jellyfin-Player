@@ -9,6 +9,7 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_delivery.dart';
 
 import 'mobile_hdr10_trial.dart';
+import 'mobile_hdr_format.dart';
 import 'mobile_hdr_surface_options.dart';
 
 const nativeHdrSurfaceType = 'app.jellyfincinema/hdr_native_surface';
@@ -18,11 +19,15 @@ const nativeHdrSurfaceType = 'app.jellyfincinema/hdr_native_surface';
 bool canTryNativeHdr({
   required VideoDelivery delivery,
   required Iterable<MediaTrackInfo> tracks,
+  MobileHdrRoute? route,
 }) {
   if (delivery != VideoDelivery.directPlay) return false;
   final video = tracks.where((item) => item.type == 'Video').toList();
   return video.length == 1 &&
-      isHdr10TrialTrack(video.single) &&
+      (route == null
+          ? isHdr10TrialTrack(video.single)
+          : hdrSourceKind(video.single) == route.source &&
+              hdrOutputOrder(route.source).contains(route.output)) &&
       tracks.where((item) => item.type == 'Subtitle').every((track) {
         return const {
           'srt',

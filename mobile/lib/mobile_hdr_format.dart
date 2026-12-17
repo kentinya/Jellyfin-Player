@@ -1,0 +1,157 @@
+import 'package:flutter/services.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
+
+import 'mobile_device_video.dart';
+import 'mobile_hdr10_trial.dart';
+import 'mobile_hdr_diagnostics.dart';
+
+enum MobileHdrFormat {
+  hdr10('hdr10', 'HDR10', 2),
+  hdr10Plus('hdr10plus', 'HDR10+', 4),
+  hlg('hlg', 'HLG', 3);
+
+  const MobileHdrFormat(this.wire, this.label, this.displayType);
+  final String wire, label;
+  final int displayType;
+}
+
+enum MobileHdrSourceKind { hdr10, hdr10Plus, hlg, dv5, dv7, dv81, dv84 }
+
+class MobileHdrRoute {
+  const MobileHdrRoute(this.source, this.output);
+  final MobileHdrSourceKind source;
+
+  /// A requested native path, not physical display readback.
+  final MobileHdrFormat output;
+  bool get baseLayer =>
+      source == MobileHdrSourceKind.dv7 ||
+      source == MobileHdrSourceKind.dv81 ||
+      source == MobileHdrSourceKind.dv84 ||
+      (source == MobileHdrSourceKind.hdr10Plus &&
+          output == MobileHdrFormat.hdr10);
+  String get label =>
+      baseLayer ? '${output.label} 兼容底层（不含增强信息）' : '${output.label} 原片路径';
+}
+
+abstract interface class MobileHdrFormatCapabilities {
+  Future<Set<int>> displayTypes();
+  Future<bool> supports(MobileHdrFormat format, MediaTrackInfo track);
+}
+
+class AndroidHdrFormatCapabilities implements MobileHdrFormatCapabilities {
+  const AndroidHdrFormatCapabilities();
+  static const _channel =
+      MethodChannel('app.jellyfincinema/android_video_capabilities');
+
+  @override
+  Future<Set<int>> displayTypes() async =>
+      (await AndroidHdrDisplayCapabilities.read())?.types.toSet() ?? const {};
+
+  @override
+  Future<bool> supports(MobileHdrFormat format, MediaTrackInfo track) async {
+    if (hdrSourceKind(track) == null) return false;
+    try {
+      return await _channel.invokeMethod<bool>('supportsHdrFormat', {
+            'profile': format.wire,
+            'width': track.width,
+            'height': track.height,
+            'fps': track.frameRate,
+            if ((track.bitRate ?? 0) > 0) 'bitrate': track.bitRate,
+          }).timeout(const Duration(milliseconds: 900)) ==
+          true;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+String _normal(String? text) => (text ?? '').trim().toLowerCase();
+bool _pq(String value) => const {'smpte2084', 'pq', 'st2084'}.contains(value);
+bool _hlg(String value) => const {'arib-std-b67', 'hlg'}.contains(value);
+
+MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
+  if (track.type != 'Video' ||
+      !isHevcTrack(track) ||
+      (track.width ?? 0) <= 0 ||
+      (track.height ?? 0) <= 0 ||
+      track.frameRate == null ||
+      !track.frameRate!.isFinite ||
+      track.frameRate! <= 0) {
+    return null;
+  }
+  final range = _normal(track.videoRangeType);
+  final transfer = _normal(track.colorTransfer);
+  final primaries = _normal(track.colorPrimaries);
+  final bc = track.dvBlSignalCompatibilityId;
+  if (track.isDolbyVision && track.dolbyVisionProfile == 5) {
+    return MobileHdrSourceKind.dv5; // No compatible HDR10/HLG base layer.
+  }
+  if (track.bitDepth != 10 ||
+      (primaries.isNotEmpty &&
+          !const {'bt2020', 'bt.2020'}.contains(primaries))) {
+    return null;
+  }
+  if (track.isDolbyVision) {
+    if (track.blPresentFlag == 0) return null;
+    switch (track.dolbyVisionProfile) {
+      case 7
+          when bc == 6 &&
+              const {'doviwithel', 'doviwithelhdr10plus'}.contains(range) &&
+              (transfer.isEmpty || _pq(transfer)):
+        return MobileHdrSourceKind.dv7;
+      case 8
+          when bc == 1 &&
+              const {'doviwithhdr10', 'doviwithhdr10plus'}.contains(range) &&
+              (transfer.isEmpty || _pq(transfer)):
+        return MobileHdrSourceKind.dv81;
+      case 8
+          when bc == 4 &&
+              range == 'doviwithhlg' &&
+              (transfer.isEmpty || _hlg(transfer)):
+        return MobileHdrSourceKind.dv84;
+    }
+    return null;
+  }
+  if (hevcProfile(track) != 'main 10' ||
+      (track.rpuPresentFlag ?? 0) > 0 ||
+      (track.elPresentFlag ?? 0) > 0) {
+    return null;
+  }
+  if (isHdr10TrialTrack(track)) return MobileHdrSourceKind.hdr10;
+  if (const {'hdr10plus', 'hdr10+'}.contains(range) &&
+      track.hdr10PlusPresentFlag != false &&
+      (transfer.isEmpty || _pq(transfer))) {
+    return MobileHdrSourceKind.hdr10Plus;
+  }
+  if (range == 'hlg' && (transfer.isEmpty || _hlg(transfer))) {
+    return MobileHdrSourceKind.hlg;
+  }
+  return null;
+}
+
+List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind) =>
+    switch (kind) {
+      MobileHdrSourceKind.hdr10Plus => const [
+          MobileHdrFormat.hdr10Plus,
+          MobileHdrFormat.hdr10
+        ],
+      MobileHdrSourceKind.hlg || MobileHdrSourceKind.dv84 => const [
+          MobileHdrFormat.hlg
+        ],
+      MobileHdrSourceKind.hdr10 ||
+      MobileHdrSourceKind.dv7 ||
+      MobileHdrSourceKind.dv81 =>
+        const [MobileHdrFormat.hdr10],
+      _ => const [],
+    };
+
+Set<String> jellyfinExtendedHdrRanges(Set<int> types) => {
+      if (types.contains(2) || types.contains(4)) 'HDR10Plus',
+      if (types.contains(2)) ...[
+        'DOVIWithHDR10',
+        'DOVIWithHDR10Plus',
+        'DOVIWithEL',
+        'DOVIWithELHDR10Plus',
+      ],
+      if (types.contains(3)) ...['HLG', 'DOVIWithHLG'],
+    };

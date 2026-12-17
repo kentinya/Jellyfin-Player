@@ -15,6 +15,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_hdr_diagnostics.dart';
+import 'mobile_network_recovery.dart';
 import 'mobile_episode_picker.dart';
 import 'mobile_playback_exit.dart';
 import 'mobile_playback_smoothness.dart';
@@ -101,6 +102,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void>? _openingFile;
   bool _retrying = false, _openingSoftware = false;
   bool _decoderErrorShown = false, _networkErrorShown = false;
+  late final StreamSubscription<bool> _networkBuffering, _networkCompleted;
+  late final StreamSubscription<Duration> _networkPosition;
+  bool _rangeReconnect = false, _waitingForConnection = false;
+  bool _connectionTakingLong = false;
+  Timer? _networkWaitDeadline;
+  Duration _networkWaitFrom = Duration.zero;
 
   MobileVideoSource? _source;
   MobileVideoCache _videoCache = MobileVideoCache.disabled;
@@ -127,6 +134,25 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _decoderLogs = _player.stream.log.listen(_onDecoderLog);
     _decodedFrames = _player.stream.videoParams.listen(_onVideoParams);
     _errors = _player.stream.error.listen(_onPlayerError);
+    _networkBuffering = _player.stream.buffering.listen((buffering) {
+      if (mounted && !_leaving && _waitingForConnection) setState(() {});
+    });
+    _networkPosition = _player.stream.position.listen((position) {
+      if (mounted &&
+          !_leaving &&
+          _waitingForConnection &&
+          !_player.state.buffering &&
+          position > _networkWaitFrom + const Duration(milliseconds: 350)) {
+        _clearConnectionWait();
+      }
+    });
+    _networkCompleted = _player.stream.completed.listen((completed) {
+      if (!completed || !mounted || _leaving || !_waitingForConnection) return;
+      final truncated = MobileNetworkRecovery.prematureEnd(
+          _player.state.position, _player.state.duration);
+      _clearConnectionWait(failed: truncated);
+    });
+
     _playing = _player.stream.playing.listen((playing) {
       if (_leaving) return;
       if (playing && _background) unawaited(_player.pause());
@@ -151,6 +177,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   void _onDecoderLog(PlayerLog log) {
+    if (MobileNetworkRecovery.engineRetry(log.prefix, log.text)) {
+      _beginConnectionWait();
+    }
+
     if (!mounted ||
         _leaving ||
         _background ||
@@ -174,6 +204,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   void _onPlayerError(String message) {
     if (!mounted || _leaving) return;
+    if (MobileNetworkRecovery.transientFailure(message) &&
+        _beginConnectionWait()) {
+      return;
+    }
+    if (_waitingForConnection) _clearConnectionWait();
+
     final network = MobileStartupRecovery.networkFailure(message);
     if (_startupRecovery.pending || _retrying) {
       if (!network) return;
@@ -187,6 +223,48 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _decoderErrorShown =
           MobileStartupRecovery.looksLikeHardwareFailure(message);
       _error = network ? '无法读取视频，请检查服务器连接或登录状态。' : '无法播放当前片源，请尝试其他影片或播放策略。';
+    });
+  }
+
+  bool _beginConnectionWait() {
+    if (!mounted ||
+        _leaving ||
+        _background ||
+        !_rangeReconnect ||
+        !_opened ||
+        !_startupRecovery.decoded ||
+        _retrying) {
+      return false;
+    }
+    if (_waitingForConnection) return true;
+    setState(() {
+      _networkWaitFrom = _player.state.position;
+      _waitingForConnection = true;
+      _connectionTakingLong = false;
+      _networkErrorShown = false;
+      _error = null;
+    });
+    _networkWaitDeadline = Timer(
+      MobileNetworkRecovery.maxLocalWait,
+      () {
+        if (mounted && !_leaving && _waitingForConnection) {
+          setState(() => _connectionTakingLong = true);
+        }
+      },
+    );
+    return true;
+  }
+
+  void _clearConnectionWait({bool failed = false}) {
+    _networkWaitDeadline?.cancel();
+    if (!mounted || _leaving || !_waitingForConnection) return;
+    setState(() {
+      _waitingForConnection = false;
+      _connectionTakingLong = false;
+      if (failed) {
+        _networkErrorShown = true;
+        _error = '连接没有恢复，请检查网络后重新播放。';
+      }
     });
   }
 
@@ -362,6 +440,23 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         );
       }
       if (!mounted || _leaving) return;
+      if (native is NativePlayer &&
+          MobileNetworkRecovery.supports(
+            source.url,
+            original: source.canUseOriginalTimelineFeatures,
+            trial: widget.hdr10Trial,
+          )) {
+        _rangeReconnect = await MobileNetworkRecovery.configure(
+          read: (key) => native.getProperty(key, waitForInitialization: false),
+          write: (key, value) => native.setProperty(
+            key,
+            value,
+            waitForInitialization: false,
+          ),
+          current: () => mounted && !_leaving && identical(source, _source),
+        );
+      }
+      if (!mounted || _leaving) return;
       if (_eligibleForStartupRecovery) _startupClock.start();
       _openingFile = _openCurrentFile(source);
       await _openingFile;
@@ -400,6 +495,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _background = true;
+      if (_waitingForConnection) _clearConnectionWait();
       _retryDelay?.cancel();
       if (_startupRecovery.pending && mounted) {
         setState(_startupRecovery.cancelPending);
@@ -412,6 +508,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final previous = _exitReport;
     if (previous != null) return previous;
     _heartbeat?.cancel();
+    _networkWaitDeadline?.cancel();
     _retryDelay?.cancel();
     _retryDeadline?.cancel();
     final plan = _plan;
@@ -432,6 +529,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_errors.cancel());
     unawaited(_decoderLogs.cancel());
+    unawaited(_networkBuffering.cancel());
+    unawaited(_networkCompleted.cancel());
+    unawaited(_networkPosition.cancel());
     unawaited(_decodedFrames.cancel());
     unawaited(_playing.cancel());
     unawaited(_finish());
@@ -726,6 +826,22 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                           const Text('正在恢复播放…'),
                         ],
                       ],
+                    ),
+                  ),
+                ),
+              if (_waitingForConnection &&
+                  _player.state.buffering &&
+                  _error == null)
+                IgnorePointer(
+                  child: Center(
+                    child: Chip(
+                      avatar: const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      label: Text(
+                          _connectionTakingLong ? '网络仍未恢复，可返回重开' : '连接恢复中…'),
                     ),
                   ),
                 ),

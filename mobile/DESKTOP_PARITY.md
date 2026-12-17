@@ -38,3 +38,7 @@ Android 上 MediaKit 此版本的 `SurfaceProducer` 交给 Flutter 纹理合成�
 实验页等 mpv 回报原生输出、MediaCodec 硬解与已知帧尺寸，同时确认表面绑定后才恢复音频。表面丢失、切到后台、读回不符或超时会停止，不暗中回退至纹理或软件解码。保留基础播放/暂停和诊断；字幕、进度拖动与画质选项不在这次对照试播。关闭时先停止、清空 libmpv 的 `wid` 并结束播放器，再延后释放 JNI Surface 句柄。
 
 用同一设备、同一 HDR10 样片分别从两个入口播放。记下两边「播放诊断」中输出后端、硬解、色彩读数，以及显示设备独立报告的状态。原生输出绑定和 MediaCodec 硬解不是面板 HDR 证明；没有外部结果仍标未确认。参考 [mpv Android 嵌入输出](https://mpv.io/manual/stable/#options)和 [Android HDR 播放](https://developer.android.com/media/grow/hdr-playback)。
+
+## 原画直放断线续播
+
+普通 HTTP(S) 原画直放使用 libmpv/FFmpeg 的有界 Range 重连：在原播放器、原 URL 和已读到的字节位置继续，不重新协商、不重新打开文件，也不覆盖音轨、字幕、进度或暂停状态。一般缓冲不触发重新开片；只有引擎报告重连或明确的短暂网络故障并且播放器正缓冲时，显示简短的连接提示。正常 EOF 不重连，不把 401/403/404 或证书故障伪装成可恢复的断网。依赖服务器/代理正确支持 HTTP Range；不将这一策略套用到 HLS、服务端转码或实验 HDR 试播。

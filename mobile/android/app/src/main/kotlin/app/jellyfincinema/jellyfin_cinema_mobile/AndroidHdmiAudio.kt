@@ -54,7 +54,7 @@ internal class AndroidHdmiAudio(context: Context) {
                 ) || encoding !in route.encodings) return false
             val format = AudioFormat.Builder().setEncoding(encoding)
                 .setSampleRate(sampleRate).setChannelMask(mask).build()
-            (manager.getDirectPlaybackSupport(format, attributes) and
+            (AudioManager.getDirectPlaybackSupport(format, attributes) and
                 AudioManager.DIRECT_PLAYBACK_BITSTREAM_SUPPORTED) != 0
         }.getOrDefault(false)
     }

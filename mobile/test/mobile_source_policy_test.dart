@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
+import 'package:jellyfin_cinema_mobile/mobile_device_audio.dart';
 import 'package:jellyfin_cinema_mobile/mobile_device_video.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_delivery.dart';
@@ -99,6 +100,23 @@ Map<String, Object?> _hevc(String id, int width,
 
 String _advertisedVideo(Map<String, dynamic> req) =>
     req['DeviceProfile']['DirectPlayProfiles'][0]['VideoCodec'] as String;
+
+Map<String, Object?> _withAudio(
+  Map<String, Object?> source,
+  String codec, {
+  String? url,
+}) =>
+    {
+      ...source,
+      'Container': 'mkv',
+      'DefaultAudioStreamIndex': 3,
+      'MediaStreams': [
+        ...source['MediaStreams'] as List,
+        {'Type': 'Audio', 'Index': 2, 'Codec': 'aac', 'IsDefault': true},
+        {'Type': 'Audio', 'Index': 3, 'Codec': codec},
+      ],
+      if (url != null) 'TranscodingUrl': url,
+    };
 
 void main() {
   test('strict originality will not open a static DirectStream or encode', () {
@@ -292,6 +310,108 @@ void main() {
     expect(requests, hasLength(2));
     expect(requests.last['AllowVideoStreamCopy'], isFalse);
     expect(source.delivery, VideoDelivery.videoTranscode);
+  });
+
+  test('decoder JSON only adds real local audio codecs and scopes to container',
+      () {
+    final caps = MobileAudioCapabilities.fromMpvDecoderList(jsonEncode([
+      {'codec': 'ac3', 'driver': 'ac3'},
+      {'codec': 'eac3', 'driver': 'eac3'},
+      {'codec': 'flac', 'driver': 'flac'},
+      {'codec': 'dca', 'driver': 'dca'},
+      {
+        'codec': 'hevc',
+        'description': 'Contains TrueHD in arbitrary description'
+      },
+      {'driver': 'opus'},
+    ]));
+    expect(caps.codecs, {'aac', 'ac3', 'eac3', 'flac', 'dts'});
+    expect(caps.jellyfinCodecs('mkv').split(','), containsAll(['dts', 'dca']));
+    expect(caps.jellyfinCodecs('mp4,m4v').split(','), isNot(contains('dts')));
+    expect(
+        MobileAudioCapabilities.fromMpvDecoderList('not JSON').codecs, {'aac'});
+  });
+
+  for (final codec in ['ac3', 'eac3', 'flac']) {
+    test('HEVC and locally supported $codec can direct play MKV in strict mode',
+        () async {
+      final requests = <Map<String, dynamic>>[];
+      final api = _negotiator(
+          requests, (_) => [_withAudio(_hevc('supported', 1920), codec)]);
+      addTearDown(api.dispose);
+      final source = await negotiateMobileSource(
+        api,
+        _movie,
+        capabilities: _Caps({'main 10'}),
+        audio: MobileAudioCapabilities.fromDecoders([codec]),
+      );
+      expect(source.delivery, VideoDelivery.directPlay);
+      expect(requests, hasLength(1));
+      expect(requests.single['EnableTranscoding'], isFalse);
+      final audio = requests.single['DeviceProfile']['DirectPlayProfiles'][0]
+          ['AudioCodec'] as String;
+      expect(audio.split(','), contains(codec));
+    });
+  }
+
+  test(
+      'strict mode does not silently copy or convert an unsupported selected audio track',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests,
+        (_) => [_withAudio(_hevc('no-audio-decoder', 1920), 'truehd')]);
+    addTearDown(api.dispose);
+    await expectLater(
+      negotiateMobileSource(api, _movie, capabilities: _Caps({'main 10'})),
+      throwsA(isA<JellyfinApiException>()),
+    );
+    expect(requests, hasLength(1));
+    expect(requests.single['EnableTranscoding'], isFalse);
+  });
+
+  test(
+      'original preferred tries server AAC with video copy before using video encode',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(
+        requests,
+        (request) => [
+              _withAudio(_hevc('source', 1920), 'truehd',
+                  url: request['AllowAudioStreamCopy'] == true
+                      ? '/Videos/movie/master.m3u8?VideoCodec=h264&AllowVideoStreamCopy=false&AudioCodec=aac&AllowAudioStreamCopy=false'
+                      : '/Videos/movie/master.m3u8?VideoCodec=copy&AudioCodec=aac&AllowAudioStreamCopy=false'),
+            ]);
+    addTearDown(api.dispose);
+    final source = await negotiateMobileSource(
+      api,
+      _movie,
+      mode: MobileSourceMode.originalPreferred,
+      capabilities: _Caps({'main 10'}),
+    );
+    expect(requests, hasLength(2));
+    expect(requests.last['AllowAudioStreamCopy'], isFalse);
+    expect(requests.last['AllowVideoStreamCopy'], isTrue);
+    expect(source.delivery, VideoDelivery.audioTranscode);
+    expect(source.resume, _resume);
+  });
+
+  test('rejects a fallback URL that still copies the unsupported audio',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(
+        requests,
+        (_) => [
+              _withAudio(_hevc('source', 1920), 'truehd',
+                  url:
+                      '/Videos/movie/master.m3u8?VideoCodec=copy&AudioCodec=copy'),
+            ]);
+    addTearDown(api.dispose);
+    await expectLater(
+        negotiateMobileSource(api, _movie,
+            mode: MobileSourceMode.originalPreferred,
+            capabilities: _Caps({'main 10'})),
+        throwsA(isA<JellyfinApiException>()));
+    expect(requests, hasLength(2));
   });
 
   test(

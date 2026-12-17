@@ -11,6 +11,7 @@ import 'package:jellyfin_universal_player/video_trickplay.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'mobile_device_audio.dart';
 import 'mobile_episode_picker.dart';
 import 'mobile_playback_exit.dart';
 import 'mobile_source_policy.dart';
@@ -104,10 +105,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _open() async {
     try {
+      final audio = await MobileAudioCapabilities.probe(_player);
+      if (!mounted || _leaving) return;
       final source = await negotiateMobileSource(
         widget.api,
         widget.item,
         mode: widget.sourceMode,
+        audio: audio,
       );
       if (!mounted || _leaving) return;
       _source = source;
@@ -233,6 +237,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       property('current-vo'),
       property('frame-drop-count'),
       property('demuxer-cache-duration'),
+      property('audio-out-params/format'),
+      property('audio-out-params/channels'),
+      property('audio-out-params/samplerate'),
     ]);
     final drops = int.tryParse(properties[2] ?? '');
     final cache = double.tryParse(properties[3] ?? '');
@@ -245,6 +252,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '内核解码尺寸': w != null && w > 0 && h != null && h > 0 ? '$w × $h' : unknown,
       '视频编码': state.track.video.codec?.toUpperCase() ?? unknown,
       '音频编码': state.track.audio.codec?.toUpperCase() ?? unknown,
+      '音频输出格式': properties[4] ?? unknown,
+      '音频输出声道': properties[5] ?? unknown,
+      '音频输出采样率': properties[6] == null ? unknown : '${properties[6]} Hz',
       '当前硬解': properties[0] == 'no' ? '未使用' : properties[0] ?? unknown,
       '当前渲染器': properties[1] ?? unknown,
       '渲染丢帧': drops != null && drops >= 0 ? '$drops' : unknown,

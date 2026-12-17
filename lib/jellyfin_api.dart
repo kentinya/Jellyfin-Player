@@ -790,7 +790,7 @@ class JellyfinApi {
 
   Future<List<PlaybackPlan>> negotiateSources(JellyfinItem item, {
       bool forceVideoTranscode = false, bool directPlayOnly = false,
-      Duration? startAt, int? maxStreamingBitrate,
+      bool allowAudioStreamCopy = true, Duration? startAt, int? maxStreamingBitrate,
       Map<String, Object?>? deviceProfile}) async {
     if (maxStreamingBitrate != null && maxStreamingBitrate <= 0) {
       throw ArgumentError.value(maxStreamingBitrate, 'maxStreamingBitrate');
@@ -817,7 +817,7 @@ class JellyfinApi {
         'EnableDirectStream': !forceVideoTranscode && !directPlayOnly,
         'EnableTranscoding': !directPlayOnly,
         'AllowVideoStreamCopy': !forceVideoTranscode,
-        'AllowAudioStreamCopy': true,
+        'AllowAudioStreamCopy': allowAudioStreamCopy,
         'DeviceProfile': deviceProfile ?? {
           'Name': 'Jellyfin Cinema · media_kit/libmpv',
           'MaxStreamingBitrate': cap ?? 200000000,
@@ -966,6 +966,7 @@ class JellyfinApi {
       results.add(PlaybackPlan(item: item, mediaSourceId: sourceId,
         name: (source['Name'] ?? '媒体源 ${i + 1}').toString(),
         container: source['Container']?.toString(),
+        defaultAudioStreamIndex: _asInt(source['DefaultAudioStreamIndex']),
         bitrate: sourceBitrate,
         playSessionId: result['PlaySessionId']?.toString(),
         supportsDirectPlay: supportsDirectPlay,
@@ -1218,7 +1219,7 @@ class PlaybackPlan {
   final JellyfinItem item;
   final String mediaSourceId, name;
   final String? container;
-  final int? bitrate;
+  final int? bitrate, defaultAudioStreamIndex;
   final String? playSessionId;
   final Uri? directUrl, transcodeUrl;
   final String? transcodeProtocol;
@@ -1227,7 +1228,7 @@ class PlaybackPlan {
   final List<MediaTrackInfo> tracks;
   final bool supportsDirectPlay, supportsDirectStream;
   const PlaybackPlan({required this.item, required this.mediaSourceId,
-    this.name = '默认媒体源', this.container, this.bitrate,
+    this.name = '默认媒体源', this.container, this.bitrate, this.defaultAudioStreamIndex,
     this.playSessionId, this.directUrl, this.transcodeUrl, this.transcodeProtocol,
     this.videoTranscodeRequested = false,
     this.externalSubtitles = const [], this.tracks = const [],

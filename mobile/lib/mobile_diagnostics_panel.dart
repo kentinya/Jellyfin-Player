@@ -111,6 +111,21 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                           style: const TextStyle(
                               fontSize: 15, fontWeight: FontWeight.w700)),
                     ),
+                    if (detail != null &&
+                        sections.keys.elementAt(detail) == '色彩' &&
+                        sections['色彩']!.isNotEmpty)
+                      IconButton(
+                        tooltip: _copyFeedback ?? '复制色彩诊断',
+                        icon: Icon(
+                            switch (_copyFeedback) {
+                              '色彩诊断已复制' => Icons.check_rounded,
+                              '复制失败，可点此重试' => Icons.error_outline_rounded,
+                              _ => Icons.copy_rounded,
+                            },
+                            size: 17,
+                            color: _accent),
+                        onPressed: () => _copyColour(data),
+                      ),
                     IconButton(
                       tooltip: '关闭播放诊断',
                       icon: const Icon(Icons.close_rounded,
@@ -138,7 +153,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                               )
                             : detail == null
                                 ? _overview(data)
-                                : _details(sections, detail, data),
+                                : _details(sections, detail),
                   ),
                 ),
                 if (detail == null && data.isNotEmpty)
@@ -232,14 +247,13 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
     try {
       await Clipboard.setData(
           ClipboardData(text: MobileHdrDiagnostics.copyText(data)));
-      if (mounted) setState(() => _copyFeedback = '已复制');
+      if (mounted) setState(() => _copyFeedback = '色彩诊断已复制');
     } catch (_) {
-      if (mounted) setState(() => _copyFeedback = '复制失败');
+      if (mounted) setState(() => _copyFeedback = '复制失败，可点此重试');
     }
   }
 
-  Widget _details(Map<String, Map<String, String>> sections, int index,
-      Map<String, String> data) {
+  Widget _details(Map<String, Map<String, String>> sections, int index) {
     final entries = sections.entries.toList();
     final selected = entries[index.clamp(0, entries.length - 1)];
     return Column(
@@ -267,18 +281,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
               ),
           ],
         ),
-        if (selected.key == '色彩' && selected.value.isNotEmpty)
-          Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: TextButton.icon(
-              onPressed: () => _copyColour(data),
-              icon: const Icon(Icons.copy_rounded, size: 15),
-              label: Text(_copyFeedback ?? '复制色彩诊断'),
-              style: TextButton.styleFrom(foregroundColor: _accent),
-            ),
-          )
-        else
-          const SizedBox(height: 10),
+        const SizedBox(height: 10),
         if (selected.value.isEmpty)
           const Text('未报告', style: TextStyle(color: _muted)),
         for (final field in selected.value.entries)

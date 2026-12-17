@@ -13,17 +13,37 @@ def fingerprint(value):
     return re.sub(r"[:\s]", "", value).lower()
 
 def verify(cert_output, badging, *, expected, version, code):
-    signer = set()
+    # Recent Android build-tools print SDK-range labels instead of #1
+    # when reporting the certificate accepted on each Android version.
+    line_pattern = re.compile(
+        r"^\s*Signer\s+(#[0-9]+|\(minSdkVersion\s*=\s*[0-9]+(?:\s*,\s*maxSdkVersion\s*=\s*[0-9]+)?\))"
+        r"\s+certificate\s+(SHA-256 digest|DN):\s*(.*?)\s*$", re.IGNORECASE)
+    reported = set()
+    fingerprints = set()
+    numbered = set()
     for line in cert_output.splitlines():
-        sha = re.search(r"^\s*Signer #([0-9]+) certificate SHA-256 digest:\s*(.+)$",
-                        line, re.IGNORECASE)
-        if sha:
-            signer.add((int(sha[1]), fingerprint(sha[2])))
-        if re.search(r"^\s*Signer #[0-9]+ certificate DN:.*\bCN\s*=\s*Android Debug\b",
-                     line, re.IGNORECASE):
-            raise ValueError("APK used the Android Debug certificate")
-    if signer != {(1, fingerprint(expected))}:
-        raise ValueError(f"Expected one approved certificate ({fingerprint(expected)}), got {sorted(signer)}")
+        match = line_pattern.match(line)
+        if not match:
+            continue
+        label, field, value = match.groups()
+        if field.lower() == "dn":
+            if re.search(r"\bCN\s*=\s*Android Debug\b", value, re.IGNORECASE):
+                raise ValueError("APK used the Android Debug certificate")
+            continue
+        digest = fingerprint(value)
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("apksigner returned an invalid SHA-256 certificate digest")
+        reported.add(label)
+        fingerprints.add(digest)
+        if label.startswith("#"):
+            numbered.add(label)
+    if not fingerprints:
+        public_lines = [line.strip() for line in cert_output.splitlines()
+                        if "certificate SHA-256 digest" in line][:6]
+        raise ValueError(f"No supported APK signer lines; apksigner returned: {public_lines}")
+    if fingerprints != {fingerprint(expected)} or len(numbered) > 1:
+        raise ValueError(f"Expected only the approved signer ({fingerprint(expected)}), got {sorted(fingerprints)}")
+    print(f"Checked the approved certificate across apksigner labels: {', '.join(sorted(reported))}")
     package = next((line.split(":", 1)[1] for line in badging.splitlines()
                     if line.startswith("package:")), "")
     metadata = dict(value.split("=", 1) for value in shlex.split(package) if "=" in value)

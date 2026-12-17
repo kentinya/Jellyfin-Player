@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_diagnostics_panel.dart';
 
@@ -98,6 +99,40 @@ void main() {
       expect(find.byKey(panel), findsNothing);
     });
   }
+
+  testWidgets('colour tab copies the readback without private data',
+      (tester) async {
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    const data = {
+      ..._data,
+      '链路观察': '滤镜出口仍为 HDR，渲染目标已报告 SDR。',
+      '滤镜后色彩（mpv）': 'PQ · BT.2020',
+      '片名': 'secret media name',
+    };
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: MobileDiagnosticsPanel(reading: Future.value(data))),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看详情'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('色彩'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制色彩诊断'));
+    await tester.pumpAndSettle();
+    expect(find.text('已复制'), findsOneWidget);
+    expect(copied, contains('滤镜后色彩（mpv）：PQ · BT.2020'));
+    expect(copied, isNot(contains('secret media name')));
+  });
 
   testWidgets('empty readback does not manufacture any playback metrics',
       (tester) async {

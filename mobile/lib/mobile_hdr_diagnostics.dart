@@ -59,12 +59,15 @@ class MobileHdrDiagnostics {
       {this.source,
       this.decoderGamma,
       this.decoderPrimaries,
+      this.filterGamma,
+      this.filterPrimaries,
       this.targetGamma,
       this.targetPrimaries,
       this.display});
 
   final MediaTrackInfo? source;
-  final String? decoderGamma, decoderPrimaries, targetGamma, targetPrimaries;
+  final String? decoderGamma, decoderPrimaries, filterGamma, filterPrimaries;
+  final String? targetGamma, targetPrimaries;
   final AndroidHdrDisplayCapabilities? display;
 
   static const unknown = '未报告';
@@ -86,25 +89,102 @@ class MobileHdrDiagnostics {
     final values = await (
       property('video-dec-params/gamma'),
       property('video-dec-params/primaries'),
+      property('video-out-params/gamma'),
+      property('video-out-params/primaries'),
       property('video-target-params/gamma'),
       property('video-target-params/primaries'),
       displayRead(),
     ).wait;
-    final (gamma, prim, target, targetPrim, caps) = values;
+    final (gamma, prim, filtered, filteredPrim, target, targetPrim, caps) =
+        values;
     return MobileHdrDiagnostics(
       source: selectSourceTrack(plan),
       decoderGamma: gamma,
       decoderPrimaries: prim,
+      filterGamma: filtered,
+      filterPrimaries: filteredPrim,
       targetGamma: target,
       targetPrimaries: targetPrim,
       display: caps,
     );
   }
 
+  static const chainFields = [
+    '协商的送流方式',
+    'HDR10 原片试播',
+    '原片动态范围（Jellyfin）',
+    '解码后色彩（mpv）',
+    '滤镜后色彩（mpv）',
+    '渲染目标色彩（mpv）',
+    '链路观察',
+    '安卓视频表面',
+    '当前屏幕支持的 HDR 格式',
+    '屏幕实际输出',
+  ];
+
+  static String copyText(Map<String, String> rows) => [
+        'Jellyfin Cinema · 安卓色彩诊断',
+        for (final key in chainFields)
+          if (rows.containsKey(key)) '$key：${rows[key]}',
+      ].join('\n');
+
+  String get chainObservation {
+    final decoded = _kind(decoderGamma);
+    final filtered = _kind(filterGamma);
+    final target = _kind(targetGamma);
+    if (decoded == _Transfer.hdr && filtered == _Transfer.sdr) {
+      return '解码读数为 HDR，滤镜出口已报告 SDR。';
+    }
+    if (filtered == _Transfer.hdr && target == _Transfer.sdr) {
+      return '滤镜出口仍为 HDR，渲染目标已报告 SDR。';
+    }
+    if (decoded == _Transfer.hdr && target == _Transfer.sdr) {
+      return '解码读数为 HDR，渲染目标为 SDR；缺少滤镜读数，不能定位转换位置。';
+    }
+    if (decoded == _Transfer.sdr && _sourceLooksHdr) {
+      return '原片标记为 HDR，但本次解码读数为 SDR；需同时检查实际送流方式。';
+    }
+    if (decoded == _Transfer.hdr && target == _Transfer.hdr) {
+      if (filtered == _Transfer.hdr) {
+        return '解码、滤镜出口和渲染目标均声明 HDR；屏幕输出仍未确认。';
+      }
+      return '解码与渲染目标均声明 HDR；缺少滤镜或屏幕输出证据。';
+    }
+    if (decoded == _Transfer.sdr && target == _Transfer.sdr) {
+      return '解码与渲染目标均报告 SDR。';
+    }
+    return '读数不足，无法判断 HDR 信号是否保留。';
+  }
+
+  bool get _sourceLooksHdr => source?.isHdr ?? false;
+
+  static _Transfer? _kind(String? raw) => switch (_readable(raw)) {
+        'pq' ||
+        'smpte2084' ||
+        'st2084' ||
+        'hlg' ||
+        'arib-std-b67' =>
+          _Transfer.hdr,
+        'srgb' ||
+        'bt.1886' ||
+        'bt1886' ||
+        'bt.709' ||
+        'bt709' ||
+        'gamma2.2' ||
+        'gamma2.4' ||
+        'gamma22' ||
+        'gamma24' =>
+          _Transfer.sdr,
+        _ => null,
+      };
+
   Map<String, String> get rows => {
         '原片动态范围（Jellyfin）': _sourceLabel(source),
         '解码后色彩（mpv）': _colour(decoderGamma, decoderPrimaries),
+        '滤镜后色彩（mpv）': _colour(filterGamma, filterPrimaries),
         '渲染目标色彩（mpv）': _colour(targetGamma, targetPrimaries),
+        '链路观察': chainObservation,
+        '安卓视频表面': 'MediaKit → Flutter 纹理（非屏幕回读）',
         '当前屏幕支持的 HDR 格式': display?.label ?? unknown,
         // These are mpv internal parameters and Android capability declarations,
         // not proof of compositor/display signalling or an HDMI output mode.
@@ -152,3 +232,5 @@ class MobileHdrDiagnostics {
         .join(' · ');
   }
 }
+
+enum _Transfer { hdr, sdr }

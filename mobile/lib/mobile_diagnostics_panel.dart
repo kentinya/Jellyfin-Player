@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import 'mobile_hdr_diagnostics.dart';
 import 'mobile_player_panel.dart';
 
 Future<void> showMobileDiagnostics(
@@ -24,6 +26,7 @@ class MobileDiagnosticsPanel extends StatefulWidget {
 
 class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
   int? _section;
+  String? _copyFeedback;
 
   static const _sections = <String, List<String>>{
     '视频': [
@@ -57,8 +60,11 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
     '色彩': [
       'HDR10 原片试播',
       '原片动态范围（Jellyfin）',
+      '链路观察',
       '解码后色彩（mpv）',
+      '滤镜后色彩（mpv）',
       '渲染目标色彩（mpv）',
+      '安卓视频表面',
       '当前屏幕支持的 HDR 格式',
       '屏幕实际输出',
     ],
@@ -132,7 +138,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                               )
                             : detail == null
                                 ? _overview(data)
-                                : _details(sections, detail),
+                                : _details(sections, detail, data),
                   ),
                 ),
                 if (detail == null && data.isNotEmpty)
@@ -222,7 +228,18 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
         ],
       );
 
-  Widget _details(Map<String, Map<String, String>> sections, int index) {
+  Future<void> _copyColour(Map<String, String> data) async {
+    try {
+      await Clipboard.setData(
+          ClipboardData(text: MobileHdrDiagnostics.copyText(data)));
+      if (mounted) setState(() => _copyFeedback = '已复制');
+    } catch (_) {
+      if (mounted) setState(() => _copyFeedback = '复制失败');
+    }
+  }
+
+  Widget _details(Map<String, Map<String, String>> sections, int index,
+      Map<String, String> data) {
     final entries = sections.entries.toList();
     final selected = entries[index.clamp(0, entries.length - 1)];
     return Column(
@@ -234,7 +251,10 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
           children: [
             for (final (i, section) in entries.indexed)
               TextButton(
-                onPressed: () => setState(() => _section = i),
+                onPressed: () => setState(() {
+                  _section = i;
+                  _copyFeedback = null;
+                }),
                 style: TextButton.styleFrom(
                   backgroundColor: i == index
                       ? const Color(0x359adcf0)
@@ -247,7 +267,18 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
               ),
           ],
         ),
-        const SizedBox(height: 10),
+        if (selected.key == '色彩' && selected.value.isNotEmpty)
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton.icon(
+              onPressed: () => _copyColour(data),
+              icon: const Icon(Icons.copy_rounded, size: 15),
+              label: Text(_copyFeedback ?? '复制色彩诊断'),
+              style: TextButton.styleFrom(foregroundColor: _accent),
+            ),
+          )
+        else
+          const SizedBox(height: 10),
         if (selected.value.isEmpty)
           const Text('未报告', style: TextStyle(color: _muted)),
         for (final field in selected.value.entries)

@@ -48,6 +48,8 @@ void main() {
         return switch (name) {
           'video-dec-params/gamma' => 'bt.1886',
           'video-dec-params/primaries' => 'bt.709',
+          'video-out-params/gamma' => 'bt.1886',
+          'video-out-params/primaries' => 'bt.709',
           'video-target-params/gamma' => 'pq',
           'video-target-params/primaries' => 'bt.2020',
           _ => throw StateError('wrong property'),
@@ -58,12 +60,48 @@ void main() {
         'modeSpecific': true,
       }),
     );
-    expect(properties, hasLength(4));
+    expect(properties, hasLength(6));
     expect(result.rows['原片动态范围（Jellyfin）'], 'Dolby Vision P8.1');
     expect(result.rows['解码后色彩（mpv）'], 'BT.1886 · BT.709');
+    expect(result.rows['滤镜后色彩（mpv）'], 'BT.1886 · BT.709');
     expect(result.rows['渲染目标色彩（mpv）'], 'PQ · BT.2020');
+    expect(result.rows['链路观察'], contains('解码读数为 SDR'));
     expect(result.rows['当前屏幕支持的 HDR 格式'], 'HDR10 / Dolby Vision');
     expect(result.rows['屏幕实际输出'], startsWith('未确认'));
+  });
+
+  test(
+      'locates the earliest observed SDR stage without claiming display output',
+      () {
+    const filtered = MobileHdrDiagnostics(
+        decoderGamma: 'pq', filterGamma: 'bt.1886', targetGamma: 'srgb');
+    expect(filtered.chainObservation, contains('滤镜出口已报告 SDR'));
+    const rendered = MobileHdrDiagnostics(
+        decoderGamma: 'pq', filterGamma: 'pq', targetGamma: 'srgb');
+    expect(rendered.chainObservation, contains('渲染目标已报告 SDR'));
+    const missing =
+        MobileHdrDiagnostics(decoderGamma: 'pq', targetGamma: 'srgb');
+    expect(missing.chainObservation, contains('不能定位转换位置'));
+    const stillHdr = MobileHdrDiagnostics(
+        decoderGamma: 'pq', filterGamma: 'pq', targetGamma: 'pq');
+    expect(stillHdr.chainObservation, contains('屏幕输出仍未确认'));
+    expect(stillHdr.rows['屏幕实际输出'], startsWith('未确认'));
+  });
+
+  test('diagnostic copy only includes fixed colour and delivery fields', () {
+    final copy = MobileHdrDiagnostics.copyText({
+      '片名': 'Private movie',
+      '服务器': 'private.invalid',
+      '服务器请求的原因': 'private URL and token',
+      '协商的送流方式': '原画直放',
+      '滤镜后色彩（mpv）': 'PQ · BT.2020',
+      '屏幕实际输出': '未确认',
+    });
+    expect(copy, contains('滤镜后色彩（mpv）：PQ · BT.2020'));
+    expect(copy, contains('协商的送流方式：原画直放'));
+    expect(copy, contains('屏幕实际输出：未确认'));
+    expect(copy, isNot(contains('Private')));
+    expect(copy, isNot(contains('private')));
   });
 
   test('unknown tracks and target do not quietly become SDR', () {

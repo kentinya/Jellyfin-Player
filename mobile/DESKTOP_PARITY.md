@@ -24,3 +24,9 @@
 影片详情选择「HDR10 试播」（剧集在该集右侧菜单），确认后只试播该文件。试播从头开始，不发送播放进度、播放开始或结束上报；不请求重封装或转码、不修改保存的播放策略。仅放行服务器确认的静态 HEVC Main 10/10-bit HDR10 并核对实际尺寸、帧率和当前显示设备，不把 HLG、HDR10+、含 Dolby Vision 元数据或信息不明的影片作为 HDR10 试播。
 
 现有 MediaKit/libmpv 仍用 Flutter 纹理链路。本入口证明的是选择、取流与播放链路，不等于输出设备接收 HDR。安卓截图、Jellyfin HDR10 标签、解码 PQ 或色域回读都不能独立作为屏幕 HDR 证明。建议用同一台真机先播放 SDR 样片，再试播放 HDR10 样片，对照「诊断 → 色彩」与显示设备独立报告的状态。没有独立输出证据时只记原片试播结果，屏幕输出仍为未确认。
+
+## 色彩链路定位
+
+「播放诊断 → 查看详情 → 色彩」区分 mpv 的解码出口、滤镜出口与渲染目标。若滤镜出口仍报 PQ/HLG 而渲染目标是已知 SDR 曲线，只能定位到播放器渲染目标边界；如果渲染目标也是 PQ，也不能推断 Flutter 合成后的实体屏幕输出。色彩诊断的复制固定列出送流方式与色彩字段，不含片名、服务器、路径、账号或设备标识。
+
+Android 上 MediaKit 此版本的 `SurfaceProducer` 交给 Flutter 纹理合成，而非独立的视频 `SurfaceView`；生产者选择 ImageReader 或其他实现不等于面板呈现证据。参考 [Flutter SurfaceProducer](https://api.flutter.dev/javadoc/io/flutter/view/TextureRegistry.SurfaceProducer.html)、[Android HDR 播放](https://developer.android.com/media/grow/hdr-playback)和 [mpv 属性](https://mpv.io/manual/stable/#properties)。不把渲染目标、系统截图或屏幕支持列表作为实际输出。

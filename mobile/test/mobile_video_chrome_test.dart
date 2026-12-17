@@ -121,7 +121,10 @@ void main() {
                       onPressed: () async {
                         picked = await showMobilePlayerPanel<String>(
                           context,
-                          builder: (sheet) => ListView(children: [
+                          title: '选择工具',
+                          icon: Icons.tune_rounded,
+                          builder: (sheet) =>
+                              ListView(shrinkWrap: true, children: [
                             ListTile(
                                 title: const Text('简体中文'),
                                 onTap: () => Navigator.pop(sheet, 'zh')),
@@ -134,7 +137,8 @@ void main() {
       await t.tap(find.text('音轨与字幕'));
       await t.pumpAndSettle();
       expect(find.byKey(panel), wide ? findsOneWidget : findsNothing);
-      expect(find.byType(BottomSheet), wide ? findsNothing : findsOneWidget);
+      expect(find.byKey(const ValueKey('mobile-player-bottom-panel')),
+          wide ? findsNothing : findsOneWidget);
       await t.tap(find.text('简体中文'));
       await t.pumpAndSettle();
       expect(picked, 'zh');

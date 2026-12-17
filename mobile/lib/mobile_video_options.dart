@@ -41,14 +41,22 @@ class MobileVideoOptionsButton extends StatelessWidget {
   final Future<MobilePlaybackSmoothness?> Function()? readSmoothness;
   final Future<bool> Function(int)? setAudioDelay;
 
-  Future<T?> _sheet<T>(BuildContext context, List<Widget> children) =>
-      showMobilePlayerPanel<T>(
-        context,
-        heightFactor: .77,
-        builder: (_) => ListView(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-          children: children,
-        ),
+  Widget _option(IconData icon, String name, VoidCallback select,
+          [String? value]) =>
+      ListTile(
+        dense: true,
+        minTileHeight: 44,
+        visualDensity: VisualDensity.compact,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+        minLeadingWidth: 18,
+        leading: Icon(icon, size: 19, color: MobilePlayerGlass.muted),
+        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: value == null
+            ? const Icon(Icons.chevron_right_rounded,
+                size: 17, color: MobilePlayerGlass.muted)
+            : Text(value,
+                style: const TextStyle(color: MobilePlayerGlass.accent)),
+        onTap: select,
       );
 
   @override
@@ -57,97 +65,111 @@ class MobileVideoOptionsButton extends StatelessWidget {
         icon: const Icon(Icons.settings_outlined),
         onPressed: () async {
           final nav = Navigator.of(context, rootNavigator: true);
-          // Fullscreen control widgets are disposed when their timer elapses.
-          // Keep the root navigator instead of their short-lived context.
+          // Keep the navigator when fullscreen's control timer hides the gear.
           final surface = nav.context;
           final segment = readSegment();
-          final currentRate = readRate();
-          final choice = await _sheet<String>(surface, [
-            const _OptionsTitle('播放设置'),
-            ListTile(
-              leading: const Icon(Icons.speed_rounded),
-              title: const Text('播放速度'),
-              trailing: Text('${_rateLabel(currentRate)}×'),
-              onTap: () => nav.pop('rate'),
+          final rate = readRate();
+          final choice = await showMobilePlayerPanel<String>(
+            surface,
+            title: '播放设置',
+            icon: Icons.settings_outlined,
+            builder: (sheet) => ListView(
+              primary: false,
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(5, 0, 5, 7),
+              children: [
+                _option(Icons.speed_rounded, '播放速度', () => nav.pop('rate'),
+                    '${_rateLabel(rate)}×'),
+                _option(Icons.bookmarks_outlined, '影片章节',
+                    () => nav.pop('chapters')),
+                if (showSeekPreview != null)
+                  _option(
+                      Icons.photo_outlined, '进度预览', () => nav.pop('preview')),
+                if (segment != null)
+                  _option(Icons.skip_next_rounded, segment.label,
+                      () => nav.pop('skip'), mobilePlaybackClock(segment.end)),
+                _option(Icons.info_outline_rounded, '播放诊断',
+                    () => nav.pop('diagnostics')),
+                if (readSmoothness != null)
+                  _option(Icons.monitor_heart_outlined, '播放流畅度',
+                      () => nav.pop('smoothness')),
+              ],
             ),
-            ListTile(
-              leading: const Icon(Icons.bookmarks_outlined),
-              title: const Text('影片章节'),
-              onTap: () => nav.pop('chapters'),
-            ),
-            if (showSeekPreview != null)
-              ListTile(
-                leading: const Icon(Icons.photo_outlined),
-                title: const Text('进度预览'),
-                onTap: () => nav.pop('preview'),
-              ),
-            if (segment != null)
-              ListTile(
-                leading: const Icon(Icons.skip_next_rounded),
-                title: Text(segment.label),
-                trailing: Text(mobilePlaybackClock(segment.end)),
-                onTap: () => nav.pop('skip'),
-              ),
-            if (readSmoothness != null)
-              ListTile(
-                leading: const Icon(Icons.monitor_heart_outlined),
-                title: const Text('播放流畅度'),
-                onTap: () => nav.pop('smoothness'),
-              ),
-            ListTile(
-              leading: const Icon(Icons.info_outline_rounded),
-              title: const Text('播放诊断'),
-              onTap: () => nav.pop('diagnostics'),
-            ),
-          ]);
+          );
           if (!surface.mounted || choice == null) return;
           try {
             if (choice == 'rate') {
-              final rate = await _sheet<double>(surface, [
-                const _OptionsTitle('播放速度'),
-                for (final rate in mobilePlaybackRates)
-                  Builder(builder: (sheet) {
-                    final active = (currentRate - rate).abs() < .001;
-                    return ListTile(
-                      title: Text('${_rateLabel(rate)}×'),
-                      selected: active,
-                      trailing: active ? const Icon(Icons.check_rounded) : null,
-                      onTap: () => Navigator.pop(sheet, rate),
-                    );
-                  }),
-              ]);
-              if (surface.mounted && rate != null) await setRate(rate);
+              final chosen = await showMobilePlayerPanel<double>(
+                surface,
+                title: '播放速度',
+                icon: Icons.speed_rounded,
+                builder: (sheet) => SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(13, 0, 13, 14),
+                  child: LayoutBuilder(
+                      builder: (_, bounds) => Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final option in mobilePlaybackRates)
+                                SizedBox(
+                                  width: (bounds.maxWidth - 18) / 4,
+                                  child: _rateButton(sheet, option, rate),
+                                ),
+                            ],
+                          )),
+                ),
+              );
+              if (surface.mounted && chosen != null) await setRate(chosen);
             } else if (choice == 'chapters') {
               final chapters = readChapters();
-              final result = await _sheet<Duration>(surface, [
-                const _OptionsTitle('影片章节'),
-                FutureBuilder<List<VideoChapter>>(
+              final result = await showMobilePlayerPanel<Duration>(
+                surface,
+                title: '影片章节',
+                icon: Icons.bookmarks_outlined,
+                builder: (sheet) => FutureBuilder<List<VideoChapter>>(
                   future: chapters,
-                  builder: (sheet, snapshot) {
+                  builder: (_, snapshot) {
                     if (snapshot.connectionState != ConnectionState.done) {
-                      return const Center(child: CircularProgressIndicator());
+                      return const Padding(
+                        padding: EdgeInsets.all(18),
+                        child: LinearProgressIndicator(minHeight: 2),
+                      );
                     }
                     final entries = snapshot.data ?? const <VideoChapter>[];
                     if (entries.isEmpty) {
-                      return const ListTile(title: Text('当前片源没有可用章节'));
+                      return const ListTile(
+                          dense: true, title: Text('当前片源没有可用章节'));
                     }
                     final position = currentPosition();
                     final current = entries
                         .lastIndexWhere((chapter) => chapter.start <= position);
-                    return Column(
-                      children: [
-                        for (final (index, chapter) in entries.indexed)
-                          ListTile(
-                            title: Text(chapter.title),
-                            selected: current == index,
-                            trailing: Text(mobilePlaybackClock(chapter.start)),
-                            onTap: () => Navigator.pop(sheet, chapter.start),
-                          ),
-                      ],
+                    return ListView.builder(
+                      primary: false,
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(5, 0, 5, 8),
+                      itemCount: entries.length,
+                      itemBuilder: (_, index) {
+                        final chapter = entries[index];
+                        return ListTile(
+                          dense: true,
+                          minTileHeight: 44,
+                          selected: current == index,
+                          title: Text(chapter.title,
+                              maxLines: 2, overflow: TextOverflow.ellipsis),
+                          leading: Icon(
+                              current == index
+                                  ? Icons.play_arrow_rounded
+                                  : Icons.bookmark_border_rounded,
+                              size: 17),
+                          minLeadingWidth: 18,
+                          trailing: Text(mobilePlaybackClock(chapter.start)),
+                          onTap: () => Navigator.pop(sheet, chapter.start),
+                        );
+                      },
                     );
                   },
                 ),
-              ]);
+              );
               if (surface.mounted && result != null) await seekTo(result);
             } else if (choice == 'preview') {
               await showSeekPreview?.call(surface);
@@ -156,6 +178,8 @@ class MobileVideoOptionsButton extends StatelessWidget {
             } else if (choice == 'smoothness' && readSmoothness != null) {
               await showMobilePlayerPanel<void>(
                 surface,
+                title: '播放流畅度',
+                icon: Icons.monitor_heart_outlined,
                 builder: (_) => MobileSmoothnessPanel(
                   read: readSmoothness!,
                   setDelay: setAudioDelay,
@@ -174,18 +198,30 @@ class MobileVideoOptionsButton extends StatelessWidget {
         },
       );
 
+  Widget _rateButton(BuildContext sheet, double option, double current) {
+    final active = (current - option).abs() < .001;
+    return Semantics(
+      selected: active,
+      child: TextButton(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          minimumSize: const Size(40, 44),
+          backgroundColor:
+              active ? const Color(0x359adcf0) : const Color(0x1fdeeaff),
+          foregroundColor:
+              active ? MobilePlayerGlass.accent : MobilePlayerGlass.muted,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        ),
+        onPressed: () => Navigator.pop(sheet, option),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('${_rateLabel(option)}×'),
+        ),
+      ),
+    );
+  }
+
   static String _rateLabel(double value) => value == value.roundToDouble()
       ? value.toStringAsFixed(1)
       : value.toString();
-}
-
-class _OptionsTitle extends StatelessWidget {
-  const _OptionsTitle(this.title);
-  final String title;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-        child: Text(title, style: Theme.of(context).textTheme.titleLarge),
-      );
 }

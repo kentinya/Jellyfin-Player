@@ -7,6 +7,8 @@ import 'package:jellyfin_universal_player/video_audio_timing.dart';
 import 'package:jellyfin_universal_player/video_refresh_match.dart';
 import 'package:jellyfin_universal_player/video_stutter_sample.dart';
 
+import 'mobile_player_panel.dart';
+
 class AndroidDisplayTiming {
   const AndroidDisplayTiming({this.refreshHz, this.modeHz});
   final double? refreshHz, modeHz;
@@ -132,6 +134,7 @@ class _MobileSmoothnessPanelState extends State<MobileSmoothnessPanel> {
   Timer? _timer;
   MobilePlaybackSmoothness? _sample, _previous;
   bool _reading = false, _applying = false, _hasRead = false;
+  bool _details = false;
   String? _feedback;
   int _revision = 0;
   int? _verifiedDelay;
@@ -216,17 +219,25 @@ class _MobileSmoothnessPanelState extends State<MobileSmoothnessPanel> {
     final delay = _verifiedDelay ?? _sample?.delayMs;
     final rows = _sample?.rows(_previous);
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 18),
+      primary: false,
+      shrinkWrap: true,
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
       children: [
-        Text('播放流畅度', style: Theme.of(context).textTheme.titleLarge),
-        const Text('每秒读取。刷新节奏是理论对照，不会切换屏幕刷新率。'),
         if (!_hasRead)
           const LinearProgressIndicator(minHeight: 2)
         else if (rows == null)
-          const ListTile(title: Text('当前没有可读取的播放状态')),
+          const Text('当前没有可读取的播放状态')
+        else ...[
+          _readingRow('视频 / 屏幕', "${rows['视频标称帧率']} / ${rows['安卓报告的当前刷新率']}"),
+          _readingRow('缓存等待', rows['缓存等待']!),
+          _readingRow('解码丢帧', rows['解码丢帧']!),
+          _readingRow('渲染丢帧', rows['渲染丢帧']!),
+          _readingRow('音画同步差（mpv）', rows['音画同步差（mpv）']!),
+        ],
         if (widget.setDelay != null && delay != null) ...[
-          const Divider(),
-          const Text('手动音频调整 · 只对当前文件生效'),
+          const Divider(color: MobilePlayerGlass.rule, height: 14),
+          const Text('手动音频调整 · 只对当前文件生效',
+              style: TextStyle(fontSize: 12, color: MobilePlayerGlass.muted)),
           Wrap(
             spacing: 6,
             children: [
@@ -252,13 +263,46 @@ class _MobileSmoothnessPanelState extends State<MobileSmoothnessPanel> {
           ),
           if (_feedback != null) Text(_feedback!),
         ],
-        if (rows != null)
-          for (final entry in rows.entries)
-            ListTile(
-                dense: true,
-                title: Text(entry.key),
-                subtitle: Text(entry.value)),
+        if (rows != null) ...[
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton.icon(
+              onPressed: () => setState(() => _details = !_details),
+              icon: Icon(_details ? Icons.expand_less : Icons.expand_more,
+                  size: 15),
+              label: Text(_details ? '收起读数' : '技术读数'),
+            ),
+          ),
+          if (_details) ...[
+            const Text('每秒读取。刷新节奏是理论对照，不会切换屏幕刷新率。',
+                style: TextStyle(fontSize: 11, color: MobilePlayerGlass.muted)),
+            for (final entry in rows.entries)
+              _readingRow(entry.key, entry.value),
+          ],
+        ],
       ],
     );
   }
+
+  Widget _readingRow(String label, String value) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 4,
+              child: Text(label,
+                  style: const TextStyle(
+                      fontSize: 12, color: MobilePlayerGlass.muted)),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 6,
+              child: Text(value,
+                  style: const TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+      );
 }

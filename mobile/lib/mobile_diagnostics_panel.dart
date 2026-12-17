@@ -1,42 +1,16 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart';
+
+import 'mobile_player_panel.dart';
 
 Future<void> showMobileDiagnostics(
   BuildContext context, {
   required Future<Map<String, String>> Function() read,
 }) {
   final reading = read();
-  return showGeneralDialog<void>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    barrierColor: Colors.transparent,
-    transitionDuration: const Duration(milliseconds: 150),
-    transitionBuilder: (_, animation, __, child) =>
-        FadeTransition(opacity: animation, child: child),
-    pageBuilder: (route, _, __) {
-      final size = MediaQuery.sizeOf(route);
-      final side = size.width >= 720 || size.width > size.height;
-      return SafeArea(
-        minimum: const EdgeInsets.all(14),
-        child: Padding(
-          padding: side
-              ? const EdgeInsets.only(right: 6)
-              : const EdgeInsets.only(bottom: 6),
-          child: Align(
-            alignment: side ? Alignment.centerRight : Alignment.bottomCenter,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: side ? 334 : 430,
-                maxHeight: size.height * (side ? .83 : .66),
-              ),
-              child: MobileDiagnosticsPanel(reading: reading),
-            ),
-          ),
-        ),
-      );
-    },
+  return showMobilePlayerOverlay<void>(
+    context,
+    heightFactor: .83,
+    builder: (_) => MobileDiagnosticsPanel(reading: reading),
   );
 }
 
@@ -77,12 +51,8 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final highContrast = MediaQuery.highContrastOf(context);
-    const radius = BorderRadius.all(Radius.circular(17));
-    final card = Material(
+    return MobilePlayerGlass(
       key: const ValueKey('mobile-diagnostics-panel'),
-      color: highContrast ? const Color(0xff131821) : const Color(0xcb131821),
-      borderRadius: radius,
       child: DefaultTextStyle(
         style: Theme.of(context)
             .textTheme
@@ -169,15 +139,6 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
           },
         ),
       ),
-    );
-    return ClipRRect(
-      borderRadius: radius,
-      child: highContrast
-          ? card
-          : BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: card,
-            ),
     );
   }
 

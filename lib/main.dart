@@ -18,6 +18,7 @@ import 'fullscreen_controller.dart';
 import 'video_playback_host.dart';
 import 'playback_preferences.dart';
 import 'video_playback_page.dart';
+import 'windows_ci_runtime_probe.dart';
 
 const _bg = CinemaPalette.background;
 const _panel = CinemaPalette.panel;
@@ -27,6 +28,12 @@ const _muted = CinemaPalette.muted;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Only present on the isolated Windows-runtime verification branch.
+  if (Platform.isWindows && Platform.environment['GITHUB_ACTIONS'] == 'true' &&
+      Platform.environment['CINEMA_CI_PROBE_RESULT'] != null) {
+    await runWindowsCiRuntimeProbe();
+    return;
+  }
   MediaKit.ensureInitialized();
   await PlaybackPreferences.restore();
   await windowManager.ensureInitialized();

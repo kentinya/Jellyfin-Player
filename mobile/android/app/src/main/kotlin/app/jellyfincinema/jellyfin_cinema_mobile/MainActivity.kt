@@ -371,11 +371,12 @@ class MainActivity : FlutterActivity() {
                     !video.areSizeAndRateSupported(width, height, fps) ||
                     (bitrate != null && bitrate > video.bitrateRange.upper.toLong())
                 ) return@runCatching false
+                // For HEVC, the format checks above and below determine
+                // whether we can try playback. A missing throughput guarantee
+                // is not a reason to force a transcode.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                    profile in setOf("main", "main 10", "vp8", "vp9-8", "vp9-10", "av1-8", "av1-10")) {
+                    profile in setOf("vp8", "vp9-8", "vp9-10", "av1-8", "av1-10")) {
                     val points = video.supportedPerformancePoints
-                    // Null means the vendor did not report these data; do
-                    // not treat that as a negative capability on older HALs.
                     val requested = MediaCodecInfo.VideoCapabilities.PerformancePoint(
                         width, height, kotlin.math.ceil(fps).toInt()
                     )

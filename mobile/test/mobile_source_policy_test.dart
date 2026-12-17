@@ -46,7 +46,8 @@ PlaybackPlan _plan(
     );
 
 class _Caps implements MobileVideoCapabilities {
-  _Caps(this.profiles);
+  _Caps(this.profiles, {this.maxWidth = 1920});
+  final int maxWidth;
   final Set<String> profiles;
   final checked = <MediaTrackInfo>[];
 
@@ -56,7 +57,7 @@ class _Caps implements MobileVideoCapabilities {
   @override
   Future<bool> supportsHevc(MediaTrackInfo video) async {
     checked.add(video);
-    return (video.width ?? 0) <= 1920;
+    return (video.width ?? 0) <= maxWidth;
   }
 }
 
@@ -196,6 +197,24 @@ Map<String, Object?> _hdr({String range = 'HDR10', String? serverPath}) => {
     };
 
 void main() {
+  test('4K Main10 HEVC with a confirmed decoder and EAC3 stays original',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final cap = _Caps({'main 10'}, maxWidth: 3840);
+    final source = await negotiateMobileSource(
+      _negotiator(
+          requests,
+          (_) =>
+              [_withAudio(_hevc('4k-sdr', 3840, profile: 'Main10'), 'eac3')]),
+      _movie,
+      capabilities: cap,
+      audio: MobileAudioCapabilities.fromDecoders(['eac3']),
+    );
+    expect(cap.checked.single.width, 3840);
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(requests.single['EnableTranscoding'], false);
+  });
+
   const rejectedMkv = {
     'Id': 'mkv',
     'Container': 'mkv',
@@ -494,7 +513,7 @@ void main() {
     expect(
         requests.single['DeviceProfile']['CodecProfiles'][1]['Conditions'][1]
             ['Value'],
-        'main 10');
+        'main 10|main10');
     expect(capable.checked.map((v) => v.width), [3840, 1920]);
     expect(capable.checked.last.frameRate, 30);
     expect(source.plan.mediaSourceId, '1080p');

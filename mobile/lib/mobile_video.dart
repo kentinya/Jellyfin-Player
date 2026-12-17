@@ -50,6 +50,7 @@ import 'mobile_video_chrome.dart';
 import 'mobile_video_pip.dart';
 import 'mobile_video_audio_focus.dart';
 import 'mobile_video_gestures.dart';
+import 'mobile_video_status.dart';
 
 // Keep the conservative/default profile available to the Android baseline test.
 final mobileVideoProfile = androidSourceProfile(MobileSourceMode.originalOnly);
@@ -2118,61 +2119,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Widget _playbackOverlays() {
-    Widget labels() => Stack(fit: StackFit.expand, children: [
-          if (_sdrPending) const ColoredBox(color: Colors.black),
-          if ((!_opened ||
-                  _awaitingFirstFrame ||
-                  _sdrPending ||
-                  _retrying ||
-                  _startupRecovery.pending) &&
-              _error == null)
-            IgnorePointer(
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircularProgressIndicator(),
-                    const SizedBox(height: 12),
-                    Text(_retrying || _startupRecovery.pending
-                        ? '正在恢复播放…'
-                        : _source == null
-                            ? '正在获取片源…'
-                            : '正在加载视频…'),
-                  ],
-                ),
-              ),
-            ),
-          if ((_waitingForConnection || _media3Recovering) &&
-              _player.state.buffering &&
-              _error == null)
-            IgnorePointer(
-              child: Center(
-                child: Chip(
-                  avatar: const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  label:
-                      Text(_connectionTakingLong ? '网络仍未恢复，可返回重开' : '连接恢复中…'),
-                ),
-              ),
-            ),
-          if (_error case final error?)
-            IgnorePointer(
-              child: Center(
-                child: Container(
-                  margin: const EdgeInsets.all(24),
-                  padding: const EdgeInsets.all(18),
-                  decoration: BoxDecoration(
-                    color: Colors.black87,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(error, textAlign: TextAlign.center),
-                ),
-              ),
-            ),
-        ]);
+    Widget labels() => MobileVideoStatus(
+          hidePicture: _sdrPending,
+          error: _error,
+          loading: !_opened || _awaitingFirstFrame || _sdrPending,
+          hasSource: _source != null,
+          recovering: _retrying || _startupRecovery.pending,
+          reconnecting: (_waitingForConnection || _media3Recovering) &&
+              _player.state.buffering,
+          connectionTakingLong: _connectionTakingLong,
+        );
     final compact = _pip?.compact;
     if (compact == null) return labels();
     return ValueListenableBuilder<bool>(

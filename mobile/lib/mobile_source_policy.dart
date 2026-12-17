@@ -107,7 +107,10 @@ Map<String, Object?> androidSourceProfile(
               {
                 'Condition': 'EqualsAny',
                 'Property': 'VideoProfile',
-                'Value': hevcProfiles.join('|'),
+                'Value': [
+                  ...hevcProfiles,
+                  if (hevcProfiles.contains('main 10')) 'main10',
+                ].join('|'),
                 'IsRequired': true,
               },
             ],

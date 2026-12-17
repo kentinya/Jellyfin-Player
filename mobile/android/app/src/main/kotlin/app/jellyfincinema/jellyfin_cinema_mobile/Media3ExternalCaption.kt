@@ -64,7 +64,7 @@ internal class Media3ExternalCaption private constructor(
             val format = Format.Builder().setSampleMimeType(mime).build()
             val parser = DefaultSubtitleParserFactory().create(format)
             val events = ArrayList<CuesWithTiming>()
-            parser.parse(bytes, SubtitleParser.OutputOptions.ALL) { event ->
+            parser.parse(bytes, SubtitleParser.OutputOptions.allCues()) { event ->
                 require(events.size < 50_000)
                 if (event.startTimeUs != C.TIME_UNSET) events.add(event)
             }

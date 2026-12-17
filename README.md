@@ -1,15 +1,17 @@
 <p align="center"><img src="docs/readme/cover.svg" alt="Jellyfin Cinema · Windows x64" width="100%"></p>
 
-<p align="center"><strong>把自己的 Jellyfin 媒体库带到 Windows 桌面。</strong><br>电影、剧集和音乐在同一个应用里，点开就能接着看、接着听。</p>
+<p align="center"><strong>连接自己的 Jellyfin，接着看、接着听。</strong><br>电影、剧集与音乐在同一个客户端。Windows x64 提供安装包，安卓手机和平板提供 ARM64 预览版。</p>
 
-<p align="center">
-  <a href="https://github.com/kentinya/Jellyfin-Player/releases/latest"><strong>下载 Windows 版</strong></a>
-  · <a href="#快速上手">快速上手</a>
-  · <a href="CHANGELOG.md">更新记录</a>
-  · <a href="#开发与构建">开发与构建</a>
-</p>
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
-## 界面一览
+| 平台 | 下载 |
+| :--- | :--- |
+| **Windows x64 · 已发布版本** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases) · 在 Assets 中选择安装包或便携包 |
+| **Android ARM64 · 预览版** | [Android 构建记录](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml) · 选择一次成功构建，在 Artifacts 下载预览包（需登录 GitHub） |
+
+安卓预览包不是正式版；调试签名不同的版本可能无法直接覆盖。先保留已安装版本及其本地登录和设置，不建议仅为试用而卸载。
+
+## 界面一览 · Windows
 
 **首页**　全宽大海报由你手动切换；下方直接接上「继续观看」和最近入库。
 
@@ -28,9 +30,9 @@
 
 ## 快速上手
 
-1. 在 [最新 Release](https://github.com/kentinya/Jellyfin-Player/releases/latest) 的 **Assets** 下载 Windows x64 安装版（`Setup.exe`），或下载便携版（`portable.zip`）并完整解压后运行。
+1. 在 [Windows 发布列表](https://github.com/kentinya/Jellyfin-Player/releases) 的 **Assets** 下载 Windows x64 安装版（`Setup.exe`），或下载便携版（`portable.zip`）并完整解压后运行。
 2. 打开应用，填写自己的 Jellyfin 服务器地址，例如 `https://jellyfin.example.com`。使用账号密码登录；服务器开启了 **快速连接**，也可以用已登录的设备确认连接码。
-3. 从首页续播，或进入电影、电视剧、音乐分别浏览。Jellyfin Cinema 是客户端，不提供影视或音乐内容。
+3. 从首页续播，或按服务器的媒体库浏览。Jellyfin Cinema 是客户端，不提供影视或音乐内容。
 
 想校验下载文件？可在 PowerShell 运行 `Get-FileHash .\<文件名> -Algorithm SHA256`，与同一 Release 的 `SHA256SUMS.txt` 对照。
 
@@ -57,9 +59,15 @@
 
 </details>
 
+## 安卓预览版
+
+适配手机和平板，支持按实际 Jellyfin 媒体库浏览、续播、音轨和字幕切换，以及画中画。不同设备的解码器、显示器和输出路径不同，不能仅凭片源格式断定实际 HDR 或音频直通结果。
+
+[安卓构建说明](mobile/README.md) · [桌面功能对照](mobile/DESKTOP_PARITY.md)
+
 ## 开发与构建
 
-项目使用 **Flutter** 构建界面、**libmpv** 播放媒体。Windows 构建需要 Flutter stable、Visual Studio 的「使用 C++ 的桌面开发」工作负载；生成安装程序另需 Inno Setup 6。
+项目使用 **Flutter** 构建界面、**libmpv** 播放媒体。Windows 构建使用 CI 中固定的 Flutter 版本、Visual Studio 的「使用 C++ 的桌面开发」工作负载；生成安装程序另需 Inno Setup 6。
 
 <details>
 <summary><strong>本地 Windows 构建与发布说明</strong></summary>
@@ -84,3 +92,5 @@ powershell -ExecutionPolicy Bypass -File tool/verify_release.ps1
 直放资格由 Jellyfin 服务端、源文件、字幕和设备共同决定。Dolby Vision 的处理路径不代表经过杜比认证，也不保证显示器收到原生 Dolby Vision 信号。
 
 [播放验证矩阵](docs/rc10-playback-validation.md) · [发布检查清单](RELEASE_CHECKLIST.md) · [Windows 运行库来源](docs/windows-runtime-provenance.md) · [第三方许可声明](THIRD_PARTY_NOTICES.md)
+
+项目代码采用 [GPL-3.0-only](LICENSE)。第三方组件保留各自的[许可与声明](LICENSING.md)。

@@ -14,7 +14,9 @@ import 'mobile_lan_http.dart';
 export 'mobile_lan_http.dart' show mobileServer;
 import 'mobile_episode_autoplay.dart';
 import 'mobile_hdr_surface_page.dart';
+import 'mobile_music_bar.dart';
 import 'mobile_music_page.dart';
+import 'mobile_music_playback.dart';
 import 'mobile_playback_exit.dart';
 import 'mobile_playback_preferences.dart';
 import 'mobile_source_policy.dart';
@@ -44,8 +46,14 @@ class MobileApp extends StatefulWidget {
 
 class _MobileAppState extends State<MobileApp> {
   final _lan = MobileLanHttp();
+  final _navigatorKey = GlobalKey<NavigatorState>();
+  final _messages = GlobalKey<ScaffoldMessengerState>();
+  bool _confirmLanOnRestore = false;
+  bool _confirmingLan = false;
+  Future<void> _pendingSave = Future<void>.value();
   late final _api =
       widget.api ?? JellyfinApi(client: _lan, deviceLabel: 'Android');
+  late final _music = MobileMusicPlayback(api: _api);
   final _server = TextEditingController();
   final _user = TextEditingController();
   final _password = TextEditingController();
@@ -53,33 +61,229 @@ class _MobileAppState extends State<MobileApp> {
   bool get _isLanInput =>
       _server.text.trim().toLowerCase().startsWith('http://');
   String? _error;
+  bool _retrySavedSession = false;
+  List<JellyfinLibrary>? _restoredLibraries;
 
   @override
   void initState() {
     super.initState();
     mobileLanSessions[_api] = _lan;
+    _api.onSessionExpired = _onSessionExpired;
+    _lan.onTrustRequired = _showLanWarning;
+    _lan.onTrustRestored =
+        () => _messages.currentState?.hideCurrentMaterialBanner();
     unawaited(_restore());
   }
 
-  Future<void> _restore() async {
+  Future<void> _restore({bool approveChangedLan = false}) async {
     try {
       final saved = await widget.sessions.load();
       if (!mounted || saved == null) return;
       _server.text = saved.serverUrl;
       _user.text = saved.username;
-      mobileServer(saved.serverUrl);
+      await _restoreTransport(saved, approveChangedLan: approveChangedLan);
+      if (!mounted) return;
       _api.restoreSession(
         serverUrl: saved.serverUrl,
         savedToken: saved.token,
         savedUserId: saved.userId,
         savedUsername: saved.username,
       );
+      // Validate and reuse the first authenticated results to avoid loading
+      // the same library list twice when the home page is mounted.
+      final libraries = await _api.fetchLibraries();
+      if (!mounted) return;
+      _restoredLibraries = libraries;
       _ready = true;
+      if (approveChangedLan && _lan.grant != null) {
+        try {
+          await _saveCurrentSession(saved.username);
+        } catch (_) {
+          _error = '已连接，但未能记住新的局域网授权。';
+        }
+      }
+    } on MobileLanReconfirmationRequired catch (error) {
+      _api.logout();
+      _confirmLanOnRestore = true;
+      _retrySavedSession = true;
+      _error = '$error';
+    } on MobileLanUnavailable catch (error) {
+      _api.logout();
+      _retrySavedSession = true;
+      _error = '$error 已保留登录信息。';
+    } on JellyfinApiException catch (error) {
+      _api.logout();
+      if (error.isAuthenticationFailure) {
+        final cleared = await _clearSavedSession();
+        _error = _expiredMessage(cleared);
+      } else {
+        _retrySavedSession = true;
+        _error = '自动登录暂不可用：$error。已保留登录信息。';
+      }
+    } on FormatException catch (_) {
+      _api.logout();
+      _error = '保存的服务器地址无效或不再受信任，请重新连接。';
     } catch (_) {
-      _error = '无法恢复上次的登录，请重新连接。';
+      _api.logout();
+      _retrySavedSession = true;
+      _error = '暂时无法访问保存的登录信息，请重试。';
     } finally {
       if (mounted) setState(() => _restoring = false);
     }
+  }
+
+  Future<void> _restoreTransport(SavedSession saved,
+      {required bool approveChangedLan}) async {
+    final target = mobileServer(saved.serverUrl, allowLanHttp: true);
+    if (target.scheme == 'https') {
+      _lan.revoke();
+      return;
+    }
+    final network = saved.lanNetwork, peer = saved.lanPeer;
+    if (widget.api != null || network == null || peer == null) {
+      throw const FormatException('保存的局域网会话未绑定可信网络');
+    }
+    await _lan.authorize(target,
+        remembered: approveChangedLan ? null : MobileLanGrant(network, peer));
+  }
+
+  Future<bool> _askLanConfirmation(String server) async {
+    final dialogContext = _navigatorKey.currentContext;
+    if (dialogContext == null || !mounted || _confirmingLan) return false;
+    _confirmingLan = true;
+    try {
+      return await showDialog<bool>(
+            context: dialogContext,
+            builder: (context) => AlertDialog(
+              title: const Text('重新确认局域网连接'),
+              content:
+                  Text('服务器：$server\n当前网络或服务器 IP 已变更。HTTP 不加密，只在你信任的局域网继续。'),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('取消')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('信任并重连')),
+              ],
+            ),
+          ) ==
+          true;
+    } finally {
+      _confirmingLan = false;
+    }
+  }
+
+  Future<void> _retryRestore() async {
+    if (_busy || _restoring) return;
+    final confirm = _confirmLanOnRestore;
+    if (confirm && !await _askLanConfirmation(_server.text)) return;
+    if (!mounted || _busy || _restoring) return;
+    setState(() {
+      _restoring = true;
+      _retrySavedSession = false;
+      _error = null;
+    });
+    unawaited(_restore(approveChangedLan: confirm));
+  }
+
+  void _showLanWarning() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_ready || !_lan.requiresConfirmation) return;
+      final messenger = _messages.currentState;
+      if (messenger == null) return;
+      messenger.clearMaterialBanners();
+      messenger.showMaterialBanner(MaterialBanner(
+        content: const Text('局域网变更，重新确认后可继续，不必再登录。'),
+        actions: [
+          TextButton(onPressed: _reconfirmLan, child: const Text('确认网络'))
+        ],
+      ));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _reconfirmLan() async {
+    final server = _api.baseUrl;
+    final token = _api.token;
+    if (token == null ||
+        !await _askLanConfirmation(server) ||
+        !mounted ||
+        !_ready ||
+        _api.token != token ||
+        _api.baseUrl != server) {
+      return;
+    }
+    try {
+      await _lan.reconfirm();
+      if (!mounted || _api.token != token || !_ready) return;
+      _messages.currentState?.hideCurrentMaterialBanner();
+      await _saveCurrentSession(_user.text);
+    } catch (error) {
+      if (!mounted || !_ready) return;
+      _showLanWarning();
+      _messages.currentState?.showSnackBar(SnackBar(
+        content:
+            Text(error is FormatException ? error.message : '局域网重连或保存失败，请重试。'),
+      ));
+    }
+  }
+
+  Future<void> _saveCurrentSession(String fallbackName) {
+    final grant = _lan.grant;
+    final saved = SavedSession(
+      serverUrl: _api.baseUrl,
+      token: _api.token!,
+      userId: _api.userId!,
+      username: _api.username ?? fallbackName,
+      lanNetwork: grant?.networkId,
+      lanPeer: grant?.peerIp,
+    );
+    final write = _pendingSave.then((_) => widget.sessions.save(saved));
+    _pendingSave = write.catchError((Object _) {});
+    return write;
+  }
+
+  Future<bool> _clearSavedSession() async {
+    try {
+      await _pendingSave;
+      await widget.sessions.clear();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String _expiredMessage(bool cleared) =>
+      cleared ? '登录已失效，请重新登录。' : '登录已失效，且清除保存的登录信息失败，请重新登录。';
+
+  void _onSessionExpired() {
+    // Restore handles its own probe failure. Runtime failures must close
+    // all content routes so the screen and their players cannot stay active.
+    if (!mounted || !_ready) return;
+    _lan.revoke();
+    _messages.currentState?.clearMaterialBanners();
+    setState(() {
+      _ready = false;
+      _busy = true;
+      _allowLan = false;
+      _retrySavedSession = false;
+      _restoredLibraries = null;
+      _password.clear();
+      _error = _expiredMessage(true);
+    });
+    _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+    unawaited(_forgetExpiredSession());
+  }
+
+  Future<void> _forgetExpiredSession() async {
+    unawaited(_music.reset().catchError((Object _) {}));
+    final cleared = await _clearSavedSession();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = _expiredMessage(cleared);
+    });
   }
 
   Future<void> _signIn({BuildContext? quickConnectContext}) async {
@@ -101,9 +305,8 @@ class _MobileAppState extends State<MobileApp> {
           throw const FormatException('此连接未使用安全局域网传输。');
         }
         await _lan.authorize(target);
-        // Never restore a previous HTTPS token after changing to cleartext.
+        // A fresh login must never forward a previous HTTPS session token.
         _api.logout();
-        await widget.sessions.clear();
       } else {
         _lan.revoke();
       }
@@ -122,24 +325,24 @@ class _MobileAppState extends State<MobileApp> {
         _api.acceptQuickConnect(credentials);
       }
       if (!mounted) return;
-      final saved = SavedSession(
-        serverUrl: _api.baseUrl,
-        token: _api.token!,
-        userId: _api.userId!,
-        username: _api.username ?? username,
-      );
+      final signedInAs = _api.username ?? username;
       // A storage failure should not discard a valid in-memory session.
       try {
-        if (target.scheme == 'https') await widget.sessions.save(saved);
+        await _saveCurrentSession(signedInAs);
       } catch (_) {
         if (mounted) {
           _error = '已连接，但这台设备无法保存登录，下次需重新连接。';
         }
       }
       if (!mounted) return;
-      _user.text = saved.username;
+      _user.text = signedInAs;
       _password.clear();
+      _retrySavedSession = false;
+      _confirmLanOnRestore = false;
+      _restoredLibraries = null;
       _ready = true;
+    } on MobileLanUnavailable catch (e) {
+      _error = '$e';
     } on FormatException catch (e) {
       _error = e.message;
     } on JellyfinApiException catch (e) {
@@ -153,15 +356,16 @@ class _MobileAppState extends State<MobileApp> {
   }
 
   Future<void> _signOut() async {
-    try {
-      await widget.sessions.clear();
-    } catch (_) {
+    if (!await _clearSavedSession()) {
       if (mounted) setState(() => _error = '未能清除本地会话，请重试退出。');
       return;
     }
     if (!mounted) return;
+    // Pause and fence background music before removing the authenticated UI.
+    unawaited(_music.reset().catchError((Object _) {}));
     _api.logout();
     _lan.revoke();
+    _messages.currentState?.clearMaterialBanners();
     setState(() {
       _ready = false;
       _allowLan = false;
@@ -171,6 +375,8 @@ class _MobileAppState extends State<MobileApp> {
 
   @override
   void dispose() {
+    _api.onSessionExpired = null;
+    _music.dispose();
     _api.dispose();
     _lan.close();
     _server.dispose();
@@ -182,6 +388,13 @@ class _MobileAppState extends State<MobileApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'Jellyfin Cinema',
+        navigatorKey: _navigatorKey,
+        scaffoldMessengerKey: _messages,
+        builder: (context, navigator) => MobileMusicShell(
+          navigator: navigator!,
+          navigatorKey: _navigatorKey,
+          playback: _ready ? _music : null,
+        ),
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(
@@ -206,8 +419,10 @@ class _MobileAppState extends State<MobileApp> {
             : _ready
                 ? _Library(
                     api: _api,
+                    music: _music,
                     signOut: _signOut,
                     notice: _error,
+                    initialLibraries: _restoredLibraries,
                     playbackBuilder: widget.playbackBuilder)
                 : _login(),
       );
@@ -239,7 +454,11 @@ class _MobileAppState extends State<MobileApp> {
                       enabled: !_busy,
                       keyboardType: TextInputType.url,
                       autocorrect: false,
-                      onChanged: (_) => setState(() => _allowLan = false),
+                      onChanged: (_) => setState(() {
+                        _allowLan = false;
+                        _retrySavedSession = false;
+                        _confirmLanOnRestore = false;
+                      }),
                       decoration: const InputDecoration(
                           labelText: '服务器地址（优先 HTTPS）',
                           border: OutlineInputBorder()),
@@ -252,9 +471,9 @@ class _MobileAppState extends State<MobileApp> {
                             ? null
                             : (checked) =>
                                 setState(() => _allowLan = checked == true),
-                        title: const Text('仅本次信任这个局域网 HTTP 地址'),
+                        title: const Text('信任并记住这个局域网 HTTP 地址'),
                         subtitle: const Text(
-                          'HTTP 不加密，账号和播放数据可能被同网设备读取。请只在自己的 Wi-Fi 或有线网络使用。退出后需重新确认。',
+                          'HTTP 不加密，只在可信 Wi-Fi 或有线网络使用。短时断网保留登录；换网络或服务器 IP 要重新确认。',
                         ),
                       ),
                     const SizedBox(height: 12),
@@ -279,6 +498,12 @@ class _MobileAppState extends State<MobileApp> {
                       Text(error,
                           style: const TextStyle(color: Colors.orangeAccent)),
                     ],
+                    if (_retrySavedSession)
+                      TextButton.icon(
+                        onPressed: _busy ? null : _retryRestore,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('重试自动登录'),
+                      ),
                     const SizedBox(height: 16),
                     FilledButton(
                       onPressed: _busy ? null : _signIn,
@@ -306,12 +531,16 @@ class _MobileAppState extends State<MobileApp> {
 class _Library extends StatefulWidget {
   const _Library(
       {required this.api,
+      required this.music,
       required this.signOut,
       this.notice,
+      this.initialLibraries,
       this.playbackBuilder});
   final JellyfinApi api;
+  final MobileMusicPlayback music;
   final VoidCallback signOut;
   final String? notice;
+  final List<JellyfinLibrary>? initialLibraries;
   final Widget Function(JellyfinApi api, JellyfinItem item)? playbackBuilder;
 
   @override
@@ -388,7 +617,13 @@ class _LibraryState extends State<_Library> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadLibraries());
+    final initial = widget.initialLibraries;
+    if (initial == null) {
+      unawaited(_loadLibraries());
+    } else {
+      _libraries = initial;
+      _viewsBusy = false;
+    }
   }
 
   Future<void> _loadLibraries() async {
@@ -441,7 +676,10 @@ class _LibraryState extends State<_Library> {
     if (library?.isMusic == true) {
       unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
         builder: (_) => MobileMusicPage(
-            api: widget.api, libraryId: library!.id, title: library.name),
+            api: widget.api,
+            playback: widget.music,
+            libraryId: library!.id,
+            title: library.name),
       )));
       return;
     }
@@ -567,9 +805,13 @@ class _LibraryState extends State<_Library> {
     );
     if (!mounted || choice == null) return;
     if (choice == _HdrTrialPath.nativeSurface) {
-      await Navigator.of(context).push<void>(MaterialPageRoute(
-        builder: (_) => MobileHdrSurfacePage(api: widget.api, item: item),
-      ));
+      final navigator = Navigator.of(context);
+      await _withVideoAudio(() async {
+        if (!navigator.mounted) return;
+        await navigator.push<void>(MaterialPageRoute(
+          builder: (_) => MobileHdrSurfacePage(api: widget.api, item: item),
+        ));
+      });
     } else {
       await _play(item, hdr10Trial: true);
     }
@@ -586,39 +828,52 @@ class _LibraryState extends State<_Library> {
         : MobileAudioOutput.pcm;
     if (!mounted) return;
     final navigator = Navigator.of(context);
-    var target = item;
-    var episodeTracks = const MobileEpisodeTracks();
-    var continueFullscreen = false;
-    while (mounted && navigator.mounted) {
-      final playing = target;
-      final inheritedTracks = episodeTracks;
-      final resumeFullscreen = continueFullscreen;
-      final exit = await navigator.push<MobilePlaybackExitResult>(
-        MaterialPageRoute(
-          builder: (context) =>
-              custom?.call(widget.api, playing) ??
-              MobileVideoPage(
-                api: widget.api,
-                item: playing,
-                sourceMode: mode,
-                highBitrateCache: highCache,
-                audioOutput: audioOutput,
-                hdr10Trial: hdr10Trial,
-                episodeTracks: inheritedTracks,
-                startFullscreen: resumeFullscreen,
-              ),
-        ),
-      );
-      final next = exit?.next;
-      if (!hdr10Trial && next != null && next.id != playing.id) {
-        episodeTracks = exit?.episodeTracks ?? const MobileEpisodeTracks();
-        continueFullscreen = exit?.continueFullscreen == true;
-        target = next;
-        continue;
+    await _withVideoAudio(() async {
+      var target = item;
+      var episodeTracks = const MobileEpisodeTracks();
+      var continueFullscreen = false;
+      while (mounted && navigator.mounted) {
+        final playing = target;
+        final inheritedTracks = episodeTracks;
+        final resumeFullscreen = continueFullscreen;
+        final exit = await navigator.push<MobilePlaybackExitResult>(
+          MaterialPageRoute(
+            builder: (context) =>
+                custom?.call(widget.api, playing) ??
+                MobileVideoPage(
+                  api: widget.api,
+                  item: playing,
+                  sourceMode: mode,
+                  highBitrateCache: highCache,
+                  audioOutput: audioOutput,
+                  hdr10Trial: hdr10Trial,
+                  episodeTracks: inheritedTracks,
+                  startFullscreen: resumeFullscreen,
+                ),
+          ),
+        );
+        final next = exit?.next;
+        if (!hdr10Trial && next != null && next.id != playing.id) {
+          episodeTracks = exit?.episodeTracks ?? const MobileEpisodeTracks();
+          continueFullscreen = exit?.continueFullscreen == true;
+          target = next;
+          continue;
+        }
+        if (exit != null) await exit.synchronized;
+        if (mounted) setState(() => _resume = null);
+        return;
       }
-      if (exit != null) await exit.synchronized;
-      if (mounted) setState(() => _resume = null);
-      return;
+    });
+  }
+
+  Future<void> _withVideoAudio(Future<void> Function() play) async {
+    final music = widget.music;
+    if (music.videoActive) return;
+    try {
+      await music.beginVideo();
+      if (mounted && music.videoActive) await play();
+    } finally {
+      music.endVideo();
     }
   }
 

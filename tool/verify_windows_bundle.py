@@ -12,6 +12,8 @@ REQUIRED = {
     "data/icudtl.dat",
     "data/app.so",
     "data/flutter_assets/AssetManifest.bin",
+    "LICENSE",
+    "LICENSING.md",
     "THIRD_PARTY_NOTICES.md",
     "third_party/windows/GPL-3.0.txt",
     "third_party/windows/ANGLE-BSD-3-Clause.txt",

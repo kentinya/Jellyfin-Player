@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jellyfin_cinema_mobile/mobile_music_bar.dart';
 import 'package:jellyfin_cinema_mobile/mobile_music_engine.dart';
+import 'package:jellyfin_cinema_mobile/mobile_music_playback.dart';
 import 'package:jellyfin_cinema_mobile/mobile_music_page.dart';
 import 'package:jellyfin_cinema_mobile/mobile_music_system.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
@@ -85,12 +87,13 @@ class _MusicSystem implements MobileMusicSystem {
   final snapshots = <MobileMusicSnapshot>[];
   int? owner;
   bool released = false;
+  MobileMusicAccess access = MobileMusicAccess.background;
   @override
   Stream<MobileMusicCommand> get commands => incoming.stream;
   @override
   Future<MobileMusicAccess> acquire(int token) async {
     owner = token;
-    return MobileMusicAccess.background;
+    return access;
   }
 
   @override
@@ -119,6 +122,60 @@ http.Response _json(Map<String, Object?> value) => http.Response(
 const song1 = {'Id': 'one', 'Name': '首曲', 'Type': 'Audio', 'Album': '样本'};
 const song2 = {'Id': 'two', 'Name': '末曲', 'Type': 'Audio', 'Album': '样本'};
 const album = {'Id': 'record', 'Name': '样本专辑', 'Type': 'MusicAlbum'};
+
+class _MusicFixture extends StatefulWidget {
+  const _MusicFixture({required this.api, required this.engine, this.system});
+  final JellyfinApi api;
+  final _Engine engine;
+  final _MusicSystem? system;
+
+  @override
+  State<_MusicFixture> createState() => _MusicFixtureState();
+}
+
+class _MusicFixtureState extends State<_MusicFixture> {
+  final nav = GlobalKey<NavigatorState>();
+  late final music = MobileMusicPlayback(
+    api: widget.api,
+    engine: widget.engine,
+    system: widget.system,
+  );
+
+  @override
+  void dispose() {
+    music.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        navigatorKey: nav,
+        builder: (_, navigator) => MobileMusicShell(
+          navigator: navigator!,
+          navigatorKey: nav,
+          playback: music,
+        ),
+        home: Scaffold(
+            body: Column(children: [
+          for (final (label, library) in [
+            ('收藏音乐', 'library'),
+            ('其他音乐', 'other')
+          ])
+            TextButton(
+              onPressed: () => nav.currentState!.push<void>(
+                MaterialPageRoute(
+                    builder: (_) => MobileMusicPage(
+                          api: widget.api,
+                          playback: music,
+                          libraryId: library,
+                          title: label,
+                        )),
+              ),
+              child: Text(label),
+            ),
+        ])),
+      );
+}
 
 void main() {
   testWidgets('background music retains its queue and honours system commands',
@@ -163,10 +220,10 @@ void main() {
     final engine = _Engine();
     final system = _MusicSystem();
     addTearDown(system.incoming.close);
-    await tester.pumpWidget(MaterialApp(
-      home: MobileMusicPage(
-          api: api, libraryId: 'library', engine: engine, system: system),
-    ));
+    await tester
+        .pumpWidget(_MusicFixture(api: api, engine: engine, system: system));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('收藏音乐'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('样本专辑'));
     await tester.pumpAndSettle();
@@ -205,6 +262,92 @@ void main() {
     expect(system.released, isTrue);
   });
 
+  testWidgets('focus resumes same song only for temporary loss',
+      (tester) async {
+    final api = JellyfinApi(client: MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/Items/one')) return _json(song1);
+      if (path.endsWith('/Items')) {
+        return _json({
+          'Items': [album],
+          'TotalRecordCount': 1
+        });
+      }
+      if (path.endsWith('/PlaybackInfo')) {
+        return _json({
+          'MediaSources': [
+            {'Id': 'one', 'SupportsDirectPlay': true}
+          ]
+        });
+      }
+      if (path.contains('/Sessions/Playing')) return _json({});
+      fail('Unexpected: $path');
+    }))
+      ..restoreSession(
+          serverUrl: 'https://demo.test/jf',
+          savedToken: 'session',
+          savedUserId: 'u',
+          savedUsername: 'listener');
+    addTearDown(api.dispose);
+    final engine = _Engine();
+    final system = _MusicSystem();
+    addTearDown(system.incoming.close);
+    await tester
+        .pumpWidget(_MusicFixture(api: api, engine: engine, system: system));
+    final state = tester.state<_MusicFixtureState>(find.byType(_MusicFixture));
+    final music = state.music;
+    final item = JellyfinItem.fromJson(song1);
+    await music.start(item, [item]);
+    await tester.pump();
+
+    system.send(MobileMusicAction.focusTransientLoss);
+    await tester.pump();
+    expect(engine.playing, isFalse);
+    expect(system.snapshots.last.focusResumePending, isTrue);
+    system.send(MobileMusicAction.focusGain, wrongOwner: true);
+    await tester.pump();
+    expect(engine.playing, isFalse);
+    system.send(MobileMusicAction.focusGain);
+    await tester.pump();
+    expect(engine.playing, isTrue);
+    expect(engine.opened, hasLength(1));
+
+    system.send(MobileMusicAction.focusTransientLoss);
+    await tester.pump();
+    await music.toggle(); // explicit user pause cancels a temporary resume
+    system.send(MobileMusicAction.focusGain);
+    await tester.pump();
+    expect(engine.playing, isFalse);
+
+    await music.toggle();
+    expect(engine.playing, isTrue);
+    system.send(MobileMusicAction.focusLoss);
+    await tester.pump();
+    system.send(MobileMusicAction.focusGain);
+    await tester.pump();
+    expect(engine.playing, isFalse);
+
+    await music.toggle();
+    system.send(MobileMusicAction.focusTransientLoss);
+    await tester.pump();
+    await music.beginVideo();
+    expect(find.byType(MobileMusicBar), findsOneWidget);
+    music.endVideo();
+    system.send(MobileMusicAction.focusGain); // old owner
+    await tester.pump();
+    expect(engine.playing, isFalse);
+    expect(engine.opened, hasLength(1));
+
+    await music.toggle();
+    system.send(MobileMusicAction.focusTransientLoss);
+    await tester.pump();
+    await music.reset();
+    system.send(MobileMusicAction.focusGain);
+    await tester.pump();
+    expect(engine.playing, isFalse);
+    expect(music.session.current, isNull);
+  });
+
   testWidgets('scopes album browsing, plays a queue and seeks timed lyrics',
       (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -219,6 +362,12 @@ void main() {
       if (path.endsWith('/Items') && params['ParentId'] == 'library') {
         expect(params['Recursive'], 'true');
         expect(params['IncludeItemTypes'], 'MusicAlbum');
+        return _json({
+          'Items': [album],
+          'TotalRecordCount': 1
+        });
+      }
+      if (path.endsWith('/Items') && params['ParentId'] == 'other') {
         return _json({
           'Items': [album],
           'TotalRecordCount': 1
@@ -259,13 +408,10 @@ void main() {
       );
     addTearDown(api.dispose);
     final engine = _Engine();
-    await tester.pumpWidget(
-      MaterialApp(
-          home: MobileMusicPage(
-              api: api, libraryId: 'library', title: '收藏音乐', engine: engine)),
-    );
+    await tester.pumpWidget(_MusicFixture(api: api, engine: engine));
     await tester.pumpAndSettle();
-    expect(find.text('收藏音乐'), findsOneWidget);
+    await tester.tap(find.text('收藏音乐'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('样本专辑'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('首曲'));
@@ -287,6 +433,16 @@ void main() {
         containsAll(['/jf/Audio/one/Lyrics', '/jf/Sessions/Playing/Stopped']));
     await tester.tap(find.byTooltip('关闭正在播放'));
     await tester.pumpAndSettle();
+    final state = tester.state<_MusicFixtureState>(find.byType(_MusicFixture));
+    state.nav.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('末曲'), findsOneWidget);
+    expect(engine.playing, isTrue);
+    await tester.tap(find.text('其他音乐'));
+    await tester.pumpAndSettle();
+    expect(find.text('末曲'), findsOneWidget);
+    expect(find.byType(MobileMusicBar), findsOneWidget);
+    expect(engine.opened, hasLength(2));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
   });

@@ -2,18 +2,40 @@ import 'dart:async';
 
 import 'package:media_kit/media_kit.dart';
 
+import 'mobile_video_audio_focus.dart';
+
 /// One stable single-video player for the page, controls and progress reporter.
 /// The default mpv engine also owns the Flutter texture. An alternate engine
 /// owns its native surface and may only be attached during playback startup.
 /// Stream subscribers do not have to rebind when the startup route changes.
 class MobilePlaybackSession extends PlatformPlayer {
-  MobilePlaybackSession(this.primary)
+  MobilePlaybackSession(this.primary, {this.videoAudioFocus})
       : _active = primary.platform!,
         super(configuration: const PlayerConfiguration()) {
+    videoAudioFocus?.interrupt = _onAudioInterruption;
     _bind();
   }
 
   final Player primary;
+  final MobileVideoAudioFocus? videoAudioFocus;
+  bool _automaticPlayBlocked = false;
+
+  void _onAudioInterruption() {
+    if (_closed || usingAlternate) return;
+    _automaticPlayBlocked = true;
+    unawaited(pause().catchError((Object _) {}));
+  }
+
+  Future<bool> _allowPrimaryAudio(int intent) async {
+    if (usingAlternate || videoAudioFocus == null) return true;
+    final granted = await videoAudioFocus!.acquire();
+    if (!_closed && intent == _intentRevision && !granted) {
+      _automaticPlayBlocked = true;
+      _intent(false);
+    }
+    return granted;
+  }
+
   PlatformPlayer _active;
   final _subscriptions = <StreamSubscription<dynamic>>[];
   Future<void>? _closingAlternate;
@@ -43,6 +65,7 @@ class MobilePlaybackSession extends PlatformPlayer {
         identical(engine, primary.platform)) {
       throw StateError('Cannot attach a second playback engine');
     }
+    unawaited(videoAudioFocus?.release());
     _activate(engine);
   }
 
@@ -96,7 +119,14 @@ class MobilePlaybackSession extends PlatformPlayer {
     }
 
     forward(s.playing, playingController);
-    forward(s.completed, completedController);
+    _subscriptions.add(s.completed.listen((completed) {
+      if (_closed || generation != _generation) return;
+      if (completed && !usingAlternate && videoAudioFocus != null) {
+        _intent(false);
+        unawaited(videoAudioFocus!.release());
+      }
+      completedController.add(completed);
+    }));
     forward(s.buffering, bufferingController);
     forward(s.position, positionController);
     forward(s.duration, durationController);
@@ -141,43 +171,110 @@ class MobilePlaybackSession extends PlatformPlayer {
 
   @override
   Future<void> open(Playable playable, {bool play = true}) {
-    _intent(play);
+    _intent(play && !_automaticPlayBlocked);
     final intent = _intentRevision;
     final revision = ++_openRevision;
     final generation = _generation;
+    bool sameSource() =>
+        !_closed && generation == _generation && revision == _openRevision;
     return _call((engine) async {
-      await engine.open(playable, play: _requestedPlaying);
-      // A late open must not unpause after Home, screen lock, or route exit.
-      if (!_closed &&
-          generation == _generation &&
-          revision == _openRevision &&
-          intent != _intentRevision &&
-          !_requestedPlaying) {
-        await engine.pause();
+      final needsFocus = !usingAlternate && videoAudioFocus != null;
+      var shouldPlay = _requestedPlaying;
+      if (needsFocus) {
+        shouldPlay = shouldPlay && await _allowPrimaryAudio(intent);
+      }
+      if (!sameSource()) return;
+      try {
+        await engine.open(playable, play: shouldPlay && _requestedPlaying);
+        // A late open must not unpause after Home, focus loss or route exit.
+        if (sameSource() && intent != _intentRevision && !_requestedPlaying) {
+          await engine.pause();
+        }
+      } catch (_) {
+        if (sameSource() && intent == _intentRevision && needsFocus) {
+          _intent(false);
+          await videoAudioFocus!.release();
+        }
+        rethrow;
+      } finally {
+        if (sameSource() && !_requestedPlaying && needsFocus) {
+          await videoAudioFocus!.release();
+        }
       }
     });
   }
 
   @override
   Future<void> play() {
+    if (_automaticPlayBlocked) return Future.value();
     _intent(true);
-    return _call((engine) => engine.play());
+    final intent = _intentRevision;
+    final revision = _openRevision;
+    final generation = _generation;
+    return _call((engine) async {
+      if (!usingAlternate &&
+          videoAudioFocus != null &&
+          !await _allowPrimaryAudio(intent)) {
+        return;
+      }
+      if (_closed || intent != _intentRevision || generation != _generation) {
+        return;
+      }
+      try {
+        await engine.play();
+        if (!_closed &&
+            generation == _generation &&
+            revision == _openRevision &&
+            intent != _intentRevision &&
+            !_requestedPlaying) {
+          await engine.pause();
+        }
+      } catch (_) {
+        if (!_closed &&
+            generation == _generation &&
+            intent == _intentRevision) {
+          _intent(false);
+          await videoAudioFocus?.release();
+        }
+        rethrow;
+      }
+    });
+  }
+
+  Future<void> playFromUser() {
+    _automaticPlayBlocked = false;
+    return play();
+  }
+
+  Future<void> pauseFromUser() {
+    if (videoAudioFocus != null) _automaticPlayBlocked = true;
+    return pause();
   }
 
   @override
   Future<void> pause() {
     _intent(false);
-    return _call((engine) => engine.pause());
+    final release = videoAudioFocus?.release();
+    return _call((engine) => engine.pause()).whenComplete(() async {
+      await release;
+    });
   }
 
   @override
-  Future<void> playOrPause() =>
-      state.playing || (state.buffering && requestedPlaying) ? pause() : play();
+  Future<void> playOrPause() => state.playing ||
+          (!state.completed &&
+              requestedPlaying &&
+              (state.buffering || (!usingAlternate && videoAudioFocus != null)))
+      ? pauseFromUser()
+      : playFromUser();
 
   @override
   Future<void> stop() {
     _intent(false);
-    return _call((engine) => engine.stop());
+    final release = videoAudioFocus?.release();
+    return _call((engine) => engine.stop()).whenComplete(() async {
+      await release;
+    });
   }
 
   @override
@@ -198,6 +295,7 @@ class MobilePlaybackSession extends PlatformPlayer {
   Future<void> _dispose(Future<void> Function() closeStreams) async {
     _closed = true;
     ++_generation;
+    final disposeFocus = videoAudioFocus?.dispose();
     try {
       await Future.wait(
           _subscriptions.map((subscription) => subscription.cancel()));
@@ -208,7 +306,11 @@ class MobilePlaybackSession extends PlatformPlayer {
       try {
         await primary.dispose();
       } finally {
-        await closeStreams();
+        try {
+          await disposeFocus;
+        } finally {
+          await closeStreams();
+        }
       }
     }
   }

@@ -1,6 +1,6 @@
 # Third-party runtime components — Windows x64
 
-The Windows HDR renderer uses [media_kit_hdr 0.1.0](https://pub.dev/packages/media_kit_hdr/versions/0.1.0) and [media_kit_hdr_libs_windows 0.1.0](https://pub.dev/packages/media_kit_hdr_libs_windows/versions/0.1.0). Their wrappers use MIT; the native Windows libmpv binary is separately distributed under GPLv3 according to the Windows package notice. These component terms do not specify a license for the application itself.
+The Windows HDR renderer uses [media_kit_hdr 0.1.0](https://pub.dev/packages/media_kit_hdr/versions/0.1.0) and [media_kit_hdr_libs_windows 0.1.0](https://pub.dev/packages/media_kit_hdr_libs_windows/versions/0.1.0). Their wrappers use MIT; the native Windows libmpv binary is separately distributed under GPLv3 according to the Windows package notice. These component terms are independent of the application’s [GPL-3.0-only license](LICENSE).
 
 - [media_kit_hdr MIT text](third_party/windows/media_kit_hdr-MIT.txt)
 - [media_kit_hdr_libs_windows MIT text](third_party/windows/media_kit_hdr_libs_windows-MIT.txt)

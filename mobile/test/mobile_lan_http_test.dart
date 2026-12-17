@@ -7,20 +7,22 @@ import 'package:jellyfin_cinema_mobile/mobile_lan_http.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 void main() {
-  test('only explicit private dotted IPv4 HTTP is eligible', () {
+  test('LAN HTTP requires consent for an IPv4 or hostname', () {
     for (final host in [
       '10.0.0.8',
       '172.16.0.1',
       '172.31.0.5',
-      '192.168.3.8'
+      '192.168.3.8',
+      'jellyfin.home.arpa',
+      'media.local'
     ]) {
       final url = 'http://$host:8096/jellyfin';
       expect(() => mobileServer(url), throwsFormatException);
       expect(mobileServer(url, allowLanHttp: true).host, host);
     }
     for (final invalid in [
-      'http://example.test',
-      'http://media.local',
+      'http://localhost',
+      'http://0x7f000001',
       'http://100.64.0.2',
       'http://172.15.0.1',
       'http://172.32.0.1',
@@ -50,7 +52,8 @@ void main() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final received = <(String, String?, String?)>[];
     var externalHits = 0;
-    var network = 'wifi-1';
+    MobileLanNetwork? network = const MobileLanNetwork(
+        'boot:1:wifi-1', '192.168.10.70', '192.168.10.2');
     external.listen((request) async {
       externalHits++;
       await request.response.close();
@@ -134,24 +137,140 @@ void main() {
         await result.drain<void>();
       }
       expect(externalHits, 0);
-      expect(
-          () => policy.relay(
-              base.replace(path: '/movie.m3u8'), api.mediaHeaders,
-              image: false),
-          throwsA(isA<JellyfinApiException>()));
-
       final oldCount = received.length;
-      network = 'wifi-2';
+      network = null;
       await expectLater(policy.get(base), throwsA(isA<http.ClientException>()));
       expect(received.length, oldCount);
-      expect(policy.permits(video), isFalse);
-      expect(() => policy.relay(video, api.mediaHeaders, image: false),
-          throwsA(isA<JellyfinApiException>()));
+      network = const MobileLanNetwork(
+          'boot:1:wifi-1', '192.168.10.88', '192.168.10.2');
+      final recovered = await (await reader.getUrl(relay)).close();
+      expect(recovered.statusCode, 206);
+      await recovered.drain<void>();
+
+      network = const MobileLanNetwork(
+          'boot:1:wifi-2', '192.168.10.88', '192.168.10.2');
+      final countBeforeSwitch = received.length;
+      await expectLater(
+          policy.get(base), throwsA(isA<MobileLanReconfirmationRequired>()));
+      expect(received.length, countBeforeSwitch);
+      await policy.reconfirm();
+      expect(api.token, 'local-only');
+      expect(
+          await policy.get(video).then((response) => response.statusCode), 206);
     } finally {
       api.dispose();
       reader.close(force: true);
       await server.close(force: true);
       await external.close(force: true);
     }
+  });
+  test('restore only authorizes the recorded network and the pinned DNS peer',
+      () async {
+    var network = const MobileLanNetwork(
+        'boot:1:handle-3', '192.168.1.40', '192.168.1.9');
+    final policy = MobileLanHttp(network: (_) async => network);
+    addTearDown(policy.close);
+    final server = Uri.parse('http://media.local:8096/jf');
+    const saved = MobileLanGrant('boot:1:handle-3', '192.168.1.9');
+    await policy.authorize(server, remembered: saved);
+    network = const MobileLanNetwork(
+        'boot:2:handle-3', '192.168.1.40', '192.168.1.9');
+    await expectLater(policy.authorize(server, remembered: saved),
+        throwsA(isA<MobileLanReconfirmationRequired>()));
+    network = const MobileLanNetwork(
+        'boot:1:handle-3', '192.168.1.40', '192.168.1.11');
+    await expectLater(policy.authorize(server, remembered: saved),
+        throwsA(isA<MobileLanReconfirmationRequired>()));
+    network = const MobileLanNetwork(
+        'boot:1:handle-3', '192.168.1.40', '203.0.113.1');
+    await expectLater(
+        policy.authorize(server), throwsA(isA<MobileLanUnavailable>()));
+  });
+
+  test(
+      'HLS relays master, media lists and segments without exposing upstream addresses',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final hits = <String>[];
+    server.listen((request) async {
+      final path = request.uri.path;
+      hits.add(path);
+      expect(request.headers.value(HttpHeaders.authorizationHeader),
+          'fixed-session');
+      switch (path) {
+        case '/jf/Videos/a/master.m3u8':
+          request.response.headers.contentType =
+              ContentType('application', 'vnd.apple.mpegurl');
+          request.response.write(
+              '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400\nmain.m3u8?api_key=never-export\n');
+        case '/jf/Videos/a/main.m3u8':
+          request.response.headers.contentType =
+              ContentType('application', 'vnd.apple.mpegurl');
+          request.response.write(
+              '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:3,\npart.ts?api_key=never-export\n#EXT-X-ENDLIST\n');
+        case '/jf/Videos/a/malicious.m3u8':
+          request.response.headers.contentType =
+              ContentType('application', 'vnd.apple.mpegurl');
+          request.response
+              .write('#EXTM3U\n#EXTINF:3,\nhttp://unsafe.local/private.ts\n');
+        case '/jf/Videos/a/bad-key.m3u8':
+          request.response.headers.contentType =
+              ContentType('application', 'vnd.apple.mpegurl');
+          request.response.write(
+              '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="my-key"\n#EXTINF:3,\npart.ts\n');
+        case '/jf/Videos/a/subvert.m3u8':
+          request.response.headers.contentType =
+              ContentType('application', 'vnd.apple.mpegurl');
+          request.response.write('#EXTM3U\n#EXTINF:3,\n/other-app/file.ts\n');
+        case '/jf/Videos/a/init.mp4':
+          request.response.headers.contentType = ContentType('video', 'mp4');
+          request.response.add([0, 0, 0, 8, 102, 116, 121, 112]);
+        case '/jf/Videos/a/part.ts':
+          request.response.headers.contentType = ContentType('video', 'mp2t');
+          request.response.add([0x47, 0, 0, 0, 0, 0, 0, 0]);
+        default:
+          request.response.statusCode = HttpStatus.notFound;
+      }
+      await request.response.close();
+    });
+    final policy = MobileLanHttp(
+      network: (_) async =>
+          const MobileLanNetwork('wifi', '192.168.1.40', '192.168.1.9'),
+      newUpstream: () => HttpClient()
+        ..connectionFactory = ((url, proxy, port) =>
+            Socket.startConnect(InternetAddress.loopbackIPv4, url.port)),
+    );
+    final client = http.Client();
+    addTearDown(client.close);
+    addTearDown(policy.close);
+    final base = Uri.parse('http://media.local:${server.port}/jf');
+    await policy.authorize(base);
+    Uri ticket(String playlist) => policy.relay(
+        base.replace(path: '/jf/Videos/a/$playlist'),
+        {'Authorization': 'fixed-session'},
+        image: false);
+    final manifest =
+        await client.get(ticket('master.m3u8'), headers: {'Range': 'bytes=0-'});
+    expect(manifest.statusCode, 200);
+    expect(manifest.body, isNot(contains('never-export')));
+    final variant = Uri.parse(manifest.body.trim().split('\n').last);
+    expect(variant.host, '127.0.0.1');
+    final media = await client.get(variant);
+    expect(media.statusCode, 200);
+    expect(media.body, isNot(contains('never-export')));
+    final init =
+        Uri.parse(RegExp(r'URI="([^"]+)"').firstMatch(media.body)!.group(1)!);
+    final segment = Uri.parse(
+        media.body.split('\n').firstWhere((line) => line.startsWith('http:')));
+    expect(init.host, '127.0.0.1');
+    expect(segment.host, '127.0.0.1');
+    expect(
+        (await client.get(init)).bodyBytes, [0, 0, 0, 8, 102, 116, 121, 112]);
+    expect((await client.get(segment)).bodyBytes, [0x47, 0, 0, 0, 0, 0, 0, 0]);
+    for (final name in ['malicious.m3u8', 'bad-key.m3u8', 'subvert.m3u8']) {
+      expect((await client.get(ticket(name))).statusCode, 502);
+    }
+    expect(hits, hasLength(7));
   });
 }

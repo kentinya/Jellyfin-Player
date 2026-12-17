@@ -47,7 +47,9 @@ foreach ($name in @('GPL-3.0.txt', 'ANGLE-BSD-3-Clause.txt', 'zlib-1.2.12.txt',
                     'media_kit_hdr_libs_windows-MIT.txt', 'runtime-sha256.txt')) {
   Copy-Item -LiteralPath (Join-Path $runtimeDir $name) -Destination $bundledNotices -Force
 }
-Copy-Item -LiteralPath (Join-Path (Get-Location) 'THIRD_PARTY_NOTICES.md') -Destination $release -Force
+foreach ($name in @('LICENSE', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md')) {
+  Copy-Item -LiteralPath (Join-Path (Get-Location) $name) -Destination $release -Force
+}
 $archive = Join-Path $out "Jellyfin-Cinema-$version-Windows-x64-portable.zip"
 if (Test-Path $archive) { Remove-Item $archive -Force }
 Compress-Archive -Path (Join-Path $release '*') -DestinationPath $archive -CompressionLevel Optimal

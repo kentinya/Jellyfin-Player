@@ -69,7 +69,7 @@ The Windows workflow pins Flutter 3.47.9 (Dart 3.13.7) and Inno Setup 6.7.1, and
 
 ## Binary distribution
 
-- [ ] Verify rights-holder approval for the application license and the distribution plan for the combined libmpv build. No project license has been approved in this repository.
+- [ ] Verify rights-holder approval for the application license and the distribution plan for the combined libmpv build. The project is now [GPL-3.0-only](LICENSE); that is not clearance for the exact combined binary or historical packages.
 - [ ] Make complete Corresponding Source available for the exact shipped libmpv build; verify all linked source revisions, patches and build inputs and link the verified source next to the release downloads.
 - [ ] Match the ANGLE archive's notices and Microsoft redistributable terms to the exact native files shipped.
 - [ ] Confirm the license texts and native DLL checksum manifest survive both portable packaging and installation. See [third-party notices](THIRD_PARTY_NOTICES.md).

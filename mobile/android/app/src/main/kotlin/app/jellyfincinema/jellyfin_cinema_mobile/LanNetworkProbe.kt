@@ -59,9 +59,14 @@ internal object LanNetworkProbe {
         if (manager.activeNetwork != network) return null
         val link = manager.getLinkProperties(network) ?: return null
         val local = link.linkAddresses.filter { it.address is Inet4Address && it.prefixLength > 0 }
-        // An explicit route is mandatory even if DNS returned an RFC1918 address.
+        // Routed home networks may reach a private server through the active
+        // Wi-Fi gateway. Default IPv4 routes are valid here: public peers and
+        // VPN/cellular have already been rejected, and the client pins the
+        // selected private peer and the current link's source address.
         val peer = answers.sortedBy { it.hostAddress }.firstOrNull { address ->
-            link.routes.any { it.destination.prefixLength > 0 && it.matches(address) }
+            link.routes.any { route ->
+                route.destination.address is Inet4Address && route.matches(address)
+            }
         } ?: return null
         val source = local.firstOrNull { sameSubnet(it.address, peer, it.prefixLength) }
             ?: local.firstOrNull() ?: return null

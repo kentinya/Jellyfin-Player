@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:jellyfin_cinema_mobile/mobile_lan_http.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
@@ -45,6 +46,72 @@ void main() {
     }
     expect(mobileServer('https://example.test/jf').scheme, 'https');
   });
+
+  for (final local in [false, true]) {
+    test('video 302 from ${local ? 'trusted HTTP' : 'HTTPS'} keeps Range but not the Jellyfin token', () async {
+      const signed = 'https://cdn.test/media.mkv?ticket=a%2Fb%2Bc&z=one&z=two';
+      final originHits = <(String?, String?)>[];
+      final cdnHits = <(String, String?, String?)>[];
+      final localServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => localServer.close(force: true));
+      localServer.listen((request) async {
+        originHits.add((request.headers.value('authorization'),
+            request.headers.value('range')));
+        request.response.statusCode = 302;
+        request.response.headers.set('location', signed);
+        await request.response.close();
+      });
+      final base = local
+          ? Uri.parse('http://10.0.0.111:${localServer.port}/jellyfin')
+          : Uri.parse('https://jellyfin.test/jellyfin');
+      final policy = MobileLanHttp(
+        secure: MockClient((request) async {
+          expect(request.followRedirects, isFalse);
+          if (request.url.host == base.host) {
+            originHits.add((request.headers['authorization'],
+                request.headers['range']));
+            return http.Response('', 302, headers: {'location': signed});
+          }
+          cdnHits.add((request.url.toString(), request.headers['authorization'],
+              request.headers['range']));
+          expect(request.headers['cookie'], isNull);
+          return http.Response.bytes([4, 5, 6], 206, headers: {
+            'content-type': 'video/x-matroska',
+            'content-range': 'bytes 4-6/7',
+            'accept-ranges': 'bytes',
+          });
+        }),
+        network: (_) async =>
+            const MobileLanNetwork('test-wifi', '11.0.0.1', '10.0.0.111'),
+        newUpstream: () => HttpClient()
+          ..connectionFactory = ((url, proxy, port) =>
+              Socket.startConnect(InternetAddress.loopbackIPv4, url.port)),
+      );
+      final api = JellyfinApi(client: policy)
+        ..restoreSession(serverUrl: base.toString(), savedToken: 'only-origin',
+            savedUserId: 'test', savedUsername: 'test');
+      mobileLanSessions[api] = policy;
+      final reader = http.Client();
+      try {
+        if (local) await policy.authorize(base);
+        final media = await MobileLanMedia.resolveVideo(api,
+            base.replace(path: '/jellyfin/Videos/id/stream.mkv'));
+        expect(media.url.host, '127.0.0.1');
+        expect(media.headers, isEmpty);
+        final reply = await reader.get(media.url, headers: {'Range': 'bytes=4-6'});
+        expect(reply.statusCode, 206);
+        expect(reply.headers['content-range'], 'bytes 4-6/7');
+        expect(reply.bodyBytes, [4, 5, 6]);
+        expect(originHits, hasLength(1));
+        expect(originHits.single.$1, contains('only-origin'));
+        expect(originHits.single.$2, 'bytes=4-6');
+        expect(cdnHits, [(signed, null, 'bytes=4-6')]);
+      } finally {
+        reader.close();
+        api.dispose();
+      }
+    });
+  }
 
   test('real HTTP login and relay range stay on the one approved origin',
       () async {

@@ -1138,7 +1138,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _openCurrentFile(MobileVideoSource source,
       {bool startPaused = false, Duration? resumeAt}) async {
-    final media = MobileLanMedia.resolve(widget.api, source.url, image: false);
+    final media = await MobileLanMedia.resolveVideo(widget.api, source.url);
+    if (!mounted || _leaving) return;
     if (_playback.native case final native?) {
       if (media.relay) await protectLanMpv(native, hls: media.hls);
       _mpvDirectAudio ??= MobileMpvDirectAudio(

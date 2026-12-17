@@ -2,7 +2,7 @@ name: Build both v1.1.0 acceptance packages
 on:
   push:
     branches: [verify/paired-acceptance]
-    paths: ['.github/workflows/paired-acceptance.yml', 'tool/paired_acceptance.py']
+    paths: ['.github/workflows/paired-acceptance.yml', 'tool/paired_acceptance.py', 'mobile/**']
 permissions:
   contents: read
 env:

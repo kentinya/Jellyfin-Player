@@ -207,7 +207,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void>? _nativeFallback;
   bool _nativeVisible = false, _nativeActive = false;
   bool _nativeFailed = false, _nativeNetworkFailure = false;
-  bool _nativeColorFullscreen = false, _waitingToReplaceNative = false;
+  bool _videoFullscreen = false, _waitingToReplaceNative = false;
   bool _disposeStarted = false;
 
   bool get _nativeCurrent =>
@@ -601,20 +601,17 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
-  bool _fullscreen(BuildContext surface) =>
-      _nativeColorFullscreen || isFullscreen(surface);
-
   Future<void> _displayChromeWork = Future<void>.value();
 
-  Future<void> _setNativeFullscreen(bool enabled) {
+  Future<void> _setVideoFullscreen(bool enabled) {
     if (!mounted || _leaving) return Future<void>.value();
-    setState(() => _nativeColorFullscreen = enabled);
+    setState(() => _videoFullscreen = enabled);
     return _syncDisplayChrome();
   }
 
   Future<void> _syncDisplayChrome() => _displayChromeWork =
           _displayChromeWork.catchError((Object _) {}).then((_) async {
-        if (_nativeColorFullscreen &&
+        if (_videoFullscreen &&
             mounted &&
             !_leaving &&
             !_disposeStarted) {
@@ -632,21 +629,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         }
       });
 
-  Future<void> _enterVideoFullscreen(BuildContext surface) =>
-      _nativeVisible || _dolbyVisible
-          ? _setNativeFullscreen(true)
-          : enterFullscreen(surface);
-
-  Future<void> _exitVideoFullscreen(BuildContext surface) =>
-      _nativeColorFullscreen
-          ? _setNativeFullscreen(false)
-          : exitFullscreen(surface);
-
-  void _toggleVideoFullscreen(BuildContext surface) {
-    unawaited((_fullscreen(surface)
-            ? _exitVideoFullscreen(surface)
-            : _enterVideoFullscreen(surface))
-        .catchError((Object _) {}));
+  // Keep both engines on the playback route. Back leaves playback; the
+  // dedicated fullscreen control only toggles presentation.
+  void _toggleVideoFullscreen() {
+    unawaited(_setVideoFullscreen(!_videoFullscreen).catchError((Object _) {}));
   }
 
   late final _subtitles = MobileSubtitleSelection(
@@ -1585,7 +1571,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (dolbyPending != null && !dolbyPending.isCompleted) {
       dolbyPending.complete(null);
     }
-    if (_nativeColorFullscreen) {
+    if (_videoFullscreen) {
       unawaited(_syncDisplayChrome().catchError((Object _) {}));
     }
     WidgetsBinding.instance.removeObserver(this);
@@ -1875,10 +1861,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           surface == null ||
           !surface.mounted ||
           ModalRoute.of(surface)?.isCurrent != true ||
-          _fullscreen(surface)) {
+          _videoFullscreen) {
         return;
       }
-      unawaited(_enterVideoFullscreen(surface).catchError((Object _) {}));
+      unawaited(_setVideoFullscreen(true).catchError((Object _) {}));
     });
   }
 
@@ -1890,10 +1876,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return;
     }
     _advancing = true;
-    final keepFullscreen = _fullscreen(surface);
+    final keepFullscreen = _videoFullscreen;
     _cancelAutoplay();
     try {
-      if (keepFullscreen) await _exitVideoFullscreen(surface);
+      if (keepFullscreen) await _setVideoFullscreen(false);
     } catch (_) {
       _advancing = false;
       return;
@@ -2049,7 +2035,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                         .join('  ·  ')
                     : widget.item.subtitle,
             ready: _canUseTools,
-            fullscreen: _fullscreen(surface),
+            fullscreen: _videoFullscreen,
             pictureInPicture: compact,
             gestureLevels: _gestureLevels,
             gestureCurrent: _gestureLevels == null
@@ -2060,14 +2046,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                     ModalRoute.of(surface)?.isCurrent == true,
             enterPictureInPicture:
                 _canEnterPip ? () => unawaited(_enterPip(surface)) : null,
-            back: () {
-              if (_fullscreen(surface)) {
-                unawaited(_exitVideoFullscreen(surface));
-              } else {
-                unawaited(Navigator.of(surface).maybePop());
-              }
-            },
-            toggleFullscreen: () => _toggleVideoFullscreen(surface),
+            back: () => unawaited(Navigator.of(surface).maybePop()),
+            toggleFullscreen: _toggleVideoFullscreen,
             activeSegment: _activeSegment,
             secondaryText: !_playback.usingAlternate ? _secondary?.text : null,
             loadPreview: _originalTimeline ? _loadTrickplay : null,
@@ -2165,13 +2145,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   @override
   Widget build(BuildContext context) => MobilePlaybackExit(
         finish: _leave,
-        intercept: () {
-          if (!_nativeColorFullscreen || (_pip?.blocksAutoplay ?? false)) {
-            return false;
-          }
-          unawaited(_setNativeFullscreen(false).catchError((Object _) {}));
-          return true;
-        },
         child: Scaffold(
           backgroundColor: Colors.black,
           body: Stack(

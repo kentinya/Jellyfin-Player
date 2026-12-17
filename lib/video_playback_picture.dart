@@ -223,13 +223,17 @@ extension _PlaybackPictureControls on _PlaybackPageState {
     final engine = player.platform;
     if (_loadedStartupPicturePreset ||
         !nativeSurface ||
-        engine is! NativePlayer) return;
+        engine is! NativePlayer) {
+      return;
+    }
     _loadedStartupPicturePreset = true;
     bool current() => _currentEntry(attempt) && nativeSurface;
     final selected = await _readStartupPicturePreset();
     if (selected == null ||
         selected == VideoPicturePreset.original ||
-        !current()) return;
+        !current()) {
+      return;
+    }
     await _applyPicturePresetToEngine(engine, selected, current,
         announce: false);
   }
@@ -419,16 +423,18 @@ extension _PlaybackPictureControls on _PlaybackPageState {
     final option = await _sidePanel<VideoPictureControl>(Builder(
         builder: (ctx) => buildPlaybackPictureCenter(ctx,
             current: current, startup: startupPreset)));
-    if (option == null || !mounted || !canControl || attempt != _entryAttempt)
+    if (option == null || !mounted || !canControl || attempt != _entryAttempt) {
       return;
+    }
     switch (option) {
       case VideoPictureControl.diagnostic:
         await _copyPictureDiagnostic(attempt, current);
       case VideoPictureControl.preset:
         await _choosePicturePreset();
       case VideoPictureControl.startup:
-        if (startupPreset != null)
+        if (startupPreset != null) {
           await _chooseStartupPicturePreset(startupPreset);
+        }
       case VideoPictureControl.tone:
         await _choosePictureSettings();
       case VideoPictureControl.scale:

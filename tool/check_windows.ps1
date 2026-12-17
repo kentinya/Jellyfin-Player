@@ -10,9 +10,17 @@ function Invoke-Checked([string]$Step, [string[]]$Arguments) {
   if ($LASTEXITCODE -ne 0) { throw "$Step failed (exit $LASTEXITCODE)" }
 }
 if (-not (Test-Path -LiteralPath 'pubspec.lock' -PathType Leaf)) { throw 'The checked-in pubspec.lock is required.' }
-$expectedLock = (Get-FileHash -LiteralPath 'pubspec.lock' -Algorithm SHA256).Hash
+$lockPath = (Resolve-Path -LiteralPath 'pubspec.lock').Path
+$lockBytes = [System.IO.File]::ReadAllBytes($lockPath)
+$expectedLock = (Get-FileHash -LiteralPath $lockPath -Algorithm SHA256).Hash
 Invoke-Checked 'Flutter doctor' @('doctor','-v')
-Invoke-Checked 'Generate Windows platform' @('create','--no-pub','--platforms=windows','.')
+try {
+  Invoke-Checked 'Generate Windows platform' @('create','--no-pub','--platforms=windows','.')
+} finally {
+  # Flutter 3.47 writes an SDK-only template lock even with --no-pub.
+  # Restore the candidate's exact bytes before resolving any dependencies.
+  [System.IO.File]::WriteAllBytes($lockPath, $lockBytes)
+}
 Invoke-Checked 'Resolve dependencies' @('pub','get','--enforce-lockfile')
 Invoke-Checked 'Static analysis' @('analyze','--no-pub','lib','test','packages','tool/live_jellyfin')
 if (-not $SkipTests) { Invoke-Checked 'Unit tests' @('test','--no-pub') }
@@ -21,7 +29,7 @@ if ($versionLine -notmatch '^version:\s*([^+\s]+)\+(\d+)\s*$') { throw 'Invalid 
 $version = $Matches[1]
 $buildNumber = $Matches[2]
 Invoke-Checked 'Build Windows Release' @('build','windows','--release','--no-pub', "--build-name=$version", "--build-number=$buildNumber", "--dart-define=APP_VERSION=$version")
-if ((Get-FileHash -LiteralPath 'pubspec.lock' -Algorithm SHA256).Hash -ne $expectedLock) { throw 'The Windows build changed pubspec.lock.' }
+if ((Get-FileHash -LiteralPath $lockPath -Algorithm SHA256).Hash -ne $expectedLock) { throw 'The Windows build changed pubspec.lock.' }
 # Exercise real Win32 fullscreen behavior on the same code compiled into the plugin.
 $cmake = Get-Command cmake -ErrorAction SilentlyContinue
 if ($cmake) {

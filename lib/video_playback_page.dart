@@ -993,7 +993,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final index = await _sidePanel<int>(Builder(builder: (ctx) =>
       buildServerTrackPanel(ctx, plan: old, subtitle: subtitle)));
     if (index == null || !mounted || !_session.usingTranscode ||
-        !identical(plan, old) || !canControl || _switchingServerTrack) return;
+        !identical(plan, old) || !canControl || _switchingServerTrack) {
+      return;
+    }
     _switchingServerTrack = true;
     try {
       await _session.recover(() async {

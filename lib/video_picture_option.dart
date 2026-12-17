@@ -28,8 +28,9 @@ Future<void> chooseVideoPictureOption<T, V>({
     if (target != before) {
       await write(target);
       if (!isCurrent()) return;
-      if (await read() != target)
+      if (await read() != target) {
         throw StateError('Picture option not confirmed');
+      }
     }
     if (isCurrent()) onApplied(choice);
   } catch (_) {

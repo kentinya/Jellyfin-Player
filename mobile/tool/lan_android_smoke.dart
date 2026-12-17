@@ -32,7 +32,8 @@ class _ProbeState extends State<_Probe> {
   );
   late final _player = Player(platformPlayer: _session);
   late final _video = VideoController(
-    _player, configuration: const VideoControllerConfiguration(hwdec: 'no'),
+    _session.primary,
+    configuration: const VideoControllerConfiguration(hwdec: 'no'),
   );
 
   @override
@@ -65,6 +66,8 @@ class _ProbeState extends State<_Probe> {
       }
       final native = _session.native;
       if (native == null) throw StateError('Native player did not initialize');
+      stage = 'native video controller';
+      await _video.platform.future.timeout(const Duration(seconds: 10));
       stage = 'mpv restricted options';
       await protectLanMpv(native, hls: media.hls);
       debugPrint('CINEMA_LAN_STAGE: restricted mpv ready');
@@ -94,7 +97,7 @@ class _ProbeState extends State<_Probe> {
       // Messages are from synthetic CI data only.
       debugPrint('CINEMA_LAN_RESULT: FAIL [$stage] ${e.message}');
     } catch (e) {
-      debugPrint('CINEMA_LAN_RESULT: FAIL [$stage] ${e.runtimeType}');
+      debugPrint('CINEMA_LAN_RESULT: FAIL [$stage] ${e.runtimeType}: $e');
     }
   }
 

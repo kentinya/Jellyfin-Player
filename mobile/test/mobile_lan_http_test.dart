@@ -48,7 +48,7 @@ void main() {
   });
 
   for (final local in [false, true]) {
-    test('video 302 from ${local ? 'trusted HTTP' : 'HTTPS'} keeps Range but not the Jellyfin token', () async {
+    test('video 302 from ${local ? 'trusted HTTP' : 'HTTPS'} excludes the Jellyfin token', () async {
       const signed = 'https://cdn.test/media.mkv?ticket=a%2Fb%2Bc&z=one&z=two';
       final originHits = <(String?, String?)>[];
       final cdnHits = <(String, String?, String?)>[];
@@ -96,6 +96,16 @@ void main() {
         if (local) await policy.authorize(base);
         final media = await MobileLanMedia.resolveVideo(api,
             base.replace(path: '/jellyfin/Videos/id/stream.mkv'));
+        if (!local) {
+          expect(media.url.toString(), signed);
+          expect(media.headers, isEmpty);
+          expect(media.relay, isFalse);
+          expect(originHits, hasLength(1));
+          expect(originHits.single.$1, contains('only-origin'));
+          expect(originHits.single.$2, 'bytes=0-0');
+          expect(cdnHits, isEmpty);
+          return;
+        }
         expect(media.url.host, '127.0.0.1');
         expect(media.headers, isEmpty);
         final reply = await reader.get(media.url, headers: {'Range': 'bytes=4-6'});
@@ -112,6 +122,47 @@ void main() {
       }
     });
   }
+
+  test('non-redirect HTTPS playback stays on the native origin path', () async {
+    final source = Uri.parse('https://jellyfin.test/jf/Videos/id/stream.mkv');
+    final policy = MobileLanHttp(secure: MockClient((request) async {
+      expect(request.url, source);
+      expect(request.headers['range'], 'bytes=0-0');
+      return http.Response.bytes([0], 206);
+    }));
+    final api = JellyfinApi(client: policy)
+      ..restoreSession(serverUrl: 'https://jellyfin.test/jf',
+          savedToken: 'origin-token', savedUserId: 'test', savedUsername: 'test');
+    addTearDown(api.dispose);
+    mobileLanSessions[api] = policy;
+
+    final result = await MobileLanMedia.resolveVideo(api, source);
+    expect(result.url, source);
+    expect(result.headers['Authorization'], contains('origin-token'));
+    expect(result.relay, isFalse);
+  });
+
+  test('same-origin HTTPS redirect retains authorization without a relay', () async {
+    final start = Uri.parse('https://jellyfin.test/jf/Videos/id/stream');
+    final target = start.resolve('final.mkv');
+    final policy = MobileLanHttp(secure: MockClient((request) async {
+      expect(request.headers['authorization'], contains('origin-token'));
+      if (request.url == start) {
+        return http.Response('', 302, headers: {'location': 'final.mkv'});
+      }
+      expect(request.url, target);
+      return http.Response.bytes([0], 206);
+    }));
+    final api = JellyfinApi(client: policy)
+      ..restoreSession(serverUrl: 'https://jellyfin.test/jf',
+          savedToken: 'origin-token', savedUserId: 'test', savedUsername: 'test');
+    addTearDown(api.dispose);
+    mobileLanSessions[api] = policy;
+    final media = await MobileLanMedia.resolveVideo(api, start);
+    expect(media.url, target);
+    expect(media.headers['Authorization'], contains('origin-token'));
+    expect(media.relay, isFalse);
+  });
 
   test('real HTTP login and relay range stay on the one approved origin',
       () async {
@@ -134,6 +185,12 @@ void main() {
       ));
       if (path.endsWith('AuthenticateByName')) {
         final body = await utf8.decoder.bind(request).join();
+        if (request.headers.value(HttpHeaders.acceptEncodingHeader) != 'identity') {
+          request.response.headers.contentType = ContentType.json;
+          request.response.add([0x80, 0x81]);
+          await request.response.close();
+          return;
+        }
         expect(jsonDecode(body), {'Username': 'viewer', 'Pw': 'example'});
         request.response
             .write('{"AccessToken":"local-only","User":{"Id":"viewer"}}');

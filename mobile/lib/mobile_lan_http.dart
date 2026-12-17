@@ -65,21 +65,21 @@ class MobileLanMedia {
   final Map<String, String> headers;
   final bool relay, hls;
 
-  /// Progressive video goes through the same bounded redirect policy for
-  /// Media3, native HDR and the Flutter/libmpv renderer. Leave existing HLS
-  /// and image paths alone.
+  /// Keep native HTTPS streaming on its original URI unless the server
+  /// actually redirects a progressive video to another HTTPS origin.
   static Future<MobileLanMedia> resolveVideo(JellyfinApi api, Uri uri) async {
-    final transport = mobileLanSessions[api];
-    if (uri.scheme != 'https' || transport == null || isLanManifest(uri)) {
-      return resolve(api, uri, image: false);
-    }
+    if (uri.scheme != 'https') return resolve(api, uri, image: false);
     final base = Uri.parse(api.baseUrl);
-    if (!_sameMediaOrigin(base, uri)) {
-      throw const JellyfinApiException('视频源不属于当前 Jellyfin 服务器。');
+    if (!_sameMediaOrigin(base, uri)) return MobileLanMedia(uri, const {});
+    final transport = mobileLanSessions[api];
+    if (transport != null && !isLanManifest(uri)) {
+      final redirected = await transport.httpsVideoRedirect(uri, api.mediaHeaders);
+      if (redirected != null) {
+        return MobileLanMedia(redirected,
+            _sameMediaOrigin(base, redirected) ? api.mediaHeaders : const {});
+      }
     }
-    return MobileLanMedia(
-        await transport.relayHttpsVideo(uri, api.mediaHeaders), const {},
-        relay: true);
+    return resolve(api, uri, image: false);
   }
 
   static MobileLanMedia resolve(JellyfinApi api, Uri uri,
@@ -156,7 +156,6 @@ class MobileLanHttp extends http.BaseClient {
   HttpClient? _upstream;
   IOClient? _client;
   HttpServer? _bridge;
-  Future<HttpServer>? _bindingHttpsBridge;
   final _tickets = <String, (Uri, Map<String, String>, bool, String)>{};
   final _paths = <(Uri, bool, String), String>{};
   int _revision = 0;
@@ -332,6 +331,11 @@ class MobileLanHttp extends http.BaseClient {
     }
     await _ensureNetwork(request.url);
     request.followRedirects = false;
+    // Only the small LAN API responses: avoid proxy compression/charset
+    // mismatches without retrying login or changing media streaming.
+    if (request.headers[HttpHeaders.acceptHeader] == 'application/json') {
+      request.headers[HttpHeaders.acceptEncodingHeader] = 'identity';
+    }
     final response = await _client!.send(request);
     if (response.statusCode >= 300 &&
         response.statusCode < 400 &&
@@ -354,33 +358,56 @@ class MobileLanHttp extends http.BaseClient {
     return _ticket(uri, headers, image: image, suffix: hls ? '.m3u8' : '');
   }
 
-  Future<Uri> relayHttpsVideo(Uri uri, Map<String, String> headers) async {
-    if (_closed || uri.scheme != 'https' || uri.host.isEmpty ||
-        uri.authority.contains('@') || uri.hasFragment || isLanManifest(uri)) {
-      throw const JellyfinApiException('无效的 HTTPS 视频地址。');
-    }
+  Future<Uri?> httpsVideoRedirect(Uri origin, Map<String, String> headers) async {
     final revision = _revision;
-    if (_bridge == null) {
-      final pending = _bindingHttpsBridge ??=
-          HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      late final HttpServer server;
-      try {
-        server = await pending;
-      } finally {
-        if (identical(_bindingHttpsBridge, pending)) _bindingHttpsBridge = null;
+    var uri = origin;
+    final visited = <Uri>{};
+    final duration = Stopwatch()..start();
+    const budget = Duration(seconds: 2);
+    try {
+      while (visited.length < 5 && visited.add(uri) &&
+          revision == _revision && !_closed && duration.elapsed < budget) {
+        final request = http.Request('GET', uri)
+          ..followRedirects = false
+          ..headers.addAll(headers)
+          ..headers[HttpHeaders.rangeHeader] = 'bytes=0-0'
+          ..headers[HttpHeaders.acceptEncodingHeader] = 'identity';
+        final pending = _secure.send(request).then((response) {
+          unawaited(response.stream.listen((_) {}).cancel());
+          return response;
+        });
+        final response = await pending.timeout(budget - duration.elapsed);
+        if (!const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+          // A direct HTTPS source continues to use the original player path.
+          return uri == origin ? null : uri;
+        }
+        final location = response.headers[HttpHeaders.locationHeader];
+        if (location == null || location.isEmpty ||
+            location.contains(RegExp(r'[\x00-\x20\x7f\\]'))) {
+          throw const FormatException('服务器的视频跳转地址无效。');
+        }
+        final next = uri.resolve(location);
+        if (next.scheme != 'https' || next.host.isEmpty ||
+            next.authority.contains('@') || next.hasFragment) {
+          throw const FormatException('HTTPS 视频不能跳转到不安全的地址。');
+        }
+        if (!_sameMediaOrigin(origin, next)) {
+          // The player contacts the CDN directly; no Jellyfin headers cross.
+          return next;
+        }
+        uri = next;
       }
-      if (_closed || revision != _revision) {
-        await server.close(force: true);
-        throw StateError('此连接已关闭');
+      if (visited.length > 1) {
+        throw const FormatException('服务器的视频跳转过多。');
       }
-      if (_bridge == null) {
-        _bridge = server;
-        server.listen((request) => unawaited(_serve(request)));
-      } else if (!identical(_bridge, server)) {
-        await server.close(force: true);
-      }
+    } on TimeoutException {
+      // A slow probe must not prevent previously playable direct HTTPS media.
+    } on http.ClientException {
+      // Let the existing engine handle native transport errors as before.
+    } on IOException {
+      // Platform TLS/network problems are reported by the existing path.
     }
-    return _ticket(uri, headers, image: false, suffix: '');
+    return null;
   }
 
   Future<http.StreamedResponse> _readMedia(
@@ -641,7 +668,6 @@ class MobileLanHttp extends http.BaseClient {
     _paths.clear();
     unawaited(_bridge?.close(force: true));
     _bridge = null;
-    _bindingHttpsBridge = null;
     _closeUpstream();
   }
 

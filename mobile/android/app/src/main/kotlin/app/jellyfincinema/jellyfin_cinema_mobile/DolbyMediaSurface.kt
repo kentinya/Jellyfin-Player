@@ -71,6 +71,9 @@ private class DolbyMediaSurface(
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
     private val loopbackHttp = http.newBuilder().proxy(Proxy.NO_PROXY).build()
+    // The Dart resolver returns a cross-origin CDN URL with no credentials.
+    // Let this anonymous HTTPS-only client follow further HTTPS redirects.
+    private val anonymousHttps = http.newBuilder().followRedirects(true).build()
     private var expectedProfile: Int? = null
     private val hdmiAudio = AndroidHdmiAudio(context)
     @Volatile private var preferHdmiAudio = false
@@ -325,7 +328,12 @@ private class DolbyMediaSurface(
                         }
                         val headers = call.argument<Map<String, String>>("headers") ?: emptyMap()
                         require(!relay || headers.isEmpty())
-                        val upstream = OkHttpDataSource.Factory(if (relay) loopbackHttp else http)
+                        val connection = when {
+                            relay -> loopbackHttp
+                            headers.isEmpty() -> anonymousHttps
+                            else -> http
+                        }
+                        val upstream = OkHttpDataSource.Factory(connection)
                             .setDefaultRequestProperties(headers)
                         val media = MediaItem.fromUri(url)
                         openGeneration++

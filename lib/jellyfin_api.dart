@@ -266,15 +266,20 @@ class JellyfinApi {
         throw JellyfinApiException('服务器请求失败：HTTP ${response.statusCode}',
             statusCode: response.statusCode);
       }
-      if (response.body.isEmpty) return {};
+      final bytes = response.bodyBytes;
+      if (bytes.isEmpty) return {};
       try {
-        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        final decoded = jsonDecode(utf8.decode(bytes));
         if (decoded is Map<String, dynamic>) return decoded;
       } on FormatException {
-        // Keep the response parse error separate from a network outage.
+        // The raw body may contain tokens or proxy details; never echo it.
       }
-      throw const JellyfinApiException('服务器返回了无法解析的数据',
-          kind: JellyfinFailureKind.invalidResponse);
+      final type = response.headers['content-type']?.split(';').first.trim().toLowerCase();
+      throw JellyfinApiException(
+          type == 'text/html'
+              ? '服务器返回了网页，而不是 Jellyfin 接口数据（HTTP ${response.statusCode}）。请检查反向代理是否将接口请求改写为网页。'
+              : '已连到服务器，但响应不是有效的 UTF-8 JSON（HTTP ${response.statusCode}）。请检查 Jellyfin 接口或反向代理的响应编码。',
+          kind: JellyfinFailureKind.invalidResponse, statusCode: response.statusCode);
     }
     throw StateError('Unexpected request retry state');
   }

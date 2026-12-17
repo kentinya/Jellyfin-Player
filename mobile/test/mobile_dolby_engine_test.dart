@@ -96,6 +96,51 @@ void main() {
     expect(await error, mobileDolbyAudioError);
   });
 
+  test('one native recovery keeps resume, buffering, and EOF separate',
+      () async {
+    await event('state', {
+      'dolby': true,
+      'audioReady': true,
+      'playing': true,
+      'position': 92000,
+      'duration': 600000,
+    });
+    expect(await engine.waitForStartup(), DolbyStartup.ready);
+    await event('state', {
+      'recovering': true,
+      'recoveryPosition': 92000,
+      'position': 0,
+      'completed': true,
+      'duration': 0,
+    });
+    expect(engine.state.position, const Duration(seconds: 92));
+    expect(engine.state.duration, const Duration(minutes: 10));
+    expect(engine.state.buffering, isTrue);
+    expect(engine.state.completed, isFalse);
+    await engine.setForeground(false);
+    await engine.pause();
+    expect(calls.map((item) => item.method), ['foreground', 'pause']);
+    final failure = engine.stream.error.first;
+    await event('failure', 'network');
+    expect(await failure, 'network connection failed');
+    await event('state', {'position': 0, 'duration': 0});
+    expect(engine.state.position, const Duration(seconds: 92));
+    expect(engine.recovering, isFalse);
+  });
+
+  test('server rejection is not a decoder fallback trigger', () async {
+    await event('failure', 'source');
+    expect(await engine.waitForStartup(), DolbyStartup.sourceRejected);
+    expect(engine.terminalFailure, DolbyStartup.sourceRejected);
+  });
+
+  test('post-startup failure is visible before route activation', () async {
+    await event('state', {'dolby': true, 'audioReady': true});
+    expect(await engine.waitForStartup(), DolbyStartup.ready);
+    await event('failure', 'decoder');
+    expect(engine.terminalFailure, DolbyStartup.unsupported);
+  });
+
   test('supported embedded tracks are usable through the existing controls',
       () async {
     await event('state', {

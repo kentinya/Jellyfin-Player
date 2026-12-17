@@ -12,6 +12,8 @@ class _Engine extends PlatformPlayer {
   final calls = <Object>[];
   int disposed = 0;
   Completer<void>? closeGate;
+  Completer<void>? openGate;
+  int pauses = 0;
 
   void position(Duration position) {
     state = state.copyWith(position: position);
@@ -23,6 +25,15 @@ class _Engine extends PlatformPlayer {
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
     calls.add((playable, play));
+    await openGate?.future;
+    state = state.copyWith(playing: play);
+  }
+
+  @override
+  Future<void> pause() async {
+    pauses++;
+    state = state.copyWith(playing: false);
+    playingController.add(false);
   }
 
   @override
@@ -162,6 +173,22 @@ void main() {
     await session.dispose();
     expect(alternate.disposed, 1);
     expect(primary.disposed, 1);
+  });
+
+  test('background pause wins even when an older open resolves later',
+      () async {
+    final primary = _Engine()..openGate = Completer<void>();
+    final session = MobilePlaybackSession(Player(platformPlayer: primary));
+    final open = session.openSource(
+        url: url, headers: headers, start: start, play: true);
+    expect(session.requestedPlaying, isTrue);
+    await session.pause();
+    expect(session.requestedPlaying, isFalse);
+    primary.openGate!.complete();
+    await open;
+    expect(primary.state.playing, isFalse);
+    expect(primary.pauses, 2);
+    await session.dispose();
   });
 
   test('closing during Media3 startup releases both engines exactly once',

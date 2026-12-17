@@ -19,7 +19,15 @@ class MobilePlaybackSession extends PlatformPlayer {
   Future<void>? _closingAlternate;
   Future<void>? _closing;
   bool _closed = false;
-  int _generation = 0;
+  int _generation = 0, _openRevision = 0;
+  bool _requestedPlaying = false;
+  int _intentRevision = 0;
+  bool get requestedPlaying => _requestedPlaying;
+
+  void _intent(bool playing) {
+    ++_intentRevision;
+    _requestedPlaying = playing;
+  }
 
   bool get usingAlternate => !identical(_active, primary.platform);
   NativePlayer? get native =>
@@ -125,21 +133,53 @@ class MobilePlaybackSession extends PlatformPlayer {
 
   Future<void> _call(Future<void> Function(PlatformPlayer) operation) async {
     if (_closed) return;
+    final generation = _generation;
+    final target = _active;
     if (_closingAlternate case final pending?) await pending;
-    if (!_closed) await operation(_active);
+    if (!_closed && generation == _generation) await operation(target);
   }
 
   @override
-  Future<void> open(Playable playable, {bool play = true}) =>
-      _call((engine) => engine.open(playable, play: play));
+  Future<void> open(Playable playable, {bool play = true}) {
+    _intent(play);
+    final intent = _intentRevision;
+    final revision = ++_openRevision;
+    final generation = _generation;
+    return _call((engine) async {
+      await engine.open(playable, play: _requestedPlaying);
+      // A late open must not unpause after Home, screen lock, or route exit.
+      if (!_closed &&
+          generation == _generation &&
+          revision == _openRevision &&
+          intent != _intentRevision &&
+          !_requestedPlaying) {
+        await engine.pause();
+      }
+    });
+  }
+
   @override
-  Future<void> play() => _call((engine) => engine.play());
+  Future<void> play() {
+    _intent(true);
+    return _call((engine) => engine.play());
+  }
+
   @override
-  Future<void> pause() => _call((engine) => engine.pause());
+  Future<void> pause() {
+    _intent(false);
+    return _call((engine) => engine.pause());
+  }
+
   @override
-  Future<void> playOrPause() => _call((engine) => engine.playOrPause());
+  Future<void> playOrPause() =>
+      state.playing || (state.buffering && requestedPlaying) ? pause() : play();
+
   @override
-  Future<void> stop() => _call((engine) => engine.stop());
+  Future<void> stop() {
+    _intent(false);
+    return _call((engine) => engine.stop());
+  }
+
   @override
   Future<void> seek(Duration duration) =>
       _call((engine) => engine.seek(duration));

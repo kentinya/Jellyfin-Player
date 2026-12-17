@@ -21,6 +21,7 @@ import 'mobile_dolby_engine.dart';
 import 'mobile_media3_subtitles.dart';
 import 'mobile_lan_http.dart';
 import 'mobile_playback_session.dart';
+import 'mobile_playback_visibility.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
 import 'mobile_network_recovery.dart';
@@ -78,23 +79,37 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   MobileDolbyEngine? _dolby;
   MobileMedia3Subtitles? _media3Subtitles;
   bool _dolbyVisible = false, _dolbyReady = false;
+  int _dolbyViewGeneration = 0;
+  final _visibility = MobilePlaybackVisibility();
+
+  bool get _media3Recovering => _dolby?.recovering == true;
 
   void _dolbySurfaceReady(MethodChannel channel) {
     final pending = _dolbySurface;
     if (pending != null && !pending.isCompleted) pending.complete(channel);
   }
 
-  Future<DolbyStartup> _tryDolby(MobileVideoSource source) async {
+  Future<DolbyStartup> _tryDolby(MobileVideoSource source,
+      {bool startPaused = false}) async {
     _dolbySurface = Completer<MethodChannel?>();
-    setState(() => _dolbyVisible = true);
+    setState(() {
+      ++_dolbyViewGeneration;
+      _dolbyVisible = true;
+    });
     final channel = await _dolbySurface!.future.timeout(
       const Duration(seconds: 2),
       onTimeout: () => null,
     );
-    if (channel == null || !mounted || _leaving || _background) {
+    if (channel == null || !mounted || _leaving) {
       return DolbyStartup.unsupported;
     }
-    final engine = MobileDolbyEngine(channel);
+    if (!await _visibility.whenVisible() || !mounted || _leaving) {
+      return DolbyStartup.unsupported;
+    }
+    late final MobileDolbyEngine engine;
+    engine = MobileDolbyEngine(channel, onRecoveryChanged: (_) {
+      if (mounted && !_leaving && identical(engine, _dolby)) setState(() {});
+    });
     _dolby = engine;
     _media3Subtitles = MobileMedia3Subtitles(
       engine: engine,
@@ -105,15 +120,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     );
     _playback.attachAlternate(engine);
     try {
-      await _openCurrentFile(source).timeout(const Duration(seconds: 3));
+      await _openCurrentFile(source, startPaused: startPaused)
+          .timeout(const Duration(seconds: 3));
       final result = await engine.waitForStartup();
       if (!mounted || _leaving) return DolbyStartup.unsupported;
       if (result != DolbyStartup.ready) return result;
       if (!_episodeTracks.empty) await _restoreEpisodeTracks();
       if (!mounted || _leaving) return DolbyStartup.unsupported;
       if (_background) await _player.pause();
+      if (engine.terminalFailure case final failed?) return failed;
       await engine.unmute();
       if (!mounted || _leaving) return DolbyStartup.unsupported;
+      if (engine.terminalFailure case final failed?) return failed;
       setState(() => _dolbyReady = true);
       return DolbyStartup.ready;
     } catch (_) {
@@ -278,6 +296,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   void _returnToForeground() {
     _background = false;
+    _visibility.show();
+    unawaited(_dolby?.setForeground(true).catchError((Object _) {}));
     if (_waitingToReplaceNative && mounted && !_leaving) {
       _nativeFallback ??= _replaceLostNative(keepPaused: true);
     }
@@ -498,7 +518,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _decodedFrames = _player.stream.videoParams.listen(_onVideoParams);
     _errors = _player.stream.error.listen(_onPlayerError);
     _networkBuffering = _player.stream.buffering.listen((buffering) {
-      if (mounted && !_leaving && _waitingForConnection) setState(() {});
+      if (mounted && !_leaving && (_waitingForConnection || _dolbyReady)) {
+        setState(() {});
+      }
     });
     _networkPosition = _player.stream.position.listen((position) {
       if (mounted &&
@@ -510,7 +532,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     });
     _networkCompleted = _player.stream.completed.listen((completed) {
-      if (!mounted || _leaving || _retrying || _startupRecovery.pending) return;
+      if (!mounted || _leaving || _retrying || _startupRecovery.pending ||
+          _media3Recovering) {
+        return;
+      }
       if (!completed) {
         _handledEof = false;
         _cancelAutoplay();
@@ -538,7 +563,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _report.begin(plan,
             position: _position, paused: false, playMethod: _reportMethod);
       }
-      _report.progress(position: _position, paused: !playing || _background);
+      _report.progress(position: _position, paused: _pausedForReport);
     });
   }
 
@@ -938,6 +963,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     return _source?.reportPosition(position) ?? position;
   }
 
+  bool get _pausedForReport =>
+      _background || !_playback.requestedPlaying ||
+      _player.state.completed || _error != null ||
+      (!_player.state.playing && !_player.state.buffering &&
+          !_waitingForConnection && !_media3Recovering);
+
   Future<void> _open() async {
     try {
       final (audio, software) = await (
@@ -962,16 +993,29 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _source = source;
       var dolbyPlaying = false;
       if (source.hdrRoute?.usesMedia3 == true) {
+        if (!await _visibility.whenVisible() || !mounted || _leaving) return;
+        final revision = _visibility.revision;
         _dolbyOpening = _tryDolby(source);
-        final result = await _dolbyOpening!;
+        var result = await _dolbyOpening!;
         if (!mounted || _leaving) return;
+        if (result == DolbyStartup.unsupported && revision != _visibility.revision) {
+          // A hidden SurfaceView isn't a hardware-capability failure.
+          // Recreate this native surface once on the same original.
+          await _useMpvAfterDolby();
+          if (!await _visibility.whenVisible() || !mounted || _leaving) return;
+          _dolbyOpening = _tryDolby(source, startPaused: true);
+          result = await _dolbyOpening!;
+          if (!mounted || _leaving) return;
+        }
         dolbyPlaying = result == DolbyStartup.ready;
         if (!dolbyPlaying) {
           await _useMpvAfterDolby();
           if (!mounted || _leaving) return;
-          if (result == DolbyStartup.network) {
+          if (result == DolbyStartup.network ||
+              result == DolbyStartup.sourceRejected) {
             throw const JellyfinApiException('无法读取杜比视界原片，请检查服务器连接或登录。');
           }
+          if (!await _visibility.whenVisible() || !mounted || _leaving) return;
           // Re-negotiate at most once without advertising a Dolby decoder.
           // Strict originals can choose a compatible base or another original,
           // never a server conversion; P5 has no base layer.
@@ -1071,7 +1115,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       _heartbeat = PlaybackReporter.heartbeat(() async {
         if (!_retrying) {
-          _report.progress(position: _position, paused: !_player.state.playing);
+          _report.progress(position: _position, paused: _pausedForReport);
         }
       });
     } on JellyfinApiException catch (e) {
@@ -1099,6 +1143,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   void _pauseInBackground() {
     if (!mounted || _leaving || _background) return;
     _background = true;
+    _visibility.hide();
+    unawaited(_dolby?.setForeground(false).catchError((Object _) {}));
     unawaited(_gestureLevels?.restore());
     _cancelAutoplay();
     if (_waitingForConnection) _clearConnectionWait();
@@ -1110,6 +1156,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void> _finish() {
     final previous = _exitReport;
     if (previous != null) return previous;
+    _visibility.close();
     unawaited(_gestureLevels?.restore());
     _heartbeat?.cancel();
     _cancelAutoplay(rebuild: false);
@@ -1666,7 +1713,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             fit: StackFit.expand,
             children: [
               if (_dolbyVisible) ...[
-                MobileDolbySurface(onReady: _dolbySurfaceReady),
+                MobileDolbySurface(
+                  key: ValueKey(_dolbyViewGeneration),
+                  onReady: _dolbySurfaceReady,
+                ),
                 if (!_dolbyReady) const ColoredBox(color: Colors.black),
                 Builder(
                     builder: (_) => KeyedSubtree(
@@ -1705,7 +1755,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                     ),
                   ),
                 ),
-              if (_waitingForConnection &&
+              if ((_waitingForConnection || _media3Recovering) &&
                   _player.state.buffering &&
                   _error == null)
                 IgnorePointer(

@@ -19,6 +19,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -41,6 +42,7 @@ import okhttp3.OkHttpClient
 import java.net.Proxy
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 @OptIn(UnstableApi::class)
 internal class DolbyMediaSurfaceFactory(private val messenger: BinaryMessenger) :
@@ -149,6 +151,14 @@ private class DolbyMediaSurface(
     private var manualAudioOff = false
     private var audioRetried = false
     private var openGeneration = 0
+    private var foreground = true
+    private var usingLanRelay = false
+    private var unmutedOnce = false
+    private var networkRetryUsed = false
+    private var recoverPosition: Long? = null
+    private var repreparePending = false
+    private var recoveryJob: Runnable? = null
+    private var recoveryTimeout: Runnable? = null
     private var text = emptyList<Choice>()
     private val tick = object : Runnable {
         override fun run() {
@@ -241,14 +251,25 @@ private class DolbyMediaSurface(
                     if (!tryAlternateAudio(error.rendererFormat)) reportAudioFailure()
                     return
                 }
-                val kind = when (error.errorCode) {
-                    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                val causes = generateSequence(error.cause) { it.cause }.take(8).toList()
+                val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()?.responseCode
+                val refused = causes.any { it is SSLException || it is SecurityException }
+                val transient = !refused && (error.errorCode in setOf(
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-                    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "network"
+                ) || (!usingLanRelay && status != null && status in setOf(408, 502, 503, 504)))
+                val kind = when {
+                    transient -> "network"
+                    refused || status != null ||
+                        error.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..
+                            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE -> "source"
                     else -> "decoder"
                 }
+                if (kind == "network" && retryNetworkOnce()) return
+                cancelRecovery()
                 channel.invokeMethod("failure", kind)
+                publish()
             }
         })
         channel.setMethodCallHandler { call, result ->
@@ -283,6 +304,10 @@ private class DolbyMediaSurface(
                             .setDefaultRequestProperties(headers)
                         val media = MediaItem.fromUri(url)
                         openGeneration++
+                        cancelRecovery()
+                        networkRetryUsed = false
+                        unmutedOnce = false
+                        usingLanRelay = relay
                         clearCaptions()
                         prepared = true
                         hasAudio = false
@@ -311,13 +336,27 @@ private class DolbyMediaSurface(
                     }
                     "play" -> player.play()
                     "pause" -> player.pause()
+                    "foreground" -> {
+                        foreground = call.argument<Boolean>("value") == true
+                        if (!foreground) {
+                            suspendRecoveryTimers()
+                        } else if (repreparePending) {
+                            scheduleReprepare()
+                        } else if (recoverPosition != null) {
+                            scheduleRecoveryTimeout()
+                        }
+                    }
                     "stop" -> {
                         openGeneration++
                         prepared = false
+                        cancelRecovery()
                         clearCaptions()
                         player.stop()
                     }
-                    "unmute" -> player.volume = 1f
+                    "unmute" -> {
+                        unmutedOnce = true
+                        if (recoverPosition == null) player.volume = 1f
+                    }
                     "seek" -> player.seekTo(call.argument<Number>("position")?.toLong() ?: 0L)
                     "speed" -> player.setPlaybackSpeed(
                         (call.argument<Double>("value") ?: 1.0).coerceIn(.5, 2.0).toFloat())
@@ -377,6 +416,67 @@ private class DolbyMediaSurface(
                 result.error("dolby_playback_failed", "Unable to perform Dolby playback operation", null)
             }
         }
+    }
+
+    private fun suspendRecoveryTimers() {
+        recoveryJob?.let(main::removeCallbacks)
+        recoveryTimeout?.let(main::removeCallbacks)
+        recoveryJob = null
+        recoveryTimeout = null
+    }
+
+    private fun cancelRecovery() {
+        suspendRecoveryTimers()
+        recoverPosition = null
+        repreparePending = false
+    }
+
+    private fun retryNetworkOnce(): Boolean {
+        if (!prepared || disposed || !unmutedOnce || networkRetryUsed) return false
+        networkRetryUsed = true
+        recoverPosition = player.currentPosition.coerceAtLeast(0L)
+        repreparePending = true
+        firstFrame = false
+        player.volume = 0f
+        scheduleReprepare()
+        publish()
+        return true
+    }
+
+    private fun scheduleReprepare() {
+        if (!foreground || !repreparePending || recoveryJob != null) return
+        val generation = openGeneration
+        val task = Runnable {
+            recoveryJob = null
+            val position = recoverPosition ?: return@Runnable
+            if (disposed || !prepared || !foreground ||
+                generation != openGeneration || !repreparePending) return@Runnable
+            repreparePending = false
+            // Preserve the same MediaSource, audio/text overrides and current
+            // playWhenReady. Never force playback if the user pressed Pause.
+            player.seekTo(position)
+            player.prepare()
+            scheduleRecoveryTimeout()
+        }
+        recoveryJob = task
+        // onPlayerError is delivered immediately before STATE_IDLE.
+        main.postDelayed(task, 650L)
+    }
+
+    private fun scheduleRecoveryTimeout() {
+        if (!foreground || recoveryTimeout != null || recoverPosition == null) return
+        val generation = openGeneration
+        val task = Runnable {
+            if (prepared && !disposed && generation == openGeneration && recoverPosition != null) {
+                cancelRecovery()
+                player.pause()
+                player.stop()
+                channel.invokeMethod("failure", "network")
+                publish()
+            }
+        }
+        recoveryTimeout = task
+        main.postDelayed(task, 16_000L)
     }
 
     private fun topCues(cues: List<Cue>): List<Cue> = cues.filter { it.text != null }
@@ -468,6 +568,10 @@ private class DolbyMediaSurface(
     private fun reportAudioFailure() {
         if (!prepared || disposed || audioFailureSent) return
         audioFailureSent = true
+        if (recoverPosition != null) {
+            cancelRecovery()
+            if (unmutedOnce) player.volume = 1f
+        }
         channel.invokeMethod("failure", "audio")
     }
 
@@ -529,8 +633,17 @@ private class DolbyMediaSurface(
     private fun publish() {
         if (!prepared || disposed) return
         val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        val shownDolby = firstFrame && inputMime == MimeTypes.VIDEO_DOLBY_VISION && nativeDolbyDecoder
+        val audioReady = player.playbackState == Player.STATE_READY && !audioFailureSent &&
+            (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })
+        if (recoverPosition != null && !repreparePending && shownDolby && audioReady) {
+            cancelRecovery()
+            if (unmutedOnce) player.volume = 1f
+        }
         channel.invokeMethod("state", mapOf(
-            "playing" to player.isPlaying,
+            "playing" to (player.isPlaying && recoverPosition == null),
+            "recovering" to (recoverPosition != null),
+            "recoveryPosition" to recoverPosition,
             "buffering" to (player.playbackState == Player.STATE_BUFFERING),
             "completed" to (player.playbackState == Player.STATE_ENDED),
             "position" to player.currentPosition.coerceAtLeast(0L),
@@ -538,9 +651,8 @@ private class DolbyMediaSurface(
             "width" to player.videoSize.width,
             "height" to player.videoSize.height,
             "rate" to player.playbackParameters.speed.toDouble(),
-            "dolby" to (firstFrame && inputMime == MimeTypes.VIDEO_DOLBY_VISION && nativeDolbyDecoder),
-            "audioReady" to (player.playbackState == Player.STATE_READY && !audioFailureSent &&
-                (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })),
+            "dolby" to shownDolby,
+            "audioReady" to audioReady,
             "audio" to audio.map { it.serialize() },
             "text" to text.map { it.serialize() },
             "secondaryTextId" to text.firstOrNull {
@@ -554,6 +666,7 @@ private class DolbyMediaSurface(
     private fun close() {
         if (disposed) return
         disposed = true
+        cancelRecovery()
         clearCaptions()
         captionWorker.shutdown()
         main.removeCallbacks(tick)

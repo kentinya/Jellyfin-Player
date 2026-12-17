@@ -38,20 +38,29 @@ class MobileDolbySurface extends StatelessWidget {
       );
 }
 
-enum DolbyStartup { ready, unsupported, network, audioUnsupported }
+enum DolbyStartup {
+  ready,
+  unsupported,
+  network,
+  sourceRejected,
+  audioUnsupported
+}
 
 /// Exposes Media3's live state to the existing playback chrome and Jellyfin
 /// reporting, without using the mpv controller for a Dolby-only bitstream.
 class MobileDolbyEngine extends PlatformPlayer {
-  MobileDolbyEngine(this.channel)
+  MobileDolbyEngine(this.channel, {this.onRecoveryChanged})
       : super(configuration: const PlayerConfiguration()) {
     channel.setMethodCallHandler(_event);
   }
 
   final MethodChannel channel;
+  final ValueChanged<bool>? onRecoveryChanged;
   final _startup = Completer<DolbyStartup>();
   bool _closed = false;
   bool dolbyDecoderConfirmed = false;
+  bool recovering = false;
+  DolbyStartup? terminalFailure;
   Set<String> secondarySubtitleIds = const {};
   String secondarySubtitleId = 'no';
   Future<DolbyStartup> waitForStartup({
@@ -71,14 +80,18 @@ class MobileDolbyEngine extends PlatformPlayer {
     if (call.method == 'failure') {
       final result = switch (call.arguments) {
         'network' => DolbyStartup.network,
+        'source' => DolbyStartup.sourceRejected,
         'audio' => DolbyStartup.audioUnsupported,
         _ => DolbyStartup.unsupported,
       };
+      terminalFailure = result;
+      _setRecovering(false);
       if (!_startup.isCompleted) {
         _settle(result);
       } else {
         errorController.add(switch (result) {
           DolbyStartup.network => 'network connection failed',
+          DolbyStartup.sourceRejected => 'network source refused (HTTP)',
           DolbyStartup.audioUnsupported => mobileDolbyAudioError,
           _ => 'Dolby Vision 播放器无法继续解码',
         });
@@ -117,18 +130,33 @@ class MobileDolbyEngine extends PlatformPlayer {
     secondarySubtitleIds = secondary;
     secondarySubtitleId = data['secondaryTextId'] as String? ?? 'no';
     final before = state;
+    _setRecovering(data['recovering'] == true);
+    final anchored = data['recoveryPosition'] as int?;
+    final pos = Duration(milliseconds: data['position'] as int? ?? 0);
+    final length = Duration(milliseconds: data['duration'] as int? ?? 0);
     final video = VideoTrack('1', null, null, codec: 'dolby-vision');
     final tracks = Tracks(video: [video], audio: audio, subtitle: subtitle);
     final selected = Track(
         video: video,
         audio: audioSelected ?? AudioTrack.auto(),
         subtitle: subtitleSelected ?? SubtitleTrack.no());
+    final preservePosition = terminalFailure != null &&
+        pos == Duration.zero &&
+        length == Duration.zero;
     state = state.copyWith(
       playing: data['playing'] == true,
-      completed: data['completed'] == true,
-      buffering: data['buffering'] == true,
-      position: Duration(milliseconds: data['position'] as int? ?? 0),
-      duration: Duration(milliseconds: data['duration'] as int? ?? 0),
+      completed: !recovering && data['completed'] == true,
+      buffering: recovering || data['buffering'] == true,
+      position: recovering
+          ? (anchored != null
+              ? Duration(milliseconds: anchored)
+              : before.position)
+          : preservePosition
+              ? before.position
+              : pos,
+      duration: (recovering || preservePosition) && length == Duration.zero
+          ? before.duration
+          : length,
       rate: (data['rate'] as num?)?.toDouble() ?? 1.0,
       videoParams: params,
       track: selected,
@@ -147,9 +175,15 @@ class MobileDolbyEngine extends PlatformPlayer {
     trackController.add(selected);
 
     dolbyDecoderConfirmed = data['dolby'] == true;
-    if (dolbyDecoderConfirmed && data['audioReady'] == true) {
+    if (dolbyDecoderConfirmed && data['audioReady'] == true && !recovering) {
       _settle(DolbyStartup.ready);
     }
+  }
+
+  void _setRecovering(bool value) {
+    if (recovering == value) return;
+    recovering = value;
+    onRecoveryChanged?.call(value);
   }
 
   Future<void> _invoke(String method, [Map<String, Object?>? args]) async {
@@ -173,6 +207,8 @@ class MobileDolbyEngine extends PlatformPlayer {
   }
 
   Future<void> unmute() => _invoke('unmute');
+  Future<void> setForeground(bool value) =>
+      _invoke('foreground', {'value': value});
 
   Future<void> setSecondarySubtitle(String id) =>
       _invoke('secondarySubtitle', {'track': id});

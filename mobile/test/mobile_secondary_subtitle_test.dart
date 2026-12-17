@@ -47,6 +47,7 @@ class _Engine extends PlatformPlayer {
       position: Duration(seconds: 25),
       duration: Duration(minutes: 28),
       videoParams: VideoParams(dw: 1920, dh: 1080),
+      subtitle: ['First line', 'Second line'],
     );
   }
 }
@@ -137,6 +138,8 @@ void main() {
     ));
     final line = find.byKey(const ValueKey('mobile-secondary-cue'));
     expect(line, findsOneWidget);
+    expect(find.text('First line'), findsOneWidget);
+    expect(find.text('Second line'), findsOneWidget);
     expect(t.getCenter(line).dy, lessThan(150));
     await t.pump(const Duration(seconds: 5));
     await t.pump(const Duration(milliseconds: 220));
@@ -145,6 +148,8 @@ void main() {
     cue.value = '';
     await t.pump();
     expect(line, findsNothing);
+    expect(find.text('First line'), findsOneWidget);
+    expect(find.text('Second line'), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
     cue.dispose();
     await e.dispose();

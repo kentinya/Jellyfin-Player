@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 import 'package:jellyfin_universal_player/video_trickplay.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 
 import 'mobile_video_options.dart';
 
@@ -206,6 +207,15 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                   key: const ValueKey('video-chrome-surface'),
                   behavior: HitTestBehavior.opaque,
                   onTap: _toggle,
+                ),
+              ),
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: _PrimaryCaption(
+                    player: widget.player,
+                    textScale: math
+                        .sqrt((width * height / (1920 * 1080)).clamp(0.0, 1.0)),
+                  ),
                 ),
               ),
               if (widget.secondaryText case final cue?)
@@ -587,6 +597,38 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
           onPressed: action,
           icon: Icon(icon, size: main ? 31 : 21),
         ),
+      );
+}
+
+/// Keep the default primary subtitle appearance, but only draw slot zero.
+/// MediaKit's default SubtitleView would also append the second slot below.
+class _PrimaryCaption extends StatelessWidget {
+  const _PrimaryCaption({required this.player, required this.textScale});
+  final Player player;
+  final double textScale;
+  static const _defaults = SubtitleViewConfiguration();
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<List<String>>(
+        stream: player.stream.subtitle,
+        initialData: player.state.subtitle,
+        builder: (_, snapshot) {
+          final main = snapshot.data?.firstOrNull?.trim() ?? '';
+          if (main.isEmpty) return const SizedBox.shrink();
+          return Align(
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: _defaults.padding,
+              child: Text(
+                main,
+                key: const ValueKey('mobile-primary-cue'),
+                style: _defaults.style,
+                textAlign: _defaults.textAlign,
+                textScaler: TextScaler.linear(textScale),
+              ),
+            ),
+          );
+        },
       );
 }
 

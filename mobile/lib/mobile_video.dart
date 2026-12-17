@@ -400,6 +400,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               Video(
                 controller: _video,
                 fit: BoxFit.contain,
+                subtitleViewConfiguration:
+                    const SubtitleViewConfiguration(visible: false),
                 controls: (_) => Builder(
                   builder: (surface) => MobileVideoChrome(
                     player: _player,

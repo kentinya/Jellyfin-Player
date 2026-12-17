@@ -16,6 +16,12 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
+[InstallDelete]
+Type: files; Name: "{app}\d3dcompiler_47.dll"
+Type: files; Name: "{app}\vk_swiftshader.dll"
+Type: files; Name: "{app}\vulkan-1.dll"
+Type: files; Name: "{app}\zlib.dll"
+Type: files; Name: "{app}\third_party\windows\zlib-1.2.12.txt"
 [Files]
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]

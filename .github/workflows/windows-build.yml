@@ -91,6 +91,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tool/smoke_windows_installer.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify upgrade from published Windows v1.0.2
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || env.RELEASE_TAG != ''
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'jellyfin-baseline-1.0.2'
+          New-Item -ItemType Directory -Force $base | Out-Null
+          $name = 'Jellyfin-Cinema-1.0.2-Windows-x64-Setup.exe'
+          curl.exe --fail --silent --show-error --location --retry 2 --max-time 90 "https://github.com/kentinya/Jellyfin-Player/releases/download/v1.0.2/$name" -o (Join-Path $base $name)
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to fetch the published upgrade baseline' }
+          Set-Content -LiteralPath (Join-Path $base 'SHA256SUMS.txt') -Encoding ascii -Value "72e6aeff4b3580f4d6a453ac7711aa1f3db83ab1d49b0f7b754b0b7238994bb2  $name"
+          python -m unittest discover -s tool -p test_smoke_windows_upgrade.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tool/smoke_windows_upgrade.py --baseline $base --baseline-name $name
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Validate against the exact released-preview artifact, not a rebuild with new dependencies.
       # Only on the 1.0 validation branch; replace the baseline before its artifact expires.
       - name: Download archived Windows main build 98

@@ -6,6 +6,7 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/quick_connect_dialog.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
+import 'mobile_advanced_audio.dart';
 import 'mobile_catalog.dart';
 import 'mobile_home.dart';
 import 'mobile_lan_http.dart';
@@ -43,7 +44,8 @@ class MobileApp extends StatefulWidget {
 
 class _MobileAppState extends State<MobileApp> {
   final _lan = MobileLanHttp();
-  late final _api = widget.api ?? JellyfinApi(client: _lan, deviceLabel: 'Android');
+  late final _api =
+      widget.api ?? JellyfinApi(client: _lan, deviceLabel: 'Android');
   final _server = TextEditingController();
   final _user = TextEditingController();
   final _password = TextEditingController();
@@ -246,8 +248,10 @@ class _MobileAppState extends State<MobileApp> {
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
                         value: _allowLan,
-                        onChanged: _busy ? null :
-                            (checked) => setState(() => _allowLan = checked == true),
+                        onChanged: _busy
+                            ? null
+                            : (checked) =>
+                                setState(() => _allowLan = checked == true),
                         title: const Text('仅本次信任这个局域网 HTTP 地址'),
                         subtitle: const Text(
                           'HTTP 不加密，账号和播放数据可能被同网设备读取。请只在自己的 Wi-Fi 或有线网络使用。退出后需重新确认。',
@@ -329,6 +333,25 @@ class _LibraryState extends State<_Library> {
   late final Future<bool> _savedHighCache =
       MobilePlaybackPreferences.loadHighBitrateCache();
   bool? _highCache;
+
+  late final Future<MobileAudioOutput> _savedAudioOutput =
+      MobilePlaybackPreferences.loadAudioOutput();
+  MobileAudioOutput? _audioOutput;
+
+  Future<void> _showAdvancedAudio() async {
+    final current = _audioOutput ?? await _savedAudioOutput;
+    if (!mounted) return;
+    final chosen =
+        await MobilePlaybackPreferences.chooseAudio(context, current);
+    if (!mounted || chosen == null || chosen == current) return;
+    _audioOutput = chosen;
+    final stored = await MobilePlaybackPreferences.saveAudioOutput(chosen);
+    if (mounted && !stored) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('音频选择仅在当前会话生效。')),
+      );
+    }
+  }
 
   Future<void> _showVideoCachePreferences() async {
     final current = _highCache ?? await _savedHighCache;
@@ -558,6 +581,9 @@ class _LibraryState extends State<_Library> {
         ? (_sourceMode ?? await _savedMode)
         : MobileSourceMode.originalOnly;
     final highCache = custom == null && (_highCache ?? await _savedHighCache);
+    final audioOutput = custom == null && !hdr10Trial
+        ? (_audioOutput ?? await _savedAudioOutput)
+        : MobileAudioOutput.pcm;
     if (!mounted) return;
     final navigator = Navigator.of(context);
     var target = item;
@@ -576,6 +602,7 @@ class _LibraryState extends State<_Library> {
                 item: playing,
                 sourceMode: mode,
                 highBitrateCache: highCache,
+                audioOutput: audioOutput,
                 hdr10Trial: hdr10Trial,
                 episodeTracks: inheritedTracks,
                 startFullscreen: resumeFullscreen,
@@ -652,6 +679,10 @@ class _LibraryState extends State<_Library> {
                     await _showVideoCachePreferences();
                     return;
                   }
+                  if (choice == 'advanced-audio') {
+                    await _showAdvancedAudio();
+                    return;
+                  }
                   if (choice == 'strategy') {
                     await _showPlaybackPreferences();
                     return;
@@ -675,6 +706,7 @@ class _LibraryState extends State<_Library> {
                 itemBuilder: (_) => const [
                   PopupMenuItem(value: 'strategy', child: Text('播放策略')),
                   PopupMenuItem(value: 'video-cache', child: Text('视频缓存')),
+                  PopupMenuItem(value: 'advanced-audio', child: Text('高级音频')),
                   PopupMenuItem(value: 'sign-out', child: Text('退出登录')),
                 ],
               ),

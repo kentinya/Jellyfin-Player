@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_source_policy.dart';
+import 'mobile_advanced_audio.dart';
 
 class MobilePlaybackPreferences {
   static const _key = 'mobile_video_source_policy_v1';
+  static const _audioKey = 'mobile_video_audio_output_v1';
   static const _cacheKey = 'mobile_video_high_bitrate_cache_v1';
   static const _sessions = SecureSessionStore();
 
@@ -28,6 +30,57 @@ class MobilePlaybackPreferences {
       return false;
     }
   }
+
+  static Future<MobileAudioOutput> loadAudioOutput() async {
+    try {
+      final value = await _sessions.storage.read(key: _audioKey);
+      return value == MobileAudioOutput.hdmi.name
+          ? MobileAudioOutput.hdmi
+          : MobileAudioOutput.pcm;
+    } catch (_) {
+      return MobileAudioOutput.pcm;
+    }
+  }
+
+  static Future<bool> saveAudioOutput(MobileAudioOutput value) async {
+    try {
+      await _sessions.storage.write(key: _audioKey, value: value.name);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<MobileAudioOutput?> chooseAudio(
+          BuildContext context, MobileAudioOutput current) =>
+      showModalBottomSheet<MobileAudioOutput>(
+        context: context,
+        useSafeArea: true,
+        showDragHandle: true,
+        builder: (sheet) => SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              ListTile(
+                title:
+                    Text('高级音频', style: Theme.of(sheet).textTheme.titleLarge),
+                subtitle: const Text('仅对随后打开的视频生效，不改变原画策略。'),
+              ),
+              for (final mode in MobileAudioOutput.values)
+                ListTile(
+                  title: Text(mode.label),
+                  subtitle: Text(mode == MobileAudioOutput.pcm
+                      ? '默认。播放器解码，系统按扬声器、耳机或接收器能力输出。'
+                      : 'Android 13+。仅当前 HDMI 路由、音轨和播放内核都支持时直通；否则解码为 PCM。'),
+                  selected: current == mode,
+                  trailing: current == mode ? const Icon(Icons.check) : null,
+                  onTap: () => Navigator.pop(sheet, mode),
+                ),
+            ]),
+          ),
+        ),
+      );
 
   static Future<bool> loadHighBitrateCache() async {
     try {

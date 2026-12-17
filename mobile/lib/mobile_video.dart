@@ -19,6 +19,7 @@ import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_dolby_engine.dart';
 import 'mobile_media3_subtitles.dart';
+import 'mobile_advanced_audio.dart';
 import 'mobile_lan_http.dart';
 import 'mobile_playback_session.dart';
 import 'mobile_playback_visibility.dart';
@@ -54,6 +55,7 @@ class MobileVideoPage extends StatefulWidget {
     required this.item,
     this.sourceMode = MobileSourceMode.originalOnly,
     this.highBitrateCache = false,
+    this.audioOutput = MobileAudioOutput.pcm,
     this.hdr10Trial = false,
     this.episodeTracks = const MobileEpisodeTracks(),
     this.startFullscreen = false,
@@ -62,6 +64,7 @@ class MobileVideoPage extends StatefulWidget {
   final JellyfinItem item;
   final MobileSourceMode sourceMode;
   final bool highBitrateCache;
+  final MobileAudioOutput audioOutput;
   final bool hdr10Trial;
   final MobileEpisodeTracks episodeTracks;
   final bool startFullscreen;
@@ -75,6 +78,25 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   late final _playback = MobilePlaybackSession(Player(
       configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn)));
   late final _player = Player(platformPlayer: _playback);
+  MobileMpvDirectAudio? _mpvDirectAudio;
+  Timer? _mpvAudioWatch;
+  bool _mpvAudioChanging = false;
+  bool get _watchHdmi => widget.audioOutput == MobileAudioOutput.hdmi;
+
+  Future<void> _refreshMpvAudio() async {
+    final guard = _mpvDirectAudio;
+    if (guard == null || !_watchHdmi) return;
+    await guard.refresh(_player.state.track.audio,
+        atNormalRate: _player.state.rate == 1,
+        current: () =>
+            mounted &&
+            !_leaving &&
+            _opened &&
+            !_background &&
+            !_mpvAudioChanging &&
+            _playback.native != null);
+  }
+
   Completer<MethodChannel?>? _dolbySurface;
   Future<DolbyStartup>? _dolbyOpening;
   MobileDolbyEngine? _dolby;
@@ -109,7 +131,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return DolbyStartup.unsupported;
     }
     late final MobileDolbyEngine engine;
-    engine = MobileDolbyEngine(channel, onRecoveryChanged: (_) {
+    engine = MobileDolbyEngine(channel,
+        hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi,
+        onRecoveryChanged: (_) {
       if (mounted && !_leaving && identical(engine, _dolby)) setState(() {});
     });
     _dolby = engine;
@@ -973,8 +997,17 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void> _openCurrentFile(MobileVideoSource source,
       {bool startPaused = false, Duration? resumeAt}) async {
     final media = MobileLanMedia.resolve(widget.api, source.url, image: false);
-    if (media.relay && _playback.native != null) {
-      await protectLanMpv(_playback.native!);
+    if (_playback.native case final native?) {
+      if (media.relay) await protectLanMpv(native);
+      _mpvDirectAudio ??= MobileMpvDirectAudio(
+        read: (key) => native
+            .getProperty(key, waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 450)),
+        write: (key, value) => native
+            .setProperty(key, value, waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 450)),
+      );
+      await _mpvDirectAudio!.clear();
     }
     if (!mounted || _leaving) return;
     await _playback.openSource(
@@ -1288,6 +1321,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (!mounted || _leaving) return;
       setState(() => _opened = true);
+      if (_watchHdmi && _playback.native != null) {
+        unawaited(_refreshMpvAudio());
+        _mpvAudioWatch = Timer.periodic(
+            const Duration(seconds: 2), (_) => unawaited(_refreshMpvAudio()));
+      }
       _restoreJointFullscreen();
       if (_originalTimeline &&
           source.sourceCount == 1 &&
@@ -1347,6 +1385,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _visibility.close();
     unawaited(_gestureLevels?.restore());
     _heartbeat?.cancel();
+    _mpvAudioWatch?.cancel();
+    _mpvDirectAudio?.close();
     _cancelAutoplay(rebuild: false);
     _networkWaitDeadline?.cancel();
     _retryDelay?.cancel();
@@ -1490,6 +1530,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '内核解码尺寸': w != null && w > 0 && h != null && h > 0 ? '$w × $h' : unknown,
       '视频编码': state.track.video.codec?.toUpperCase() ?? unknown,
       ...audioReadback.rows,
+      '本次音频输出偏好': widget.audioOutput.label,
+      if (_dolbyReady) '播放器音频输出（Media3）': _dolby?.audioOutputMode ?? '未确认',
       '当前硬解': properties[0] == 'no' ? '未使用' : properties[0] ?? unknown,
       '当前渲染器': properties[1] ?? unknown,
       ...colour.rows,
@@ -1757,7 +1799,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Widget _optionsButton() => MobileVideoOptionsButton(
         readRate: () => _player.state.rate,
         setRate: (rate) async {
-          if (_canUseTools) await _player.setRate(rate);
+          if (_canUseTools) {
+            _mpvAudioChanging = true;
+            try {
+              if (rate != 1) await _mpvDirectAudio?.clear();
+              if (_canUseTools) await _player.setRate(rate);
+            } finally {
+              _mpvAudioChanging = false;
+              unawaited(_refreshMpvAudio());
+            }
+          }
         },
         readChapters: _readChapters,
         readDiagnostics: _readDiagnostics,
@@ -1782,7 +1833,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         selected: () => _player.state.track,
         selectAudio: (track) async {
           if (mounted && !_leaving) {
-            await _player.setAudioTrack(track);
+            _mpvAudioChanging = true;
+            try {
+              await _mpvDirectAudio?.clear();
+              if (!mounted || _leaving) return;
+              await _player.setAudioTrack(track);
+            } finally {
+              _mpvAudioChanging = false;
+              unawaited(_refreshMpvAudio());
+            }
             if (mounted && !_leaving) {
               _episodeTracks = _episodeTracks.withAudio(track);
             }

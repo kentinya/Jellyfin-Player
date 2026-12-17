@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.text.TextOutput
@@ -71,6 +72,11 @@ private class DolbyMediaSurface(
         .build()
     private val loopbackHttp = http.newBuilder().proxy(Proxy.NO_PROXY).build()
     private var expectedProfile: Int? = null
+    private val hdmiAudio = AndroidHdmiAudio(context)
+    @Volatile private var preferHdmiAudio = false
+    @Volatile private var audioAtNormalRate = true
+    private var audioOutputSink: MobileRouteAudioSink? = null
+    private var pcmRetried = false
     private val textSelector = Media3DualTextSelector(context)
     private val captionWorker = Executors.newSingleThreadExecutor()
     private val externalPrimaryView = SubtitleView(context).apply {
@@ -99,6 +105,17 @@ private class DolbyMediaSurface(
     private val player = ExoPlayer.Builder(
         context,
         object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context, enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean,
+            ): AudioSink? = super.buildAudioSink(
+                context, enableFloatOutput, enableAudioOutputPlaybackParams,
+            )?.let { sink ->
+                MobileRouteAudioSink(sink, hdmiAudio) {
+                    preferHdmiAudio && audioAtNormalRate
+                }.also { audioOutputSink = it }
+            }
+
             override fun buildTextRenderers(
                 context: Context, output: TextOutput, outputLooper: Looper,
                 extensionRendererMode: Int, out: ArrayList<Renderer>,
@@ -255,7 +272,7 @@ private class DolbyMediaSurface(
                     error.type == ExoPlaybackException.TYPE_RENDERER &&
                     (error.rendererFormat?.sampleMimeType?.startsWith("audio/") == true ||
                         error.rendererName?.contains("AudioRenderer") == true)) {
-                    if (!tryAlternateAudio(error.rendererFormat)) reportAudioFailure()
+                    if (!retryPcmOutput() && !tryAlternateAudio(error.rendererFormat)) reportAudioFailure()
                     return
                 }
                 val causes = generateSequence(error.cause) { it.cause }.take(8).toList()
@@ -315,6 +332,10 @@ private class DolbyMediaSurface(
                         networkRetryUsed = false
                         unmutedOnce = false
                         usingLanRelay = relay
+                        preferHdmiAudio = call.argument<Boolean>("hdmiAudio") == true
+                        audioAtNormalRate = true
+                        player.setPlaybackSpeed(1f)
+                        pcmRetried = false
                         clearCaptions()
                         prepared = true
                         hasAudio = false
@@ -365,8 +386,15 @@ private class DolbyMediaSurface(
                         if (recoverPosition == null) player.volume = 1f
                     }
                     "seek" -> player.seekTo(call.argument<Number>("position")?.toLong() ?: 0L)
-                    "speed" -> player.setPlaybackSpeed(
-                        (call.argument<Double>("value") ?: 1.0).coerceIn(.5, 2.0).toFloat())
+                    "speed" -> {
+                        val rate = (call.argument<Double>("value") ?: 1.0).coerceIn(.5, 2.0).toFloat()
+                        audioAtNormalRate = rate == 1f
+                        if (!audioAtNormalRate && audioOutputSink?.attemptedEncoded == true) {
+                            preferHdmiAudio = false
+                            textSelector.refreshAudioOutput()
+                        }
+                        player.setPlaybackSpeed(rate)
+                    }
                     "audio" -> {
                         val target = call.argument<String>("track")
                         if (target == "no" || target == "auto" || audio.any { it.id == target }) {
@@ -572,6 +600,23 @@ private class DolbyMediaSurface(
         }
     }
 
+    private fun retryPcmOutput(): Boolean {
+        if (!prepared || disposed || pcmRetried ||
+            audioOutputSink?.attemptedEncoded != true) return false
+        pcmRetried = true
+        preferHdmiAudio = false
+        val generation = openGeneration
+        val position = player.currentPosition.coerceAtLeast(0L)
+        main.post {
+            if (prepared && !disposed && generation == openGeneration) {
+                textSelector.refreshAudioOutput()
+                player.seekTo(position)
+                player.prepare()
+            }
+        }
+        return true
+    }
+
     private fun reportAudioFailure() {
         if (!prepared || disposed || audioFailureSent) return
         audioFailureSent = true
@@ -661,6 +706,7 @@ private class DolbyMediaSurface(
             "dolby" to shownDolby,
             "audioReady" to audioReady,
             "audio" to audio.map { it.serialize() },
+            "audioOutput" to audioOutputSink?.writtenMode,
             "text" to text.map { it.serialize() },
             "secondaryTextId" to text.firstOrNull {
                 it.group.mediaTrackGroup.id == textSelector.activeSecondaryId

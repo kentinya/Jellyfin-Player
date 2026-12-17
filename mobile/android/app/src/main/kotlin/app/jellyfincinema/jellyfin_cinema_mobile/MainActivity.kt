@@ -268,6 +268,13 @@ class MainActivity : FlutterActivity() {
             "app.jellyfincinema/android_video_capabilities"
         ).setMethodCallHandler { call, result ->
             val method = call.method
+            if (method == "hdmiBitstreamEligible") {
+                val codec = call.argument<String>("codec")
+                val rate = call.argument<Int>("rate") ?: 0
+                val count = call.argument<Int>("channels") ?: 0
+                result.success(AndroidHdmiAudio(this).eligible(codec, rate, count))
+                return@setMethodCallHandler
+            }
             if (method == "audioOutputsSnapshot") {
                 runCatching { audioOutputsSnapshot() }.fold(
                     onSuccess = { result.success(it) },

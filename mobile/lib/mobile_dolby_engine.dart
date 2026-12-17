@@ -49,13 +49,16 @@ enum DolbyStartup {
 /// Exposes Media3's live state to the existing playback chrome and Jellyfin
 /// reporting, without using the mpv controller for a Dolby-only bitstream.
 class MobileDolbyEngine extends PlatformPlayer {
-  MobileDolbyEngine(this.channel, {this.onRecoveryChanged})
+  MobileDolbyEngine(this.channel,
+      {this.onRecoveryChanged, this.hdmiAudio = false})
       : super(configuration: const PlayerConfiguration()) {
     channel.setMethodCallHandler(_event);
   }
 
   final MethodChannel channel;
   final ValueChanged<bool>? onRecoveryChanged;
+  final bool hdmiAudio;
+  String? audioOutputMode;
   final _startup = Completer<DolbyStartup>();
   bool _closed = false;
   bool dolbyDecoderConfirmed = false;
@@ -127,6 +130,11 @@ class MobileDolbyEngine extends PlatformPlayer {
       if (m['selected'] == true) subtitleSelected = track;
       if (m['secondaryText'] == true) secondary.add(track.id);
     }
+    audioOutputMode = switch (data['audioOutput']) {
+      'pcm' => 'PCM',
+      'bitstream' => '原码（播放器侧）',
+      _ => null,
+    };
     secondarySubtitleIds = secondary;
     secondarySubtitleId = data['secondaryTextId'] as String? ?? 'no';
     final before = state;
@@ -203,6 +211,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       'play': play,
       'dvProfile': playable.extras?['dvProfile'],
       if (playable.extras?['lanRelay'] == true) 'lanRelay': true,
+      if (hdmiAudio) 'hdmiAudio': true,
     });
   }
 

@@ -134,6 +134,28 @@ void main() {
     expect(engine.terminalFailure, DolbyStartup.sourceRejected);
   });
 
+  test(
+      'HDMI is opt-in and audio output evidence never comes from the source codec',
+      () async {
+    await engine.dispose();
+    engine = MobileDolbyEngine(channel, hdmiAudio: true);
+    await engine
+        .open(Media('https://example.test/one', extras: {'dvProfile': 8}));
+    expect(calls.last.arguments['hdmiAudio'], isTrue);
+    await event('state', {
+      'audio': [
+        {'id': '1:0', 'codec': 'truehd', 'selected': true},
+      ],
+      'audioOutput': 'pcm',
+    });
+    expect(engine.state.track.audio.codec, 'truehd');
+    expect(engine.audioOutputMode, 'PCM');
+    await event('state', {'audioOutput': 'bitstream'});
+    expect(engine.audioOutputMode, '原码（播放器侧）');
+    await event('state', {});
+    expect(engine.audioOutputMode, isNull);
+  });
+
   test('post-startup failure is visible before route activation', () async {
     await event('state', {'dolby': true, 'audioReady': true});
     expect(await engine.waitForStartup(), DolbyStartup.ready);

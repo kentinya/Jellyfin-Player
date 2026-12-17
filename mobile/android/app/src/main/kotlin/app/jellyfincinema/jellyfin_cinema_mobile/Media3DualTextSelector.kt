@@ -45,6 +45,8 @@ internal class Media3DualTextSelector(context: Context) : TrackSelector() {
 
     private data class Selection(val info: Any?, val primary: String?, val secondary: String?)
 
+    fun refreshAudioOutput() = invalidate(null)
+
     fun useSecondary(groupId: String?) {
         if (secondaryId == groupId) return
         secondaryId = groupId

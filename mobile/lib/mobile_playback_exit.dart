@@ -23,12 +23,14 @@ class MobilePlaybackExit extends StatefulWidget {
     super.key,
     required this.finish,
     required this.child,
+    this.intercept,
   });
 
   static const gracePeriod = Duration(milliseconds: 900);
 
   final Future<void> Function() finish;
   final Widget child;
+  final bool Function()? intercept;
 
   @override
   State<MobilePlaybackExit> createState() => _MobilePlaybackExitState();
@@ -53,7 +55,7 @@ class _MobilePlaybackExitState extends State<MobilePlaybackExit> {
   Widget build(BuildContext context) => PopScope<MobilePlaybackExitResult>(
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) unawaited(_exit());
+          if (!didPop && widget.intercept?.call() != true) unawaited(_exit());
         },
         child: AbsorbPointer(absorbing: _leaving, child: widget.child),
       );

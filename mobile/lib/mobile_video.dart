@@ -3,6 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/playback_reporter.dart';
 import 'package:jellyfin_universal_player/track_labels.dart';
@@ -18,6 +19,7 @@ import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_network_recovery.dart';
+import 'mobile_native_hdr.dart';
 import 'mobile_episode_picker.dart';
 import 'mobile_episode_autoplay.dart';
 import 'mobile_playback_exit.dart';
@@ -64,7 +66,194 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     with WidgetsBindingObserver {
   late final _player = Player(
       configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn));
-  late final _video = VideoController(_player);
+  VideoController? _video;
+  MobileNativeHdrSession? _nativeHdr;
+  Completer<MethodChannel?>? _nativeSurface;
+  Future<bool>? _nativeOpening;
+  Future<void>? _nativeFallback;
+  bool _nativeVisible = false, _nativeActive = false;
+  bool _nativeFailed = false, _nativeNetworkFailure = false;
+  bool _nativeColorFullscreen = false, _waitingToReplaceNative = false;
+  bool _disposeStarted = false;
+
+  bool get _nativeCurrent =>
+      mounted &&
+      !_leaving &&
+      !_disposeStarted &&
+      _nativeVisible &&
+      !_nativeFailed;
+
+  Future<void> _prepareTexture() async {
+    if (!mounted || _leaving) return;
+    if (_video == null) {
+      setState(() {
+        _nativeVisible = false;
+        _nativeActive = false;
+        _video = VideoController(_player);
+      });
+    }
+    await _video!.platform.future;
+  }
+
+  double get _nativeAspect {
+    final params = _player.state.videoParams;
+    final track = _plan?.videoTrack;
+    final w = params.dw ?? params.w ?? track?.width ?? 16;
+    final h = params.dh ?? params.h ?? track?.height ?? 9;
+    final a = params.aspect ?? (w > 0 && h > 0 ? w / h : 16 / 9);
+    final aspect = ((params.rotate ?? 0) % 180).abs() == 90 ? 1 / a : a;
+    return aspect.isFinite && aspect > 0
+        ? aspect.clamp(.24, 5.0).toDouble()
+        : 16 / 9;
+  }
+
+  void _nativeViewReady(MethodChannel channel) {
+    final pending = _nativeSurface;
+    if (pending != null && !pending.isCompleted) pending.complete(channel);
+  }
+
+  Future<bool> _tryNative(
+      MobileVideoSource source, NativePlayer engine, bool restoreTracks) async {
+    _nativeSurface = Completer<MethodChannel?>();
+    setState(() => _nativeVisible = true);
+    final channel = await _nativeSurface!.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => null,
+    );
+    if (channel == null || !_nativeCurrent || _background) return false;
+    final session = MobileNativeHdrSession(
+      bridge: channel,
+      read: (key) => engine
+          .getProperty(key, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 450)),
+      write: (key, value) =>
+          engine.setProperty(key, value, waitForInitialization: false),
+      stop: _player.stop,
+      current: () => _nativeCurrent,
+      decodedFrame: () => (_player.state.videoParams.w ?? 0) > 0,
+      onLost: _nativeLost,
+    );
+    _nativeHdr = session;
+    final ready = await session.start(() async {
+      _openingFile = _openCurrentFile(source, startPaused: restoreTracks);
+      await _openingFile;
+      if (restoreTracks && _nativeCurrent) {
+        await _restoreEpisodeTracks();
+        if (_nativeCurrent && !_background) await _player.play();
+      }
+    });
+    if (!_nativeCurrent || !ready) return false;
+    setState(() => _nativeActive = true);
+    return true;
+  }
+
+  void _nativeLost() {
+    if (!mounted || _leaving || !_nativeVisible) return;
+    _nativeFailed = true;
+    if (!_nativeActive) return; // Startup will fall back in its own sequence.
+    if (_background) {
+      _waitingToReplaceNative = true;
+      return;
+    }
+    _nativeFallback ??= _replaceLostNative();
+  }
+
+  Future<void> _replaceLostNative({bool keepPaused = false}) async {
+    final source = _source;
+    if (source == null || _leaving || !mounted) return;
+    _waitingToReplaceNative = false;
+    final position = _position;
+    final resume = !keepPaused && _player.state.playing && !_background;
+    final serverSubtitle = _subtitles.external;
+    setState(() => _retrying = true);
+    _cancelAutoplay();
+    try {
+      if (!await (_nativeHdr?.detach() ?? Future.value(true))) {
+        throw StateError('Surface did not detach');
+      }
+      if (!mounted || _leaving) return;
+      await _prepareTexture();
+      if (!mounted || _leaving) return;
+      // The exact same Jellyfin source/URL is reused; no server conversion.
+      await _openCurrentFile(source, startPaused: true, resumeAt: position);
+      if (!mounted || _leaving) return;
+      await _restoreEpisodeTracks();
+      if (!mounted || _leaving) return;
+      setState(() {
+        _retrying = false;
+        _error = null;
+      });
+      if (resume && !_background) await _player.play();
+      if (serverSubtitle != null && _canUseTools) {
+        unawaited(_subtitles
+            .useServer(serverSubtitle, widget.api.downloadSubtitle)
+            .catchError((Object _) {}));
+      }
+    } catch (_) {
+      if (mounted && !_leaving) {
+        setState(() {
+          _retrying = false;
+          _nativeVisible = false;
+          _nativeActive = false;
+          _error = '原生显示中断，未能恢复原片。请返回后重开。';
+        });
+      }
+    }
+  }
+
+  void _returnToForeground() {
+    _background = false;
+    if (_waitingToReplaceNative && mounted && !_leaving) {
+      _nativeFallback ??= _replaceLostNative(keepPaused: true);
+    }
+  }
+
+  bool _fullscreen(BuildContext surface) =>
+      _nativeColorFullscreen || isFullscreen(surface);
+
+  Future<void> _displayChromeWork = Future<void>.value();
+
+  Future<void> _setNativeFullscreen(bool enabled) {
+    if (!mounted || _leaving) return Future<void>.value();
+    setState(() => _nativeColorFullscreen = enabled);
+    return _syncDisplayChrome();
+  }
+
+  Future<void> _syncDisplayChrome() => _displayChromeWork =
+          _displayChromeWork.catchError((Object _) {}).then((_) async {
+        if (_nativeColorFullscreen &&
+            mounted &&
+            !_leaving &&
+            !_disposeStarted) {
+          await SystemChrome.setEnabledSystemUIMode(
+              SystemUiMode.immersiveSticky);
+          await SystemChrome.setPreferredOrientations(
+            const [
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight
+            ],
+          );
+        } else {
+          await SystemChrome.setPreferredOrientations(const []);
+          await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+        }
+      });
+
+  Future<void> _enterVideoFullscreen(BuildContext surface) =>
+      _nativeVisible ? _setNativeFullscreen(true) : enterFullscreen(surface);
+
+  Future<void> _exitVideoFullscreen(BuildContext surface) =>
+      _nativeColorFullscreen
+          ? _setNativeFullscreen(false)
+          : exitFullscreen(surface);
+
+  void _toggleVideoFullscreen(BuildContext surface) {
+    unawaited((_fullscreen(surface)
+            ? _exitVideoFullscreen(surface)
+            : _enterVideoFullscreen(surface))
+        .catchError((Object _) {}));
+  }
+
   late final _subtitles = MobileSubtitleSelection(
     apply: _applyPrimarySubtitle,
     isCurrent: () => _canUseTools,
@@ -199,7 +388,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       _pip = MobileVideoPip(
         onBackground: _pauseInBackground,
-        onVisible: () => _background = false,
+        onVisible: _returnToForeground,
         onCommand: (play) {
           if (_canUseTools && !_background) {
             unawaited((play ? _player.play() : _player.pause())
@@ -209,8 +398,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       );
       unawaited(_probePip());
     }
-    // Create the Android video output before loading any media.
-    final _ = _video;
     _decoderLogs = _player.stream.log.listen(_onDecoderLog);
     _decodedFrames = _player.stream.videoParams.listen(_onVideoParams);
     _errors = _player.stream.error.listen(_onPlayerError);
@@ -227,7 +414,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     });
     _networkCompleted = _player.stream.completed.listen((completed) {
-      if (!mounted || _leaving) return;
+      if (!mounted || _leaving || _retrying) return;
       if (!completed) {
         _handledEof = false;
         _cancelAutoplay();
@@ -297,6 +484,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   void _onPlayerError(String message) {
     if (!mounted || _leaving) return;
+    if (_nativeVisible && !_nativeActive && _nativeOpening != null) {
+      _nativeNetworkFailure |= MobileStartupRecovery.networkFailure(message);
+      _nativeFailed = true;
+      return;
+    }
     if (MobileNetworkRecovery.transientFailure(message) &&
         _beginConnectionWait()) {
       return;
@@ -304,6 +496,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (_waitingForConnection) _clearConnectionWait();
 
     final network = MobileStartupRecovery.networkFailure(message);
+    if (_nativeActive &&
+        !network &&
+        MobileStartupRecovery.looksLikeHardwareFailure(message)) {
+      _nativeLost();
+      return;
+    }
     if (_startupRecovery.pending || _retrying) {
       if (!network) return;
       _retryDelay?.cancel();
@@ -395,10 +593,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _openCurrentFile(MobileVideoSource source,
-          {bool startPaused = false}) =>
+          {bool startPaused = false, Duration? resumeAt}) =>
       _player.open(
         Media(source.url.toString(),
-            start: source.engineStart, httpHeaders: widget.api.mediaHeaders),
+            start: resumeAt ?? source.engineStart,
+            httpHeaders: widget.api.mediaHeaders),
         play: !_background && !startPaused,
       );
 
@@ -561,14 +760,37 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         );
       }
       if (!mounted || _leaving) return;
-      if (_eligibleForStartupRecovery) _startupClock.start();
       final restoreEpisodeTracks = !widget.hdr10Trial && !_episodeTracks.empty;
-      _openingFile =
-          _openCurrentFile(source, startPaused: restoreEpisodeTracks);
-      await _openingFile;
-      if (restoreEpisodeTracks && mounted && !_leaving) {
-        await _restoreEpisodeTracks();
-        if (mounted && !_leaving && !_background) await _player.play();
+      var nativeReady = false;
+      if (!widget.hdr10Trial &&
+          !_background &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          native is NativePlayer &&
+          canTryNativeHdr(delivery: source.delivery, tracks: plan.tracks)) {
+        _nativeOpening = _tryNative(source, native, restoreEpisodeTracks);
+        nativeReady = await _nativeOpening!;
+        if (!mounted || _leaving) return;
+        if (!nativeReady) {
+          if (!await (_nativeHdr?.detach() ?? Future.value(true))) {
+            throw const JellyfinApiException('无法安全切换原生显示，请返回后重开。');
+          }
+          if (_nativeNetworkFailure) {
+            throw const JellyfinApiException('无法读取视频，请检查服务器连接或登录状态。');
+          }
+        }
+      }
+      if (!nativeReady) {
+        await _prepareTexture();
+        if (!mounted || _leaving) return;
+        if (_eligibleForStartupRecovery) _startupClock.start();
+        _openingFile =
+            _openCurrentFile(source, startPaused: restoreEpisodeTracks);
+        await _openingFile;
+        if (restoreEpisodeTracks && mounted && !_leaving) {
+          await _restoreEpisodeTracks();
+          if (mounted && !_leaving && !_background) await _player.play();
+        }
       }
       if (!mounted || _leaving) return;
       setState(() => _opened = true);
@@ -604,7 +826,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (_pip case final pip?) {
       pip.lifecycle(state);
     } else if (state == AppLifecycleState.resumed) {
-      _background = false;
+      _returnToForeground();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
@@ -645,8 +867,25 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     return report;
   }
 
+  Future<void> _disposePlayback() async {
+    if (_nativeOpening != null) {
+      await _nativeOpening?.catchError((Object _) => false);
+      await _nativeFallback?.catchError((Object _) {});
+      await _nativeHdr?.detach();
+    }
+    try {
+      await _player.dispose();
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
+    _disposeStarted = true;
+    final pending = _nativeSurface;
+    if (pending != null && !pending.isCompleted) pending.complete(null);
+    if (_nativeColorFullscreen) {
+      unawaited(_syncDisplayChrome().catchError((Object _) {}));
+    }
     WidgetsBinding.instance.removeObserver(this);
     _pip?.dispose();
     unawaited(_errors.cancel());
@@ -658,7 +897,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     unawaited(_playing.cancel());
     unawaited(_finish());
     _secondary?.dispose();
-    unawaited(_player.dispose());
+    unawaited(_disposePlayback());
     super.dispose();
   }
 
@@ -709,7 +948,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
 
     final plan = _plan;
-    final hdr = MobileHdrDiagnostics.read(plan: plan, property: property);
+    final hdr = MobileHdrDiagnostics.read(
+      plan: plan,
+      property: property,
+      surface: _nativeActive && !_nativeFailed
+          ? MobileHdrSurfacePath.nativeDirect
+          : MobileHdrSurfacePath.flutterTexture,
+    );
     final audio = MobileAudioDiagnostics.read(
       property: property,
       currentTrackCodec: state.track.audio.codec,
@@ -924,10 +1169,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           surface == null ||
           !surface.mounted ||
           ModalRoute.of(surface)?.isCurrent != true ||
-          isFullscreen(surface)) {
+          _fullscreen(surface)) {
         return;
       }
-      unawaited(enterFullscreen(surface).catchError((Object _) {}));
+      unawaited(_enterVideoFullscreen(surface).catchError((Object _) {}));
     });
   }
 
@@ -939,10 +1184,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return;
     }
     _advancing = true;
-    final keepFullscreen = isFullscreen(surface);
+    final keepFullscreen = _fullscreen(surface);
     _cancelAutoplay();
     try {
-      if (keepFullscreen) await exitFullscreen(surface);
+      if (keepFullscreen) await _exitVideoFullscreen(surface);
     } catch (_) {
       _advancing = false;
       return;
@@ -1056,99 +1301,106 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         },
       );
 
+  Widget _playbackControls(BuildContext surface) {
+    _playbackSurface = surface;
+    Widget controls(bool compact) => Stack(fit: StackFit.expand, children: [
+          MobileVideoChrome(
+            player: _player,
+            title: widget.item.name,
+            eyebrow: widget.hdr10Trial
+                ? 'HDR10 原片试播 · 屏幕输出未验证'
+                : widget.item.type == 'Episode'
+                    ? [widget.item.seriesName, widget.item.subtitle]
+                        .whereType<String>()
+                        .join('  ·  ')
+                    : widget.item.subtitle,
+            ready: _canUseTools,
+            fullscreen: _fullscreen(surface),
+            pictureInPicture: compact,
+            gestureLevels: _gestureLevels,
+            gestureCurrent: _gestureLevels == null
+                ? null
+                : () =>
+                    _gesturesCurrent &&
+                    surface.mounted &&
+                    ModalRoute.of(surface)?.isCurrent == true,
+            enterPictureInPicture: !_nativeVisible &&
+                    _pipSupported &&
+                    _canUseTools &&
+                    _startupRecovery.decoded
+                ? () => unawaited(_enterPip(surface))
+                : null,
+            back: () {
+              if (_fullscreen(surface)) {
+                unawaited(_exitVideoFullscreen(surface));
+              } else {
+                unawaited(Navigator.of(surface).maybePop());
+              }
+            },
+            toggleFullscreen: () => _toggleVideoFullscreen(surface),
+            activeSegment: _activeSegment,
+            secondaryText: _secondary?.text,
+            loadPreview: _originalTimeline ? _loadTrickplay : null,
+            tools: [
+              if (!widget.hdr10Trial &&
+                  widget.item.seriesId?.isNotEmpty == true)
+                IconButton(
+                  tooltip: '选集',
+                  icon: const Icon(Icons.playlist_play_rounded),
+                  onPressed: () => unawaited(_chooseEpisode(surface)),
+                ),
+              _trackButton(MobileTrackKind.audio),
+              _trackButton(MobileTrackKind.subtitle),
+              _optionsButton(),
+            ],
+          ),
+          if (_nextEpisode case final next? when !compact)
+            MobileNextEpisodeOverlay(
+              next: next,
+              seconds: _nextSeconds,
+              playNow: () => unawaited(_advanceEpisode(surface, next)),
+              cancel: _cancelAutoplay,
+            ),
+        ]);
+    final compact = _pip?.compact;
+    return compact == null
+        ? controls(false)
+        : ValueListenableBuilder<bool>(
+            valueListenable: compact,
+            builder: (_, small, __) => controls(small),
+          );
+  }
+
   @override
   Widget build(BuildContext context) => MobilePlaybackExit(
         finish: _leave,
+        intercept: () {
+          if (!_nativeColorFullscreen) return false;
+          unawaited(_setNativeFullscreen(false).catchError((Object _) {}));
+          return true;
+        },
         child: Scaffold(
           backgroundColor: Colors.black,
           body: Stack(
             fit: StackFit.expand,
             children: [
-              Video(
-                controller: _video,
-                fit: BoxFit.contain,
-                // The route pauses ordinary backgrounding. MediaKit's default
-                // observer cannot distinguish a visible Android PiP window.
-                pauseUponEnteringBackgroundMode: false,
-                subtitleViewConfiguration:
-                    const SubtitleViewConfiguration(visible: false),
-                controls: (_) => Builder(
-                  builder: (surface) {
-                    _playbackSurface = surface;
-                    Widget controls(bool compact) =>
-                        Stack(fit: StackFit.expand, children: [
-                          MobileVideoChrome(
-                            player: _player,
-                            title: widget.item.name,
-                            eyebrow: widget.hdr10Trial
-                                ? 'HDR10 原片试播 · 屏幕输出未验证'
-                                : widget.item.type == 'Episode'
-                                    ? [
-                                        widget.item.seriesName,
-                                        widget.item.subtitle
-                                      ].whereType<String>().join('  ·  ')
-                                    : widget.item.subtitle,
-                            ready: _canUseTools,
-                            fullscreen: isFullscreen(surface),
-                            pictureInPicture: compact,
-                            gestureLevels: _gestureLevels,
-                            gestureCurrent: _gestureLevels == null
-                                ? null
-                                : () =>
-                                    _gesturesCurrent &&
-                                    surface.mounted &&
-                                    ModalRoute.of(surface)?.isCurrent == true,
-                            enterPictureInPicture: _pipSupported &&
-                                    _canUseTools &&
-                                    _startupRecovery.decoded
-                                ? () => unawaited(_enterPip(surface))
-                                : null,
-                            back: () {
-                              if (isFullscreen(surface)) {
-                                unawaited(exitFullscreen(surface));
-                              } else {
-                                unawaited(Navigator.of(surface).maybePop());
-                              }
-                            },
-                            toggleFullscreen: () =>
-                                unawaited(toggleFullscreen(surface)),
-                            activeSegment: _activeSegment,
-                            secondaryText: _secondary?.text,
-                            loadPreview:
-                                _originalTimeline ? _loadTrickplay : null,
-                            tools: [
-                              if (!widget.hdr10Trial &&
-                                  widget.item.seriesId?.isNotEmpty == true)
-                                IconButton(
-                                  tooltip: '选集',
-                                  icon: const Icon(Icons.playlist_play_rounded),
-                                  onPressed: () =>
-                                      unawaited(_chooseEpisode(surface)),
-                                ),
-                              _trackButton(MobileTrackKind.audio),
-                              _trackButton(MobileTrackKind.subtitle),
-                              _optionsButton(),
-                            ],
-                          ),
-                          if (_nextEpisode case final next? when !compact)
-                            MobileNextEpisodeOverlay(
-                              next: next,
-                              seconds: _nextSeconds,
-                              playNow: () =>
-                                  unawaited(_advanceEpisode(surface, next)),
-                              cancel: _cancelAutoplay,
-                            ),
-                        ]);
-                    final compact = _pip?.compact;
-                    return compact == null
-                        ? controls(false)
-                        : ValueListenableBuilder<bool>(
-                            valueListenable: compact,
-                            builder: (_, small, __) => controls(small),
-                          );
-                  },
+              if (_nativeVisible) ...[
+                MobileNativeHdrView(
+                  aspect: _nativeAspect,
+                  onReady: _nativeViewReady,
                 ),
-              ),
+                Builder(builder: _playbackControls),
+              ] else if (_video case final video?)
+                Video(
+                  controller: video,
+                  fit: BoxFit.contain,
+                  pauseUponEnteringBackgroundMode: false,
+                  subtitleViewConfiguration:
+                      const SubtitleViewConfiguration(visible: false),
+                  controls: (_) => Builder(builder: _playbackControls),
+                )
+              else
+                Builder(builder: _playbackControls),
               if ((!_opened || _retrying || _startupRecovery.pending) &&
                   _error == null)
                 IgnorePointer(

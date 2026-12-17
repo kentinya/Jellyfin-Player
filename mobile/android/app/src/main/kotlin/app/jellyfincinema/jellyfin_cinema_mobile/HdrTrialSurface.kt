@@ -55,7 +55,7 @@ private class HdrTrialSurface(
     id: Int
 ) : PlatformView, SurfaceHolder.Callback {
     private val channel = MethodChannel(messenger, "app.jellyfincinema/hdr_native_surface/$id")
-    private val view = SurfaceView(context)
+    private val view = SurfaceView(context).apply { keepScreenOn = true }
     private var reference = 0L
     private var destroyed = false
     private var lostLease = false

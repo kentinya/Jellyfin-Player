@@ -14,6 +14,10 @@ import 'package:jellyfin_universal_player/video_segments.dart';
 import 'package:jellyfin_universal_player/video_trickplay.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+// Android's public setSize is unsupported in media_kit_video 2.0.1. Own
+// its source-size updates only while the user opts into viewport scaling.
+// ignore: implementation_imports
+import 'package:media_kit_video/src/video_controller/android_video_controller/real.dart';
 
 import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
@@ -22,6 +26,7 @@ import 'mobile_media3_subtitles.dart';
 import 'mobile_advanced_audio.dart';
 import 'mobile_lan_http.dart';
 import 'mobile_playback_session.dart';
+import 'mobile_picture_quality.dart';
 import 'mobile_playback_visibility.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
@@ -314,6 +319,140 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         if (current()) setState(() => _sdrPending = false);
       }
     }
+  }
+
+  MobilePictureQuality? _picture;
+  Timer? _pictureExtentDebounce;
+  StreamSubscription<VideoParams>? _pausedTextureSizeStream;
+  static const _textureChannel =
+      MethodChannel('com.alexmercerind/media_kit_video');
+
+  bool get _pictureCurrent =>
+      mounted &&
+      _canUseTools &&
+      !_background &&
+      !_nativeVisible &&
+      !_dolbyVisible &&
+      _video != null &&
+      _playback.native != null &&
+      !(_pip?.blocksAutoplay ?? false) &&
+      !widget.hdr10Trial;
+
+  MobilePictureSize? _originalTextureSize() {
+    final params = _player.state.videoParams;
+    var width = params.dw ?? params.w ?? 0;
+    var height = params.dh ?? params.h ?? 0;
+    if (((params.rotate ?? 0) % 180).abs() == 90) {
+      (width, height) = (height, width);
+    }
+    return width > 0 && height > 0 ? (width: width, height: height) : null;
+  }
+
+  MobilePictureSize? _desiredTextureSize() {
+    final surface = _playbackSurface;
+    final original = _originalTextureSize();
+    if (surface == null || !surface.mounted || original == null) return null;
+    final box = surface.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    final dpr = MediaQuery.devicePixelRatioOf(surface);
+    final target = mobilePictureFit(
+      width: box.size.width * dpr,
+      height: box.size.height * dpr,
+      aspect: original.width / original.height,
+    );
+    if (target == null) return null;
+    // Rounding and subpixel letterboxing should not invalidate the Surface.
+    if ((target.width - original.width).abs() <= 2 &&
+        (target.height - original.height).abs() <= 2) {
+      return original;
+    }
+    return target;
+  }
+
+  void _resumeTextureSizing() {
+    final subscription = _pausedTextureSizeStream;
+    _pausedTextureSizeStream = null;
+    subscription?.resume();
+  }
+
+  Future<bool> _resizePictureTexture(MobilePictureSize size) async {
+    final controller = _video;
+    if (!_pictureCurrent || controller == null) return false;
+    final platform = await controller.platform.future;
+    if (!_pictureCurrent ||
+        platform is! AndroidVideoController ||
+        !identical(controller, _video)) {
+      return false;
+    }
+    final original = _originalTextureSize();
+    final live = controller.rect.value;
+    bool matches(Rect? rect) =>
+        rect?.width.round() == size.width &&
+        rect?.height.round() == size.height;
+    if (matches(live) && original == size) {
+      _resumeTextureSizing();
+      return true;
+    }
+    if (_pausedTextureSizeStream == null) {
+      final subscription = platform.videoParamsSubscription;
+      if (subscription == null) return false;
+      subscription.pause();
+      _pausedTextureSizeStream = subscription;
+    }
+    final handle = await _playback.primary.handle;
+    if (!_pictureCurrent || !identical(controller, _video)) return false;
+    if (!matches(live)) {
+      await _textureChannel
+          .invokeMethod<void>('VideoOutputManager.SetSurfaceSize', {
+        'handle': handle.toString(),
+        'width': size.width.toString(),
+        'height': size.height.toString()
+      }).timeout(const Duration(milliseconds: 900));
+    }
+    final native = _playback.native;
+    if (native == null) return false;
+    for (var attempt = 0; attempt < 20 && _pictureCurrent; attempt++) {
+      if (matches(controller.rect.value)) {
+        // The plugin recreates only its WID and keeps the player's source.
+        // Confirm mpv has also rebound to the requested geometry.
+        final observed = await native
+            .getProperty('options/android-surface-size',
+                waitForInitialization: false)
+            .timeout(const Duration(milliseconds: 350));
+        if (observed.trim() == '${size.width}x${size.height}') {
+          if (original == size) _resumeTextureSizing();
+          return true;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    }
+    return false;
+  }
+
+  MobilePictureQuality? _pictureTuning() {
+    final native = _playback.native;
+    if (!_pictureCurrent || native == null) return null;
+    return _picture ??= MobilePictureQuality(
+      current: () => _pictureCurrent && identical(_playback.native, native),
+      read: (key) => native
+          .getProperty(key, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 450)),
+      write: (key, value) => native
+          .setProperty(key, value, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 450)),
+      originalSize: _originalTextureSize,
+      targetSize: _desiredTextureSize,
+      resize: _resizePictureTexture,
+    );
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (_picture?.alignsTexture != true) return;
+    _pictureExtentDebounce?.cancel();
+    _pictureExtentDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (_pictureCurrent) unawaited(_picture?.updateViewport());
+    });
   }
 
   double get _nativeAspect {
@@ -1389,6 +1528,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _mpvDirectAudio?.close();
     _cancelAutoplay(rebuild: false);
     _networkWaitDeadline?.cancel();
+    _pictureExtentDebounce?.cancel();
     _retryDelay?.cancel();
     _retryDeadline?.cancel();
     final plan = _plan;
@@ -1812,6 +1952,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         },
         readChapters: _readChapters,
         readDiagnostics: _readDiagnostics,
+        pictureQuality: _pictureTuning,
         readSmoothness: _readSmoothness,
         setAudioDelay: _setCurrentAudioDelay,
         currentPosition: () => _player.state.position,

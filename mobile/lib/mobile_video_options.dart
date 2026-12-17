@@ -4,6 +4,8 @@ import 'package:jellyfin_universal_player/video_segments.dart';
 
 import 'mobile_diagnostics_panel.dart';
 import 'mobile_player_panel.dart';
+import 'mobile_picture_panel.dart';
+import 'mobile_picture_quality.dart';
 import 'mobile_playback_smoothness.dart';
 
 const mobilePlaybackRates = <double>[.5, .75, 1, 1.25, 1.5, 1.75, 2];
@@ -28,6 +30,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
     this.showSeekPreview,
     this.readSmoothness,
     this.setAudioDelay,
+    this.pictureQuality,
   });
 
   final double Function() readRate;
@@ -40,6 +43,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
   final Future<void> Function(BuildContext)? showSeekPreview;
   final Future<MobilePlaybackSmoothness?> Function()? readSmoothness;
   final Future<bool> Function(int)? setAudioDelay;
+  final MobilePictureQuality? Function()? pictureQuality;
 
   Widget _option(IconData icon, String name, VoidCallback select,
           [String? value]) =>
@@ -88,6 +92,8 @@ class MobileVideoOptionsButton extends StatelessWidget {
                 if (segment != null)
                   _option(Icons.skip_next_rounded, segment.label,
                       () => nav.pop('skip'), mobilePlaybackClock(segment.end)),
+                if (pictureQuality != null)
+                  _option(Icons.tune_rounded, '画质', () => nav.pop('picture')),
                 _option(Icons.info_outline_rounded, '播放诊断',
                     () => nav.pop('diagnostics')),
                 if (readSmoothness != null)
@@ -184,6 +190,14 @@ class MobileVideoOptionsButton extends StatelessWidget {
                   read: readSmoothness!,
                   setDelay: setAudioDelay,
                 ),
+              );
+            } else if (choice == 'picture') {
+              await showMobilePlayerPanel<void>(
+                surface,
+                title: '画质',
+                icon: Icons.tune_rounded,
+                builder: (_) =>
+                    MobilePicturePanel(tuning: pictureQuality?.call()),
               );
             } else if (choice == 'diagnostics') {
               await showMobileDiagnostics(surface, read: readDiagnostics);

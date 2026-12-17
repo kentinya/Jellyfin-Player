@@ -1,0 +1,17 @@
+name: Compare Windows native HTTPS playback
+on:
+  push:
+    branches: [verify/windows-https-stream]
+permissions:
+  contents: read
+jobs:
+  https:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare pinned libmpv builds with HTTPS, 302, and public CA trust
+        shell: pwsh
+        run: python tool/smoke_windows_https_pair.py

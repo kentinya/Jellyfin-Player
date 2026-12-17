@@ -12,6 +12,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'mobile_device_audio.dart';
+import 'mobile_hdr_diagnostics.dart';
 import 'mobile_episode_picker.dart';
 import 'mobile_playback_exit.dart';
 import 'mobile_source_policy.dart';
@@ -261,6 +262,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     }
 
+    final plan = _plan;
+    final hdr = MobileHdrDiagnostics.read(plan: plan, property: property);
     final properties = await Future.wait([
       property('hwdec-current'),
       property('current-vo'),
@@ -270,6 +273,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       property('audio-out-params/channels'),
       property('audio-out-params/samplerate'),
     ]);
+    final colour = await hdr;
+    if (!_canUseTools || !identical(plan, _plan)) return const {};
     final drops = int.tryParse(properties[2] ?? '');
     final cache = double.tryParse(properties[3] ?? '');
     final w = video.w;
@@ -286,6 +291,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '音频输出采样率': properties[6] == null ? unknown : '${properties[6]} Hz',
       '当前硬解': properties[0] == 'no' ? '未使用' : properties[0] ?? unknown,
       '当前渲染器': properties[1] ?? unknown,
+      ...colour.rows,
       '渲染丢帧': drops != null && drops >= 0 ? '$drops' : unknown,
       '前向缓存': cache != null && cache.isFinite && cache >= 0
           ? '${cache.toStringAsFixed(1)} 秒'

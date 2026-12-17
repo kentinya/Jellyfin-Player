@@ -4,6 +4,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.view.Display
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -33,6 +34,23 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+    @Suppress("DEPRECATION")
+    private fun displayHdrSnapshot(): Map<String, Any>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
+        // Prefer the display the playback activity is actually attached to,
+        // not an arbitrary external screen or the device's default display.
+        val active: Display = window.decorView.display ?: return null
+        val modeSpecific = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val types = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            active.mode.supportedHdrTypes
+        } else {
+            active.hdrCapabilities?.supportedHdrTypes ?: return null
+        }
+        // Capability only. Android does not expose mpv's current HDR output
+        // through this API and we do not change the Window color mode.
+        return mapOf("types" to types.toList(), "modeSpecific" to modeSpecific)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(
@@ -40,6 +58,13 @@ class MainActivity : FlutterActivity() {
             "app.jellyfincinema/android_video_capabilities"
         ).setMethodCallHandler { call, result ->
             val method = call.method
+            if (method == "displayHdrSnapshot") {
+                runCatching { displayHdrSnapshot() }.fold(
+                    onSuccess = { result.success(it) },
+                    onFailure = { result.error("display_hdr_failed", "Unable to query active display", null) }
+                )
+                return@setMethodCallHandler
+            }
             if (method !in setOf("hevcProfiles", "supportsHevc", "extraVideoModes", "supportsExtraVideo")) {
                 result.notImplemented()
                 return@setMethodCallHandler

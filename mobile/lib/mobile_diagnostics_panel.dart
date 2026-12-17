@@ -36,7 +36,24 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
       '渲染丢帧',
       '播放速度',
     ],
-    '音频': ['音频编码', '音频输出格式', '音频输出声道', '音频输出采样率'],
+    '音频': [
+      '当前送入的音轨编码',
+      '原片可选音轨（Jellyfin）',
+      '播放器音频输出（mpv）',
+      '实际输出设备',
+      '安卓已连接输出',
+      '设备声明的压缩格式',
+      '音频输出后端',
+      'PCM 样本格式',
+      'PCM 输出声道',
+      'PCM 输出采样率',
+      '码流载波采样率',
+      '接收端解码',
+      '音频编码',
+      '音频输出格式',
+      '音频输出声道',
+      '音频输出采样率',
+    ],
     '色彩': [
       '原片动态范围（Jellyfin）',
       '解码后色彩（mpv）',
@@ -181,7 +198,14 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
           ),
           const SizedBox(height: 8),
           _line('视频', _summary(data, ['内核解码尺寸', '视频编码'])),
-          _line('音频', _summary(data, ['音频编码', '音频输出声道'])),
+          _line(
+            '音频',
+            _summary(
+                data,
+                data.containsKey('当前送入的音轨编码')
+                    ? ['当前送入的音轨编码', '播放器音频输出（mpv）']
+                    : ['音频编码', '音频输出声道']),
+          ),
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 7),
             child: Divider(height: 1, thickness: 1, color: Color(0x2bffffff)),

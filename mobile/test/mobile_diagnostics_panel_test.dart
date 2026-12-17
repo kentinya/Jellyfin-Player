@@ -6,9 +6,11 @@ const _data = {
   '协商的送流方式': '原画直放',
   '内核解码尺寸': '3840 × 2160',
   '视频编码': 'HEVC',
-  '音频编码': 'AAC',
-  '音频输出声道': 'stereo',
-  '音频输出采样率': '48000 Hz',
+  '当前送入的音轨编码': 'AAC',
+  '播放器音频输出（mpv）': 'PCM',
+  '实际输出设备': '未确认（未取得当前音频路由）',
+  '安卓已连接输出': '本机扬声器、HDMI',
+  'PCM 输出采样率': '48000 Hz',
   '当前硬解': 'mediacodec',
   '渲染丢帧': '0',
   '原片动态范围（Jellyfin）': 'HDR10',
@@ -62,10 +64,15 @@ void main() {
       expect(find.text('原画直放').hitTestable(), findsOneWidget);
       expect(find.text('3840 × 2160 · HEVC').hitTestable(), findsOneWidget);
       expect(find.text('8.4 秒').hitTestable(), findsOneWidget);
+      expect(find.text('AAC · PCM').hitTestable(), findsOneWidget);
       expect(find.text('64 MiB'), findsNothing);
       expect(find.text('未确认（未取得安卓显示链路状态）'), findsNothing);
       await tester.tap(find.text('查看详情'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('音频'));
+      await tester.pumpAndSettle();
+      expect(find.text('未确认（未取得当前音频路由）'), findsOneWidget);
+      expect(find.text('本机扬声器、HDMI'), findsOneWidget);
       await tester.tap(find.text('色彩'));
       await tester.pumpAndSettle();
       final detailsScroll = find.descendant(

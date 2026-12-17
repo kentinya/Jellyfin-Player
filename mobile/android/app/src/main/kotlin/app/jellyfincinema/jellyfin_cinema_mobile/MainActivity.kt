@@ -2,6 +2,9 @@ package app.jellyfincinema.jellyfin_cinema_mobile
 
 import android.app.ActivityManager
 import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -67,6 +70,42 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // Inventory only. The OpenSL ES playback object is owned by libmpv;
+    // getDevices() doesn't identify the route used by that output.
+    private fun audioOutputsSnapshot(): List<Map<String, Any>> {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        return audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { device ->
+            val type = when (device.type) {
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> "speaker"
+                AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "headphones"
+                AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL -> "line"
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                AudioDeviceInfo.TYPE_BLE_BROADCAST, AudioDeviceInfo.TYPE_HEARING_AID -> "bluetooth"
+                AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY,
+                AudioDeviceInfo.TYPE_USB_HEADSET -> "usb"
+                AudioDeviceInfo.TYPE_HDMI -> "hdmi"
+                AudioDeviceInfo.TYPE_HDMI_ARC -> "arc"
+                AudioDeviceInfo.TYPE_HDMI_EARC -> "earc"
+                else -> "other"
+            }
+            val encodings = device.encodings.mapNotNull { encoding ->
+                when (encoding) {
+                    AudioFormat.ENCODING_AC3 -> "ac3"
+                    AudioFormat.ENCODING_E_AC3 -> "eac3"
+                    AudioFormat.ENCODING_E_AC3_JOC -> "eac3-joc"
+                    AudioFormat.ENCODING_AC4 -> "ac4"
+                    AudioFormat.ENCODING_DOLBY_TRUEHD -> "truehd"
+                    AudioFormat.ENCODING_DTS -> "dts"
+                    AudioFormat.ENCODING_DTS_HD -> "dtshd"
+                    else -> null
+                }
+            }.distinct()
+            mapOf("type" to type, "encodings" to encodings)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(
@@ -74,6 +113,13 @@ class MainActivity : FlutterActivity() {
             "app.jellyfincinema/android_video_capabilities"
         ).setMethodCallHandler { call, result ->
             val method = call.method
+            if (method == "audioOutputsSnapshot") {
+                runCatching { audioOutputsSnapshot() }.fold(
+                    onSuccess = { result.success(it) },
+                    onFailure = { result.error("audio_outputs_failed", "Unable to query audio outputs", null) }
+                )
+                return@setMethodCallHandler
+            }
             if (method == "videoMemorySnapshot") {
                 runCatching {
                     val manager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager

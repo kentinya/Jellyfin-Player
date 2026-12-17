@@ -12,6 +12,7 @@ import 'package:jellyfin_universal_player/video_trickplay.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_episode_picker.dart';
@@ -283,17 +284,22 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
     final plan = _plan;
     final hdr = MobileHdrDiagnostics.read(plan: plan, property: property);
+    final audio = MobileAudioDiagnostics.read(
+      property: property,
+      currentTrackCodec: state.track.audio.codec,
+      originalTrackCodecs: plan?.tracks
+              .where((track) => track.type == 'Audio')
+              .map((track) => track.codec) ??
+          const [],
+    );
     final properties = await Future.wait([
       property('hwdec-current'),
       property('current-vo'),
       property('frame-drop-count'),
       property('demuxer-cache-duration'),
-      property('audio-out-params/format'),
-      property('audio-out-params/channels'),
-      property('audio-out-params/samplerate'),
       property(MobileVideoCache.property),
     ]);
-    final colour = await hdr;
+    final (colour, audioReadback) = await (hdr, audio).wait;
     if (!_canUseTools || !identical(plan, _plan)) return const {};
     final drops = int.tryParse(properties[2] ?? '');
     final cache = double.tryParse(properties[3] ?? '');
@@ -305,16 +311,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         '服务器请求的原因': source.deliveryReasons.join(' · '),
       '内核解码尺寸': w != null && w > 0 && h != null && h > 0 ? '$w × $h' : unknown,
       '视频编码': state.track.video.codec?.toUpperCase() ?? unknown,
-      '音频编码': state.track.audio.codec?.toUpperCase() ?? unknown,
-      '音频输出格式': properties[4] ?? unknown,
-      '音频输出声道': properties[5] ?? unknown,
-      '音频输出采样率': properties[6] == null ? unknown : '${properties[6]} Hz',
+      ...audioReadback.rows,
       '当前硬解': properties[0] == 'no' ? '未使用' : properties[0] ?? unknown,
       '当前渲染器': properties[1] ?? unknown,
       ...colour.rows,
       '渲染丢帧': drops != null && drops >= 0 ? '$drops' : unknown,
       '视频缓存策略': _videoCache.status,
-      '播放器前向缓存上限': MobileVideoCache.describe(properties[7]),
+      '播放器前向缓存上限': MobileVideoCache.describe(properties[4]),
       '前向缓存': cache != null && cache.isFinite && cache >= 0
           ? '${cache.toStringAsFixed(1)} 秒'
           : unknown,

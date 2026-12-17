@@ -42,10 +42,10 @@ out="$work/corresponding-source"
 mkdir -p "$out" "$root/build/media3-audio/jniLibs/arm64-v8a" "$root/build/media3-audio/assets/licenses"
 "$cxx" -std=c++11 -O2 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden \
   -I"$source" -I"$PWD" -c "$root/android/media3-audio/ffmpeg_jni.cc" -o "$out/ffmpeg_jni.o"
-"$cxx" -shared -static-libstdc++ -Wl,--exclude-libs,ALL,-Bsymbolic,-z,max-page-size=16384 \
+"$cxx" -shared -static-libstdc++ -Wl,--exclude-libs,ALL,-Bsymbolic,-z,max-page-size=16384,-z,defs \
   -Wl,-soname,libffmpegJNI.so -o "$root/build/media3-audio/jniLibs/arm64-v8a/libffmpegJNI.so" \
-  "$out/ffmpeg_jni.o" libswresample/libswresample.a libavcodec/libavcodec.a \
-  libavutil/libavutil.a -llog -landroid -lm
+  "$out/ffmpeg_jni.o" -Wl,--start-group libswresample/libswresample.a libavcodec/libavcodec.a \
+  libavutil/libavutil.a -Wl,--end-group -llog -landroid -lm
 "$tools/llvm-strip" --strip-unneeded "$root/build/media3-audio/jniLibs/arm64-v8a/libffmpegJNI.so"
 
 cp "$source/COPYING.LGPLv2.1" "$root/build/media3-audio/assets/licenses/ffmpeg-LGPL-2.1.txt"

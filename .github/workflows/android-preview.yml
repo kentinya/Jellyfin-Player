@@ -34,16 +34,21 @@ jobs:
       - name: Verify APK and native libraries
         run: |
           python3 - <<'PY'
-          import zipfile
+          import struct, zipfile
           with zipfile.ZipFile('build/app/outputs/flutter-apk/app-debug.apk') as apk:
               assert 'AndroidManifest.xml' in apk.namelist()
               assert 'lib/arm64-v8a/libffmpegJNI.so' in apk.namelist(), 'Missing Media3 software audio decoder'
               assert any(name.endswith('licenses/ffmpeg-LGPL-2.1.txt') for name in apk.namelist())
-              apk.extract('lib/arm64-v8a/libffmpegJNI.so', '/tmp/jfc-apk')
+              data = apk.read('lib/arm64-v8a/libffmpegJNI.so')
+              assert data[:6] == b'\x7fELF\x02\x01' and struct.unpack_from('<H', data, 18)[0] == 183
+              phoff, = struct.unpack_from('<Q', data, 32)
+              entry_size, count = struct.unpack_from('<HH', data, 54)
+              segments = [struct.unpack_from('<IIQQQQQQ', data, phoff + i * entry_size) for i in range(count)]
+              aligns = [s[-1] for s in segments if s[0] == 1]  # PT_LOAD
+              assert aligns and min(aligns) >= 16384, 'FFmpeg JNI must support 16 KiB pages'
               assert any(name.startswith('lib/arm64-v8a/') and '/libmpv.so' in name
                          for name in apk.namelist()), 'Missing ARM64 libmpv'
           PY
-          readelf -lW /tmp/jfc-apk/lib/arm64-v8a/libffmpegJNI.so | awk '/LOAD/ { if ($NF+0 < 16384) exit 1; count++ } END { if (!count) exit 1 }'
           sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:

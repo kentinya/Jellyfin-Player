@@ -1,15 +1,15 @@
-<p align="center"><img src="docs/readme/cover.svg" alt="Jellyfin Cinema · Windows x64" width="100%"></p>
+<p align="center"><img src="docs/readme/cover.svg" alt="Jellyfin Cinema · Windows / Android" width="100%"></p>
 
 <p align="center"><strong>连接自己的 Jellyfin，接着看、接着听。</strong><br>电影、剧集与音乐在同一个客户端。Windows x64 提供安装包，安卓手机和平板提供 ARM64 预览版。</p>
 
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
-| 平台 | 下载 |
+| 你要下载的版本 | 去哪里 |
 | :--- | :--- |
-| **Windows x64 · 已发布版本** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases) · 在 Assets 中选择安装包或便携包 |
-| **Android ARM64 · 预览版** | [Android 构建记录](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml) · 选择一次成功构建，在 Artifacts 下载预览包（需登录 GitHub） |
+| **正式版** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases) · 两端同步版的同一条 Release 会同时列出 Windows x64 安装包、便携包和 Android ARM64 APK。旧版 Release 只有 Windows 资产。 |
+| **Android 开发预览** | [ARM64 预览构建](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml?query=branch%3Aandroid%2Fmobile-preview) · 选成功的一次，在 Artifacts 下载（需登录 GitHub）。 |
 
-安卓预览包不是正式版；调试签名不同的版本可能无法直接覆盖。先保留已安装版本及其本地登录和设置，不建议仅为试用而卸载。
+预览包和正式 APK 可并装。正式版第一次打开需登录自己的服务器，之后同签名版本可覆盖升级；不同调试签名的预览包不一定能相互覆盖。不要为试用先卸载已有预览。
 
 ## 界面一览 · Windows
 
@@ -26,24 +26,27 @@
 
 <img src="docs/readme/music.webp" alt="音乐正在播放页：左侧专辑封面，右侧同步歌词，底部常驻控制栏" width="100%">
 
-<sub>截图由应用画面渲染，使用示例媒体库；示例图片来自 <a href="https://unsplash.com/license">Unsplash</a>。</sub>
+<sub>首页来自当前 Flutter 桌面布局的示例渲染；播放和音乐保留实拍示例。示例图片来自 <a href="https://unsplash.com/license">Unsplash</a>。</sub>
 
 ## 快速上手
 
-1. 在 [Windows 发布列表](https://github.com/kentinya/Jellyfin-Player/releases) 的 **Assets** 下载 Windows x64 安装版（`Setup.exe`），或下载便携版（`portable.zip`）并完整解压后运行。
+1. 在 [发布列表](https://github.com/kentinya/Jellyfin-Player/releases) 的 **Assets** 下载 Windows x64 安装版（`Setup.exe`），或下载便携版（`portable.zip`）并完整解压后运行。Android 用户可安装同一 Release 里的签名 APK；尚无正式 APK 时请按上方链接选择预览。
 2. 打开应用，填写自己的 Jellyfin 服务器地址，例如 `https://jellyfin.example.com`。使用账号密码登录；服务器开启了 **快速连接**，也可以用已登录的设备确认连接码。
 3. 从首页续播，或按服务器的媒体库浏览。Jellyfin Cinema 是客户端，不提供影视或音乐内容。
 
-想校验下载文件？可在 PowerShell 运行 `Get-FileHash .\<文件名> -Algorithm SHA256`，与同一 Release 的 `SHA256SUMS.txt` 对照。
+想校验下载文件？可在 PowerShell 运行 `Get-FileHash .\<文件名> -Algorithm SHA256`，与同一 Release 的 `SHA256SUMS.txt`（Windows）或 `SHA256SUMS-Android.txt` 对照。
 
-## 播放功能
+## 当前代码支持什么
 
-| 功能 | 说明 |
-| :--- | :--- |
-| **视频直放与续播** | 提供原画优先、强制原画和流畅优先；在「播放信息」中查看直放、封装转换或转码等实际播放路径。 |
-| **画质与音频** | 支持 HDR 色调映射、缩放和去色带等画质设置；提供可选的 WASAPI 独占及 HDMI 音频直通。实际输出取决于片源、解码器、Windows 设置和外接设备。 |
-| **追剧与字幕** | 继续观看、下一集、章节和双文本字幕；进度缩略图和手动跳过片头片尾取决于服务端是否提供对应数据。 |
-| **音乐播放** | 应用内常驻底栏、播放队列、随机和循环；有歌词的歌曲可在「正在播放」页阅读，收起后音乐继续播放。 |
+下表描述主分支，不代表旧版安装包已经包含这些功能。
+
+| 场景 | Windows | Android |
+| :--- | :--- | :--- |
+| **片库与登录** | 按 Jellyfin 实际媒体库导航，首页有特色海报、继续观看和最近入库；设备 ID 持久化。 | 适配手机和平板，按实际媒体库浏览，支持搜索、筛选、快速连接和续播。 |
+| **连接恢复** | 断网或 403 保留登录并可重试；401 引导重登；退出会尝试撤销服务端会话。 | 启动先验证已保存会话；401 引导重登，403 或断网保留。可信局域网 HTTP 可记住登录，换网需确认；支持解析到私有 IPv4 的域名和同源 Jellyfin HLS。 |
+| **视频与字幕** | 原画优先、强制原画、流畅优先；转码可同源换音轨/字幕并从当前位置继续；章节、双文本字幕、进度缩略图与手动跳片头片尾。 | libmpv 与 Media3 按设备和片源选择；支持画中画、手势、音轨、外挂及双文本字幕；章节、缩略图和跳片头片尾取决于片源和服务端。 |
+| **画质与音频** | HDR 色调映射、缩放、去色带；可选 WASAPI 独占与 HDMI 直通。硬解、直通和播放偏好可保存。 | 支持适配设备的 HDR / Dolby Vision 播放路径；SDR 屏可对兼容的 HDR 原片本地映射。libmpv 纹理路径可调缩放、色度重建和去色带；兼容 HDMI 路由可尝试直通。 |
+| **音乐** | 独立音量、多碟顺序、队列、随机不重复、歌词和常驻底栏。 | 跨库和回首页不断歌、迷你播放器、歌词、系统媒体控件；临时失焦后可恢复，拔耳机或手动暂停后不会自行恢复。 |
 
 <details>
 <summary><strong>视频快捷键</strong></summary>
@@ -59,9 +62,15 @@
 
 </details>
 
-## 安卓预览版
+## Android 手机和平板
 
-适配手机和平板，支持按实际 Jellyfin 媒体库浏览、续播、音轨和字幕切换，以及画中画。不同设备的解码器、显示器和输出路径不同，不能仅凭片源格式断定实际 HDR 或音频直通结果。
+手机布局用底部导航，平板布局并排显示片库和详情。下图为当前 Flutter 应用用示例片库实际渲染的画面。
+
+| 手机 | 平板 |
+| :---: | :---: |
+| <img src="docs/readme/android-phone-home.webp" alt="安卓版手机首页" width="270"> | <img src="docs/readme/android-tablet-home.webp" alt="安卓版平板双栏首页" width="630"> |
+
+普通视频可用画中画；后台音乐由系统媒体服务承载，不等于保证所有设备灭屏不断流。耳机切换、各机型 HDR/Dolby Vision 面板输出、HDMI 功放直通仍需要对应真机验证。
 
 [安卓构建说明](mobile/README.md) · [桌面功能对照](mobile/DESKTOP_PARITY.md)
 
@@ -81,8 +90,7 @@ powershell -ExecutionPolicy Bypass -File tool/verify_release.ps1
 ```
 
 - 成功后在 `dist/` 查看安装包、便携包和 `SHA256SUMS.txt`。只需要便携包且未安装 Inno Setup 时，可去掉 `-RequireInstaller`。
-- 发布版本标签对应的 GitHub Release 后，[Windows installer build](.github/workflows/windows-build.yml) 会构建该标签、校验并上传 Windows x64 安装包与便携包。普通 push / PR 只执行检查，不上传 Release。
-- 若已发布的 Release 缺少安装包，可从 `main` 手动运行该工作流，并填写准确的 `release_tag`；不会覆盖同名但内容不同的资产。
+- 普通 Windows CI 只构建和验证，不创建 Release。[双平台发布流程](.github/workflows/paired-release.yml) 从同一提交构建签名 APK、Windows 安装包和便携包，核对对应源码与校验值后，在同一 Release 中一起发布；测试或分发门禁未通过时不发布。
 - 新版 Jellyfin 的认证使用 `Authorization: MediaBrowser …`，不依赖旧式 `X-Emby-*` 认证头。仅在服务器启用了对应功能时使用快速连接。
 
 </details>
@@ -92,5 +100,7 @@ powershell -ExecutionPolicy Bypass -File tool/verify_release.ps1
 直放资格由 Jellyfin 服务端、源文件、字幕和设备共同决定。Dolby Vision 的处理路径不代表经过杜比认证，也不保证显示器收到原生 Dolby Vision 信号。
 
 [播放验证矩阵](docs/rc10-playback-validation.md) · [发布检查清单](RELEASE_CHECKLIST.md) · [Windows 运行库来源](docs/windows-runtime-provenance.md) · [第三方许可声明](THIRD_PARTY_NOTICES.md)
+
+[Android 首次签名说明](docs/android-signing.md) · [Android 原生组件声明](mobile/android/ANDROID_NATIVE_NOTICES.md)
 
 项目代码采用 [GPL-3.0-only](LICENSE)。第三方组件保留各自的[许可与声明](LICENSING.md)。

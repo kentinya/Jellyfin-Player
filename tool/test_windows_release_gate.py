@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import unittest
 
 from windows_release_gate import SECTIONS, verify
@@ -41,7 +42,8 @@ class ReleaseGateTest(unittest.TestCase):
 
     def test_real_checklist_shape_matches_minimum_and_still_blocks_upload(self):
         pending = Path("RELEASE_CHECKLIST.md").read_text(encoding="utf-8")
-        pending = pending.replace("Target release: pending", "Target release: v1.2.3")
+        pending = re.sub(r"^Target release: .+$", "Target release: v1.2.3", pending, flags=re.MULTILINE)
+        pending = re.sub(r"^(- \[)[ xX](\])", r"\1 \2", pending, flags=re.MULTILINE)
         with self.assertRaisesRegex(ValueError, "incomplete gates"):
             verify("v1.2.3", pending)
 

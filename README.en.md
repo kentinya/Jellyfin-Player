@@ -1,15 +1,15 @@
-<p align="center"><img src="docs/readme/cover.svg" alt="Jellyfin Cinema for Windows" width="100%"></p>
+<p align="center"><img src="docs/readme/cover.svg" alt="Jellyfin Cinema for Windows and Android" width="100%"></p>
 
 <p align="center"><strong>Pick up where you left off in your Jellyfin library.</strong><br>Browse movies, TV and music in one client. Windows x64 downloads and Android ARM64 previews are available.</p>
 
 <p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
-| Platform | Download |
+| Channel | Download |
 | :--- | :--- |
-| **Windows x64 · Releases** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases). Choose the installer or portable ZIP under Assets. |
-| **Android ARM64 · Preview** | [Android builds](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml). Open a successful run and download the preview under Artifacts (GitHub sign-in required). |
+| **Stable** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases). A paired release includes the Windows x64 installer and portable ZIP plus the Android ARM64 APK in the same Assets list. Older releases are Windows-only. |
+| **Android development preview** | [ARM64 preview builds](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml?query=branch%3Aandroid%2Fmobile-preview). Open a successful run and download the preview under Artifacts (sign-in required). |
 
-Android previews are not stable releases. Debug builds signed with different keys may not install over one another. Keep your existing installation and settings rather than uninstalling just to try a preview.
+The production Android app can coexist with the preview. It needs a first sign-in and upgrades with the same production certificate. Previews signed by different debug keys cannot necessarily overwrite each other; don't uninstall a working build just to test one.
 
 ## Windows screenshots
 
@@ -25,26 +25,42 @@ Android previews are not stable releases. Debug builds signed with different key
 
 <img src="docs/readme/music.webp" alt="Music player with album art and synced lyrics" width="100%">
 
-<sub>Rendered from the app with a sample library. Sample photos are from <a href="https://unsplash.com/license">Unsplash</a>.</sub>
+<sub>The home view is rendered from the current desktop Flutter layout with a sample library. The player and Now Playing captures illustrate the existing controls. Sample photos are from <a href="https://unsplash.com/license">Unsplash</a>.</sub>
 
 ## Getting started
 
-1. Install the Windows x64 release or fully extract its portable ZIP. To verify the download, compare the SHA-256 from PowerShell's `Get-FileHash` with `SHA256SUMS.txt` from the same release.
+1. Install the Windows x64 release or fully extract its portable ZIP. On Android, install the signed ARM64 APK from the same paired release when available. To verify the download, compare the SHA-256 from PowerShell's `Get-FileHash` with `SHA256SUMS.txt` from the same release.
 2. Enter your Jellyfin server address. Sign in with your account, or approve a Quick Connect code from another signed-in device if your server has enabled it.
 3. Pick up from Continue Watching or browse your server's libraries. This client does not host or provide media.
 
-## Playback
+## Current features
 
-- **Video:** Prefer the original, require direct play, or prioritize smooth streaming. Playback Info shows the negotiated path.
-- **Picture and sound:** Windows offers HDR tone mapping, scaling, debanding, optional WASAPI exclusive mode and HDMI passthrough. Actual output depends on the source, decoder, OS and connected hardware; a Dolby Vision source does not prove a native Dolby Vision display signal.
-- **Episodes and subtitles:** Chapters and dual text subtitles are available on compatible paths. Timeline previews and manual intro/outro skipping require server metadata.
-- **Music:** Queue, shuffle, repeat and timed lyrics, with persistent on-screen controls as you browse.
-- **Android preview:** Phone and tablet layouts, video and music, resume, audio and subtitle selection, and picture-in-picture. See the [Android guide](mobile/README.md) and [desktop parity notes](mobile/DESKTOP_PARITY.md) for limitations.
+These features describe the current source, not every older installer.
+
+| Area | Windows | Android |
+| :--- | :--- | :--- |
+| **Library and sign-in** | Jellyfin libraries, Continue Watching, featured titles, and a persistent device ID. | Phone and tablet layouts, actual Jellyfin libraries, search, filters, Quick Connect and resume. |
+| **Session recovery** | Offline/403 failures preserve the session for retry; 401 returns to sign-in. Sign-out attempts server-side token revocation. | Startup verifies the saved session. 403/offline failures can be retried without losing it. Trusted LAN HTTP can remember a session, resolve private IPv4 hostnames and play same-origin Jellyfin HLS; network changes require reconfirmation. |
+| **Video and subtitles** | Original-first, direct-only or smooth modes; server-side audio and subtitle switching resumes at the same position. Chapters, dual text subtitles and Jellyfin timeline/segment tools. | libmpv or Media3 depending on source and device; picture-in-picture, gestures, audio and external/dual text subtitles. Chapters, thumbnails and skip markers depend on metadata. |
+| **Picture and sound** | HDR tone mapping, scaling, debanding, optional WASAPI exclusive mode and HDMI passthrough. Playback preferences persist. | Device-aware HDR/Dolby Vision paths, local HDR-to-SDR mapping for compatible sources, and scaling/chroma/debanding on the libmpv texture path. HDMI passthrough is conditional on the route and track. |
+| **Music** | Independent volume, multi-disc ordering, shuffle without repeats within a cycle, queue, and synced lyrics. | Keep listening across libraries with a mini player and system media controls. Temporary focus loss can resume; unplugging headphones or manual pause does not. |
+
+Actual HDR, HDMI receiver output, headphone switching and background streaming are hardware-dependent and not verified on every device. See the [Android guide](mobile/README.md) and [desktop parity notes](mobile/DESKTOP_PARITY.md).
+
+## Android screenshots
+
+The phone layout uses bottom navigation; tablets have room for a side-by-side layout. Captures are rendered from the current app with a sample library.
+
+| Phone | Tablet |
+| :---: | :---: |
+| <img src="docs/readme/android-phone-home.webp" alt="Android phone home screen" width="270"> | <img src="docs/readme/android-tablet-home.webp" alt="Android tablet split home layout" width="630"> |
 
 ## Development
 
 Flutter powers the UI. Windows playback uses libmpv; the Android preview also has a Media3 playback path. Windows requires the Flutter version pinned in CI and the Visual Studio **Desktop development with C++** workload. Building the installer also requires Inno Setup 6.
 
-[Windows build workflow](.github/workflows/windows-build.yml) · [Android build workflow](.github/workflows/android-preview.yml) · [Changelog](CHANGELOG.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Windows runtime provenance](docs/windows-runtime-provenance.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Paired release workflow](.github/workflows/paired-release.yml) · [Windows build workflow](.github/workflows/windows-build.yml) · [Android build workflow](.github/workflows/android-preview.yml) · [Changelog](CHANGELOG.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Windows runtime provenance](docs/windows-runtime-provenance.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+[Android first signing setup](docs/android-signing.md) · [Android native notices](mobile/android/ANDROID_NATIVE_NOTICES.md)
 
 Project code: [GPL-3.0-only](LICENSE). See [licensing and third-party notices](LICENSING.md).

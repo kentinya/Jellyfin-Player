@@ -6,12 +6,12 @@ on:
         description: Upload candidate packages if binary-distribution gates pass
         type: boolean
         default: false
-      release_tag:
-        description: Add Windows packages to an existing published version tag (for example v1.0.0)
+  workflow_call:
+    inputs:
+      paired_release_tag:
+        description: Stage both Windows packages only for the paired release workflow
         type: string
-        default: ''
-  release:
-    types: [published]
+        required: true
   push:
     branches: [main, fix/jellyfin-modern-auth-header, "refactor/rc9-playback-reporting"]
   pull_request:
@@ -25,7 +25,7 @@ jobs:
   windows:
     runs-on: windows-2025-vs2026
     env:
-      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+      RELEASE_TAG: ${{ inputs.paired_release_tag }}
     steps:
       - name: Validate release target
         if: env.RELEASE_TAG != ''
@@ -36,7 +36,7 @@ jobs:
           }
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify the Windows publication gate
         shell: pwsh
@@ -156,32 +156,31 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 1
-  publish-windows:
-    name: Attach verified Windows assets to GitHub Release
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
-    needs: windows
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    concurrency:
-      group: windows-release-${{ github.event.release.tag_name || inputs.release_tag }}
-      cancel-in-progress: false
+      - name: Stage matched Windows native source
+        if: env.RELEASE_TAG != ''
+        shell: pwsh
+        run: ./tool/stage_windows_native_source.ps1 -Version ($env:RELEASE_TAG.Substring(1))
+      - uses: actions/upload-artifact@v4
+        if: env.RELEASE_TAG != ''
+        with:
+          name: Jellyfin-Cinema-Windows-Native-Source
+          path: dist/windows-native-source/
+          if-no-files-found: error
+          retention-days: 1
+  windows-audited-runtime-candidate:
+    name: Audit alternate Windows libmpv without packaging it
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ format('refs/tags/{0}', github.event.release.tag_name || inputs.release_tag) }}
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-windows-x64
-          path: release-assets
-      - name: Verify and upload missing assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: python3 tool/publish_windows_release.py
+      - name: Verify native source pin and decode synthetic PCM
+        shell: pwsh
+        run: |
+          $env:Path += ';C:\Program Files\7-Zip'
+          python tool/smoke_windows_candidate.py
   jellyfin-live:
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/1.0-validation')
     name: Jellyfin 12.4 live protocol smoke

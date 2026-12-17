@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="236" viewBox="0 0 1200 236" role="img" aria-label="Jellyfin Cinema — Windows Media Player">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="236" viewBox="0 0 1200 236" role="img" aria-label="Jellyfin Cinema — Jellyfin client for Windows and Android">
   <defs>
     <linearGradient id="bg" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
       <stop stop-color="#121522"/><stop offset="1" stop-color="#121c2d"/>
@@ -19,8 +19,8 @@
     <circle cx="989" cy="118" r="112" fill="none" stroke="#a5b0f7" stroke-opacity=".28"/>
     <circle cx="989" cy="118" r="81" fill="#21283e" stroke="url(#line)" stroke-width="2.1"/>
     <path d="M975 90q-6-3-6 4v48q0 7 6 4l42-24q6-4 0-8z" fill="url(#line)"/>
-    <rect x="57" y="38" width="106" height="24" rx="12" fill="#20304b" stroke="#45638b"/>
-    <text x="110" y="54" text-anchor="middle" fill="#c7ddff" font-family="system-ui,sans-serif" font-size="11" font-weight="650" letter-spacing="1">WINDOWS x64</text>
+    <rect x="57" y="38" width="196" height="24" rx="12" fill="#20304b" stroke="#45638b"/>
+    <text x="155" y="54" text-anchor="middle" fill="#c7ddff" font-family="system-ui,sans-serif" font-size="11" font-weight="650" letter-spacing="1">WINDOWS  ·  ANDROID</text>
     <text x="55" y="134" fill="#f4f7fd" font-family="system-ui,sans-serif" font-size="61" font-weight="750" letter-spacing="-2">Jellyfin Cinema</text>
     <text x="59" y="178" fill="#b3c2d9" font-family="system-ui,sans-serif" font-size="20" font-weight="450">Movies, series and music from your Jellyfin server.</text>
     <path d="M60 203h58" stroke="url(#line)" stroke-width="3" stroke-linecap="round"/>

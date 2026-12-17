@@ -1,4 +1,4 @@
-<!-- Maintainers: name the release "Jellyfin Cinema <version> · <platform> · <channel>".
+<!-- Maintainers: name the release "Jellyfin Cinema <version> · Windows + Android".
 Replace all placeholders and remove N/A lines. Link only published assets.
 A preview must be marked pre-release. Verify stable release gates first. -->
 
@@ -6,10 +6,11 @@ A preview must be marked pre-release. Verify stable release gates first. -->
 
 ## 下载
 
-**<平台与架构> · <正式版或预览版>**
+**Windows x64 / Android ARM64**
 
-- **安装包：** <完整资产名和链接>
-- **便携包／校验值：** <有对应资产才保留此行>
+- **Windows：** <同版本安装包、便携包与校验值>
+- **Android：** <同版本正式签名 APK 与校验值>
+- **对应源码：** <核验过且随同一 Release 上传的两端源码>
 
 ## 本版更新
 
@@ -20,10 +21,11 @@ A preview must be marked pre-release. Verify stable release gates first. -->
 
 ## English
 
-**<Platform and architecture> · <Release or preview>**
+**Windows x64 / Android ARM64**
 
-- **Installer:** <exact asset name and link>
-- **Portable ZIP / checksums:** <include only if published>
+- **Windows:** <matching Setup EXE, portable ZIP and checksums>
+- **Android:** <matching signed APK and checksums>
+- **Corresponding source:** <verified source assets on this exact release>
 
 ### What’s changed
 

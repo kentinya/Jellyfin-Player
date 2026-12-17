@@ -4,6 +4,15 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseSigning = listOf(
+    "ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD",
+    "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD",
+).associateWith(System::getenv)
+val hasReleaseSigning = releaseSigning.values.all { !it.isNullOrBlank() }
+require(hasReleaseSigning || releaseSigning.values.all { it.isNullOrBlank() }) {
+    "Android release signing requires the keystore path, passwords and alias together"
+}
+
 android {
     namespace = "app.jellyfincinema.jellyfin_cinema_mobile"
     compileSdk = flutter.compileSdkVersion
@@ -34,11 +43,33 @@ android {
         assets.srcDir("../../build/media3-audio/assets")
     }
 
+    packaging {
+        // Preserve the inspected ELF bytes so the installed binaries can be
+        // matched directly to the pinned source/recipes in release checks.
+        jniLibs.keepDebugSymbols += setOf(
+            "**/libmpv.so", "**/libmediakitandroidhelper.so", "**/libffmpegJNI.so",
+        )
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) create("production") {
+            storeFile = file(releaseSigning.getValue("ANDROID_KEYSTORE_PATH")!!)
+            storePassword = releaseSigning.getValue("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = releaseSigning.getValue("ANDROID_KEY_ALIAS")
+            keyPassword = releaseSigning.getValue("ANDROID_KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
+        debug {
+            resValue("string", "cinema_app_label", "Jellyfin Cinema 预览")
+        }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Keep the installed preview intact. The separate stable package
+            // upgrades only with this same release key.
+            applicationIdSuffix = ".stable"
+            resValue("string", "cinema_app_label", "Jellyfin Cinema")
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("production")
         }
     }
 }

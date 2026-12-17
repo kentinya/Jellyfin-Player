@@ -1,0 +1,83 @@
+name: Publish Windows and Android together
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: Stable version (vMAJOR.MINOR.PATCH), matching both pubspecs and evidence
+        type: string
+        required: true
+
+concurrency:
+  group: paired-release-${{ inputs.version_tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify that both platforms are cleared
+        env:
+          RELEASE_TAG: ${{ inputs.version_tag }}
+          ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
+        run: |
+          python3 -m unittest discover -s tool -p test_paired_release.py
+          python3 tool/paired_release.py verify
+
+  windows:
+    needs: evidence
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      paired_release_tag: ${{ inputs.version_tag }}
+
+  android:
+    needs: evidence
+    uses: ./.github/workflows/android-preview.yml
+    with:
+      release_tag: ${{ inputs.version_tag }}
+      signer_sha256: ${{ vars.ANDROID_SIGNING_SHA256 }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+  publish:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows-x64
+          path: release-assets/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: Jellyfin-Cinema-Windows-Native-Source
+          path: release-assets/windows-source
+      - uses: actions/download-artifact@v4
+        with:
+          name: Jellyfin-Cinema-Android-ARM64-release
+          path: release-assets/android
+      - name: Verify both signed/package sets and publish a single GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.version_tag }}
+          RELEASE_SHA: ${{ github.sha }}
+          ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
+        run: python3 tool/paired_release.py publish

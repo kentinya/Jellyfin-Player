@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -173,40 +174,35 @@ Future<T?> _showCompactMenu<T>(
   required String title,
   required List<Widget> Function(BuildContext) entries,
 }) {
-  final size = MediaQuery.sizeOf(context);
-  final wide = size.width >= 720 || size.width > size.height;
-  Widget content(BuildContext sheet) => ConstrainedBox(
+  final overlay = Navigator.of(context, rootNavigator: true).overlay;
+  Widget content(BuildContext sheet) => Column(
         key: const ValueKey('mobile-compact-track-menu'),
-        constraints:
-            BoxConstraints(maxHeight: size.height * (wide ? .62 : .46)),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(left: 14, right: 3, top: 2),
-              child: Row(children: [
-                Expanded(
-                  child:
-                      Text(title, style: Theme.of(sheet).textTheme.titleMedium),
-                ),
-                IconButton(
-                  tooltip: '关闭选择面板',
-                  icon: const Icon(Icons.close_rounded, size: 19),
-                  onPressed: () => Navigator.pop(sheet),
-                ),
-              ]),
-            ),
-            Flexible(
-              child: ListView(
-                primary: false,
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(3, 0, 3, 5),
-                children: entries(sheet),
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 14, right: 3, top: 2),
+            child: Row(children: [
+              Expanded(
+                child:
+                    Text(title, style: Theme.of(sheet).textTheme.titleMedium),
               ),
+              IconButton(
+                tooltip: '关闭选择面板',
+                icon: const Icon(Icons.close_rounded, size: 19),
+                onPressed: () => Navigator.pop(sheet),
+              ),
+            ]),
+          ),
+          Flexible(
+            child: ListView(
+              primary: false,
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(3, 0, 3, 5),
+              children: entries(sheet),
             ),
-          ],
-        ),
+          ),
+        ],
       );
   Widget glass(BuildContext sheet, BorderRadius radius, Widget child) {
     final scheme = Theme.of(sheet).colorScheme;
@@ -233,49 +229,62 @@ Future<T?> _showCompactMenu<T>(
     );
   }
 
-  if (!wide) {
-    return showModalBottomSheet<T>(
-      context: context,
-      useRootNavigator: true,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: false,
-      barrierColor: Colors.transparent,
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      builder: (sheet) => glass(
-        sheet,
-        const BorderRadius.vertical(top: Radius.circular(18)),
-        SafeArea(top: false, child: content(sheet)),
-      ),
-    );
-  }
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     barrierColor: Colors.transparent,
-    transitionDuration: const Duration(milliseconds: 145),
+    transitionDuration: const Duration(milliseconds: 135),
     transitionBuilder: (_, animation, __, child) => SlideTransition(
       position: animation.drive(
-        Tween(begin: const Offset(0, .04), end: Offset.zero)
+        Tween(begin: const Offset(0, .012), end: Offset.zero)
             .chain(CurveTween(curve: Curves.easeOut)),
       ),
       child: child,
     ),
-    pageBuilder: (sheet, _, __) => SafeArea(
-      minimum: const EdgeInsets.fromLTRB(14, 8, 24, 94),
-      child: Align(
-        alignment: Alignment.bottomRight,
-        child: glass(
-          sheet,
-          BorderRadius.circular(16),
-          SizedBox(
-            width: (size.width * .31).clamp(245, 308).toDouble(),
-            child: content(sheet),
-          ),
-        ),
-      ),
+    pageBuilder: (sheet, _, __) => LayoutBuilder(
+      builder: (sheet, constraints) {
+        final size = constraints.biggest;
+        final padding = MediaQuery.viewPaddingOf(sheet);
+        final target = context.mounted ? context.findRenderObject() : null;
+        final overlayBox = overlay?.context.findRenderObject();
+        final rect = target is RenderBox && target.attached && target.hasSize
+            ? target.localToGlobal(Offset.zero, ancestor: overlayBox) &
+                target.size
+            : Rect.fromCenter(
+                center: size.center(Offset.zero), width: 0, height: 0);
+        final xMin = padding.left + 12;
+        final xMax = math.max(xMin, size.width - padding.right - 12);
+        final yMin = padding.top + 10;
+        final yMax = math.max(yMin, size.height - padding.bottom - 10);
+        final width = math.min(
+          size.width >= 720 || size.width > size.height ? 270.0 : 242.0,
+          xMax - xMin,
+        );
+        final left = (rect.right + 8 - width).clamp(xMin, xMax - width);
+        // Keep clear of the progress slider directly above the toolbar row.
+        final above = (rect.top - 38).clamp(yMin, yMax);
+        final below = (rect.bottom + 8).clamp(yMin, yMax);
+        final aboveRoom = above - yMin;
+        final belowRoom = yMax - below;
+        final openAbove = aboveRoom >= 176 || aboveRoom >= belowRoom;
+        return Stack(
+          children: [
+            Positioned(
+              left: left,
+              top: openAbove ? null : below,
+              bottom: openAbove ? size.height - above : null,
+              width: width,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: math.min(232.0, openAbove ? aboveRoom : belowRoom),
+                ),
+                child: glass(sheet, BorderRadius.circular(16), content(sheet)),
+              ),
+            ),
+          ],
+        );
+      },
     ),
   );
 }

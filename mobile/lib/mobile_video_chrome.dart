@@ -108,7 +108,13 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
     _timer?.cancel();
     if (!_shown || !_playing || !widget.ready || _scrub != null) return;
     _timer = Timer(widget.hideAfter, () {
-      if (mounted && _scrub == null) setState(() => _shown = false);
+      if (!mounted || _scrub != null) return;
+      if (ModalRoute.isCurrentOf(context) == false) {
+        // Keep the toolbar visible while a menu is anchored to its buttons.
+        _arm();
+        return;
+      }
+      setState(() => _shown = false);
     });
   }
 

@@ -13,17 +13,22 @@ Widget _player({
 }) =>
     MaterialApp(
       home: Scaffold(
-        appBar: AppBar(
-          actions: [
-            for (final kind in MobileTrackKind.values)
-              MobileTrackButton(
-                kind: kind,
-                available: available,
-                selected: selected,
-                selectAudio: audio,
-                selectSubtitle: subtitle,
-              ),
-          ],
+        bottomNavigationBar: SizedBox(
+          height: 78,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              for (final kind in MobileTrackKind.values)
+                MobileTrackButton(
+                  kind: kind,
+                  available: available,
+                  selected: selected,
+                  selectAudio: audio,
+                  selectSubtitle: subtitle,
+                ),
+              const SizedBox(width: 50),
+            ],
+          ),
         ),
       ),
     );
@@ -131,16 +136,18 @@ void main() {
       expect(ModalRoute.of(tester.element(menu))?.barrierColor,
           Colors.transparent);
       expect(bounds.height, lessThan(220));
-      if (size.width > size.height) {
-        expect(bounds.width, lessThan(310));
-        expect(bounds.left, greaterThan(size.width / 2));
-        expect(bounds.bottom, lessThan(size.height - 70));
-      } else {
-        expect(bounds.bottom, size.height);
-      }
+      final trigger = tester.getRect(find.byTooltip('音轨'));
+      expect(bounds.width, lessThan(275));
+      expect(trigger.top - bounds.bottom, inInclusiveRange(35, 46));
+      expect(bounds.left, greaterThanOrEqualTo(12));
+      expect(bounds.right, lessThanOrEqualTo(size.width - 12));
+      expect(trigger.center.dx, inInclusiveRange(bounds.left, bounds.right));
       await tester.tapAt(const Offset(20, 100));
       await tester.pumpAndSettle();
       expect(menu, findsNothing);
+      await _open(tester, '字幕');
+      final subtitleBounds = tester.getRect(menu);
+      expect(subtitleBounds.left, greaterThan(bounds.left));
       expect(tester.takeException(), isNull);
     });
   }

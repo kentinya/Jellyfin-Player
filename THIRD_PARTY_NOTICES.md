@@ -1,41 +1,28 @@
-# Third-party runtime components (Windows x64)
+# Third-party runtime components — Windows x64
 
-Jellyfin Cinema itself is [GPL-3.0-only](LICENSE). The independently built
-`libmpv-2.dll` is LGPL-3.0-or-later. The two Flutter HDR wrappers use MIT, and
-ANGLE retains its BSD terms. The packaged license texts and checksum manifest
-are under `third_party/windows/`; Flutter-generated notices are in
-`data/flutter_assets/NOTICES.Z`.
+The Windows HDR renderer uses [media_kit_hdr 0.1.0](https://pub.dev/packages/media_kit_hdr/versions/0.1.0) and [media_kit_hdr_libs_windows 0.1.0](https://pub.dev/packages/media_kit_hdr_libs_windows/versions/0.1.0). Their wrappers use MIT; the native Windows libmpv binary is separately distributed under GPLv3 according to the Windows package notice. These component terms are independent of the application’s [GPL-3.0-only license](LICENSE).
+
+- [media_kit_hdr MIT text](third_party/windows/media_kit_hdr-MIT.txt)
+- [media_kit_hdr_libs_windows MIT text](third_party/windows/media_kit_hdr_libs_windows-MIT.txt)
+- [GNU GPL version 3 text](third_party/windows/GPL-3.0.txt)
+- [SHA-256 of the packaged native DLLs covered by this notice](third_party/windows/runtime-sha256.txt)
+- The Flutter-generated dependency notices are in `data/flutter_assets/NOTICES.Z`.
 
 ## libmpv and FFmpeg
 
-The Windows runtime uses [libmpv-windows-20261113-2, recipe 1.2.0](https://github.com/immuch360/libmpv-builds/releases/tag/libmpv-windows-20261113-2).
-The x64 archive, actual DLL and corresponding-source archive are independently
-pinned by SHA-256 by the packaging tools. The original BUILDINFO and complete
-license directory from the binary archive accompany the DLL. The archive's
-LGPL v3 text is under `third_party/windows/libmpv/licenses/ffmpeg/COPYING.LGPLv3`.
-This build identifies mpv `0b7ed670f7c353dd3dd4f8ae0fc788a181a15aa6`,
-FFmpeg `5b9a3ad71a4b54979e7afc3a1a4269763c4f41fc`, and build recipe
-`fdf75129fc694b5ca555ce73cffc43bb6943ae13`.
+- Binary: `libmpv-2.dll`, mpv v0.42.0-248-g97f1d5071. The DLL was verified byte-for-byte against [mpv-dev-x86_64-20261204-git-97f1d50712.7z](https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261204/mpv-dev-x86_64-20261204-git-97f1d50712.7z), SHA-256 `eab23d8f7ccdc68e09c12372338a23fee8e279e6f74ddccc5b449cf2919ad201`. This is a binary archive, not a source archive.
+- [mpv source at 97f1d50712d2](https://github.com/mpv-player/mpv/tree/97f1d50712d2f1256a6a99a5031a91ba9804e65b).
+- [FFmpeg source at 2c28a8c9aae2](https://github.com/FFmpeg/FFmpeg/tree/2c28a8c9aae2e2fbcea959c7102922808a835b01). This revision is reported by the bundled DLL and the upstream release's FFmpeg assets.
+- [Exact upstream Windows build recipe at 75033c1e5b20](https://github.com/shinchiro/mpv-winbuild-cmake/tree/75033c1e5b207aee88d0c44a5839331ba64dfb5d), linked by the [upstream binary release](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261204). Its [FFmpeg configuration](https://github.com/shinchiro/mpv-winbuild-cmake/blob/75033c1e5b207aee88d0c44a5839331ba64dfb5d/packages/ffmpeg.cmake) enables GPL and version-3 components.
 
-[Corresponding Source for this exact DLL](https://github.com/immuch360/libmpv-builds/releases/download/libmpv-windows-20261113-2/libmpv-windows-20261113-2-sources.tar.xz)
-must also accompany public release assets; the SHA-256 is
-`7183615e85410957e71a7c3927356019d329591121fdf24fb90f29b8cf4f9073`.
-The application dynamically loads libmpv. To try a rebuilt ABI-compatible library,
-close the app and replace `libmpv-2.dll` alongside the EXE in a writable portable
-copy. Keep a backup of the original DLL. The installer does not require a
-runtime code-signature or hash match for user-supplied replacement libraries.
+The source revisions and recipe above are verified pointers, not a complete Corresponding Source bundle. The [x86_64 build log](https://github.com/shinchiro/mpv-winbuild-cmake/actions/runs/47232390722/job/144702648879) shows cached source checkouts and live updates, including libplacebo. The public release contains binaries, and the workflow's detailed build-log artifact was retained for one day. The exact source checkout snapshot, including linked libraries and patches, is not part of the public release. See [the provenance review](https://github.com/kentinya/Jellyfin-Player/blob/main/docs/windows-runtime-provenance.md) in the repository.
 
-## ANGLE
+## ANGLE archive
 
-`libEGL.dll` and `libGLESv2.dll` are the exact files from the pinned
-[ANGLE v1.0.1 archive](https://github.com/alexmercerind/flutter-windows-ANGLE-OpenGL-ES/releases/tag/v1.0.1).
-They identify ANGLE 2.1.18844 at
-[2693b03eba82](https://github.com/google/angle/tree/2693b03eba82a424a19febaacaab4115a45b7682).
-See `third_party/windows/ANGLE-BSD-3-Clause.txt`.
-The app does not package an app-local Microsoft D3D compiler, SwiftShader,
-Vulkan loader, or standalone zlib DLL. This does not remove licenses for
-libraries linked inside libmpv. Windows provides its own D3D compiler where
-available.
+The pinned [ANGLE v1.0.1 release](https://github.com/alexmercerind/flutter-windows-ANGLE-OpenGL-ES/releases/tag/v1.0.1) supplies `libEGL.dll`, `libGLESv2.dll`, `d3dcompiler_47.dll`, `vk_swiftshader.dll`, `vulkan-1.dll` and `zlib.dll`. These files were verified byte-for-byte against that archive (SHA-256 `cc5911bb15d596fd5a2b362613ad35b7093b427117269a7359054a65746a5f9a`). The archive itself contains no standalone license files.
 
-This replaces the package notice for this candidate only. It does not provide
-corresponding source for any historical shinchiro-based package.
+- `libEGL.dll` and `libGLESv2.dll` report ANGLE 2.1.18844 and Git hash `2693b03eba82` in their embedded version information. [ANGLE source at the reported revision](https://github.com/google/angle/tree/2693b03eba82a424a19febaacaab4115a45b7682) · [ANGLE license text](third_party/windows/ANGLE-BSD-3-Clause.txt).
+- `zlib.dll` contains the version string 1.2.12. [zlib license text from the zlib revision pinned by that ANGLE source](third_party/windows/zlib-1.2.12.txt). The zlib version string does not independently prove its exact source revision.
+- The ANGLE source's dependency file identifies candidate SwiftShader and Vulkan-Loader revisions. That is not proof those separate DLLs were built from those revisions. The available Microsoft DLL reports 10.0.20348.1. The SDK redistributable copy and terms for the exact file still need verification. The wrapper's MIT license does not cover the archive.
+
+Dolby Vision is a trademark of Dolby Laboratories; this application is not Dolby-certified.

@@ -365,7 +365,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _applyPrimarySubtitle(SubtitleTrack track) async {
     if (!_playback.usingAlternate) await _secondary?.resetBeforePrimaryChange();
-    if (_canUseTools) await _player.setSubtitleTrack(track);
+    if (_canUseTools) {
+      _media3Subtitles?.clearPrimaryLocal();
+      await _player.setSubtitleTrack(track);
+    }
   }
 
   late final _report = VideoPlaybackReporting(
@@ -1551,6 +1554,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             : null,
         serverSubtitles: _externalSubtitles,
         activeServerSubtitle: () => _subtitles.external,
+        activeLocalSubtitle: () => _media3Subtitles?.primaryLocal,
+        pickLocalSubtitle: _media3Subtitles == null
+            ? null
+            : () async {
+                final controller = _media3Subtitles;
+                if (controller != null) {
+                  await _subtitles.useLocal(
+                      () => controller.pickLocal(secondary: false));
+                }
+              },
         selectServerSubtitle: (subtitle) async {
           await _subtitles.useServer(subtitle, widget.api.downloadSubtitle);
           if (mounted && !_leaving && _subtitles.external == subtitle) {

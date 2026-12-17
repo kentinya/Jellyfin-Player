@@ -23,6 +23,8 @@ class MobileTrackButton extends StatelessWidget {
     this.serverSubtitles,
     this.activeServerSubtitle,
     this.selectServerSubtitle,
+    this.pickLocalSubtitle,
+    this.activeLocalSubtitle,
     this.secondary,
   });
 
@@ -34,8 +36,11 @@ class MobileTrackButton extends StatelessWidget {
   final List<ExternalSubtitle> Function()? serverSubtitles;
   final ExternalSubtitle? Function()? activeServerSubtitle;
   final Future<void> Function(ExternalSubtitle)? selectServerSubtitle;
+  final Future<void> Function()? pickLocalSubtitle;
+  final String? Function()? activeLocalSubtitle;
   final MobileSecondarySelector? secondary;
   static const _secondMenu = ValueKey('secondary-menu');
+  static const _localPicker = ValueKey('local-subtitle-picker');
 
   bool get _audioMenu => kind == MobileTrackKind.audio;
   String get _label => _audioMenu ? '音轨' : '字幕';
@@ -49,7 +54,8 @@ class MobileTrackButton extends StatelessWidget {
     final subtitles = _subtitles(tracks);
     final external = serverSubtitles?.call() ?? const [];
     final activeExternal = activeServerSubtitle?.call();
-    final subtitleExternalActive = activeExternal != null;
+    final local = activeLocalSubtitle?.call();
+    final subtitleExternalActive = activeExternal != null || local != null;
     final result = await _showCompactMenu<Object>(
       context,
       title: _label,
@@ -99,6 +105,9 @@ class MobileTrackButton extends StatelessWidget {
                         codec: track.codec, isDefault: track.isDefault == true),
                   ),
               ],
+              if (pickLocalSubtitle != null)
+                _option(sheet, _localPicker, '选择本地字幕', local != null,
+                    details: local ?? ''),
               if (external.isNotEmpty && selectServerSubtitle != null) ...[
                 const Divider(height: 12),
                 Padding(
@@ -116,6 +125,8 @@ class MobileTrackButton extends StatelessWidget {
     try {
       if (result == _secondMenu && context.mounted) {
         await _chooseSecondary(context);
+      } else if (!_audioMenu && result == _localPicker) {
+        await pickLocalSubtitle?.call();
       } else if (_audioMenu &&
           result is AudioTrack &&
           (result.id == 'auto' || _audio(available()).contains(result))) {
@@ -154,8 +165,13 @@ class MobileTrackButton extends StatelessWidget {
       context,
       title: '第二条字幕',
       entries: (sheet) => [
-        _option(sheet, 'no', '关闭第二条字幕',
-            options.activeId == 'no' && options.activeExternal == null),
+        _option(
+            sheet,
+            'no',
+            '关闭第二条字幕',
+            options.activeId == 'no' &&
+                options.activeExternal == null &&
+                options.activeLocal == null),
         if (options.tracks.isEmpty && options.external.isEmpty)
           const ListTile(dense: true, title: Text('没有其他可用的文本字幕')),
         for (final (index, track) in options.tracks.indexed)
@@ -169,6 +185,9 @@ class MobileTrackButton extends StatelessWidget {
             options.activeId == track.id,
             details: trackDetails(codec: track.codec, isDefault: false),
           ),
+        if (options.localPicker)
+          _option(sheet, _localPicker, '选择本地字幕', options.activeLocal != null,
+              details: options.activeLocal ?? ''),
         if (options.external.isNotEmpty) ...[
           const Divider(height: 12),
           Padding(
@@ -182,6 +201,10 @@ class MobileTrackButton extends StatelessWidget {
       ],
     );
     if (choice == null) return;
+    if (choice == _localPicker) {
+      await controller.selectLocal(); // Cancelling the system picker is normal.
+      return;
+    }
     final applied = choice is ExternalSubtitle
         ? await controller.selectExternal(choice)
         : await controller.select(choice as String);

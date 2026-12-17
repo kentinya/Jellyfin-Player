@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 import 'mobile_dolby_engine.dart';
@@ -31,7 +32,9 @@ class MobileMedia3Subtitles extends MobileSecondarySelector {
   final ExternalSubtitle? Function() primaryExternal;
   final Future<String> Function(ExternalSubtitle) download;
   ExternalSubtitle? _external;
-  int _revision = 0;
+  String? primaryLocal, _secondaryLocal;
+  int _revision = 0, _primaryRevision = 0;
+  static const _picker = MethodChannel('app.jellyfincinema/subtitle_picker');
 
   @override
   Future<MobileSecondaryOptions?> options() async {
@@ -47,6 +50,8 @@ class MobileMedia3Subtitles extends MobileSecondarySelector {
           .where((subtitle) => subtitle.uri != primaryExternal()?.uri)
           .toList(),
       activeExternal: _external,
+      localPicker: true,
+      activeLocal: _secondaryLocal,
     );
   }
 
@@ -62,6 +67,7 @@ class MobileMedia3Subtitles extends MobileSecondarySelector {
     await engine.setSecondarySubtitle(id);
     if (!current() || revision != _revision) return false;
     _external = null;
+    _secondaryLocal = null;
     return true;
   }
 
@@ -81,15 +87,52 @@ class MobileMedia3Subtitles extends MobileSecondarySelector {
         await engine.setExternalSubtitle(text, format, secondary: true);
     if (!done || !valid()) return false;
     _external = subtitle;
+    _secondaryLocal = null;
+    return true;
+  }
+
+  void clearPrimaryLocal() {
+    _primaryRevision++;
+    primaryLocal = null;
+  }
+
+  @override
+  Future<bool> selectLocal() => pickLocal(secondary: true);
+
+  Future<bool> pickLocal({required bool secondary}) async {
+    final revision = secondary ? ++_revision : ++_primaryRevision;
+    bool valid() =>
+        current() && revision == (secondary ? _revision : _primaryRevision);
+    if (!valid()) return false;
+    final file = await _picker.invokeMapMethod<String, Object?>('pick');
+    if (!valid() || file == null) return false;
+    final name = file['name'];
+    final format = file['format'];
+    final bytes = file['data'];
+    if (name is! String || format is! String || bytes is! Uint8List) {
+      return false;
+    }
+    final applied = await engine.setExternalSubtitleBytes(bytes, format,
+        secondary: secondary);
+    if (!applied || !valid()) return false;
+    if (secondary) {
+      _external = null;
+      _secondaryLocal = name;
+    } else {
+      primaryLocal = name;
+    }
     return true;
   }
 
   Future<bool> applyPrimary(ExternalSubtitle subtitle, String text) async {
     final format = media3SubtitleFormat(subtitle.uri);
     if (!current() || format == null) return false;
+    final revision = ++_primaryRevision;
     final applied =
         await engine.setExternalSubtitle(text, format, secondary: false);
-    if (applied && current() && _external?.uri == subtitle.uri) {
+    if (!applied || !current() || revision != _primaryRevision) return false;
+    primaryLocal = null;
+    if (_external?.uri == subtitle.uri) {
       await select('no');
     }
     return applied && current();

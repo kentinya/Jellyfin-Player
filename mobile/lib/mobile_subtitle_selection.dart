@@ -23,6 +23,14 @@ class MobileSubtitleSelection {
     if (isCurrent() && generation == _generation) external = null;
   }
 
+  Future<void> useLocal(Future<bool> Function() pick) async {
+    final generation = ++_generation;
+    if (!isCurrent()) return;
+    if (await pick() && isCurrent() && generation == _generation) {
+      external = null;
+    }
+  }
+
   Future<void> useServer(
     ExternalSubtitle subtitle,
     Future<String> Function(ExternalSubtitle) download,

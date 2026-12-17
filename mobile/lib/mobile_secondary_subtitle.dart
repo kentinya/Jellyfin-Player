@@ -10,9 +10,14 @@ typedef ObserveMobileSubtitleCue = Future<void> Function(
 
 class MobileSecondaryOptions {
   const MobileSecondaryOptions(this.tracks, this.activeId,
-      {this.external = const [], this.activeExternal});
+      {this.external = const [],
+      this.activeExternal,
+      this.localPicker = false,
+      this.activeLocal});
   final List<ExternalSubtitle> external;
   final ExternalSubtitle? activeExternal;
+  final bool localPicker;
+  final String? activeLocal;
   final List<SubtitleTrack> tracks;
   final String activeId;
 }
@@ -21,6 +26,7 @@ abstract class MobileSecondarySelector {
   Future<MobileSecondaryOptions?> options();
   Future<bool> select(String id);
   Future<bool> selectExternal(ExternalSubtitle subtitle) async => false;
+  Future<bool> selectLocal() async => false;
 }
 
 /// libmpv decodes and times the text; Flutter draws it separately from the

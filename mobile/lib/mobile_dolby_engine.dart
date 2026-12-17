@@ -177,9 +177,13 @@ class MobileDolbyEngine extends PlatformPlayer {
       _invoke('secondarySubtitle', {'track': id});
 
   Future<bool> setExternalSubtitle(String text, String format,
+          {required bool secondary}) =>
+      setExternalSubtitleBytes(Uint8List.fromList(utf8.encode(text)), format,
+          secondary: secondary);
+
+  Future<bool> setExternalSubtitleBytes(Uint8List bytes, String format,
       {required bool secondary}) async {
     if (_closed) return false;
-    final bytes = Uint8List.fromList(utf8.encode(text));
     if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
       throw const FormatException('字幕文件无效或超过 2 MB');
     }

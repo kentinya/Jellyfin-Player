@@ -73,6 +73,37 @@ void main() {
     expect(calls[1].arguments['secondary'], true);
   });
 
+  test('local file selection can replace one lane or be cancelled', () async {
+    const picker = MethodChannel('app.jellyfincinema/subtitle_picker');
+    var cancelled = false;
+    messenger.setMockMethodCallHandler(picker, (call) async {
+      expect(call.method, 'pick');
+      if (cancelled) return null;
+      return {
+        'name': 'captions.srt',
+        'format': 'srt',
+        'data': Uint8List.fromList(utf8.encode(srt)),
+      };
+    });
+    try {
+      await primary.useServer(zh, download);
+      await primary.useLocal(() => dual.pickLocal(secondary: false));
+      expect(primary.external, isNull);
+      expect(dual.primaryLocal, 'captions.srt');
+      expect(calls.last.arguments['secondary'], false);
+      expect(await dual.selectLocal(), isTrue);
+      expect((await dual.options())!.activeLocal, 'captions.srt');
+      expect(calls.last.arguments['secondary'], true);
+      cancelled = true;
+      final count = calls.length;
+      expect(await dual.selectLocal(), isFalse);
+      expect((await dual.options())!.activeLocal, 'captions.srt');
+      expect(calls.length, count);
+    } finally {
+      messenger.setMockMethodCallHandler(picker, null);
+    }
+  });
+
   test('embedded second choices exclude primary and bitmap tracks', () async {
     await messenger.handlePlatformMessage(
       channel.name,

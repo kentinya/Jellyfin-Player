@@ -1,7 +1,9 @@
 package app.jellyfincinema.jellyfin_cinema_mobile
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -10,14 +12,85 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.provider.OpenableColumns
 import android.view.Display
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 
 class MainActivity : FlutterActivity() {
     private var videoPip: VideoPictureInPicture? = null
     private var videoLevels: VideoGestureLevels? = null
+
+    private var subtitlePick: MethodChannel.Result? = null
+
+    @Suppress("DEPRECATION")
+    private fun pickSubtitle(result: MethodChannel.Result) {
+        if (subtitlePick != null) {
+            result.error("subtitle_picker_busy", "The subtitle picker is already open", null)
+            return
+        }
+        subtitlePick = result
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                // Providers often advertise .ass / .srt as octet-stream.
+                type = "*/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, 7042)
+        } catch (_: Exception) {
+            subtitlePick = null
+            result.error("subtitle_picker_unavailable", "Unable to open the file picker", null)
+        }
+    }
+
+    @Deprecated("FlutterActivity forwards Android document results through this callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 7042) return
+        val callback = subtitlePick ?: return
+        subtitlePick = null
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null || uri.scheme != "content") {
+            callback.success(null)
+            return
+        }
+        // The system grant covers that one document only. Never persist it
+        // or pass a URI to either player, and cap bytes regardless of stat.
+        Thread {
+            val file = runCatching {
+                val name = contentResolver.query(
+                    uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                } ?: error("No subtitle filename")
+                val format = name.substringAfterLast('.', "").lowercase()
+                require(format in setOf("srt", "ass", "ssa", "vtt", "webvtt"))
+                val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val size = input.read(buffer)
+                        if (size == -1) break
+                        require(output.size() + size <= Media3ExternalCaption.maxBytes)
+                        output.write(buffer, 0, size)
+                    }
+                    output.toByteArray()
+                } ?: error("Unable to read subtitle")
+                require(bytes.isNotEmpty())
+                mapOf("name" to name.take(120), "format" to format, "data" to bytes)
+            }
+            runOnUiThread {
+                file.fold(
+                    onSuccess = { callback.success(it) },
+                    onFailure = { callback.error(
+                        "subtitle_file_invalid", "Choose a text subtitle under 2 MB", null,
+                    ) },
+                )
+            }
+        }.start()
+    }
 
     override fun onPictureInPictureModeChanged(active: Boolean, configuration: Configuration) {
         super.onPictureInPictureModeChanged(active, configuration)
@@ -132,6 +205,11 @@ class MainActivity : FlutterActivity() {
         videoPip = VideoPictureInPicture(this, flutterEngine.dartExecutor.binaryMessenger)
         videoLevels = VideoGestureLevels(this, flutterEngine.dartExecutor.binaryMessenger)
         MusicSystemBridge.bind(this, flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "app.jellyfincinema/subtitle_picker",
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "pick") pickSubtitle(result) else result.notImplemented()
+        }
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "app.jellyfincinema/dolby_surface",
             DolbyMediaSurfaceFactory(flutterEngine.dartExecutor.binaryMessenger)
@@ -234,6 +312,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        subtitlePick?.success(null)
+        subtitlePick = null
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "app.jellyfincinema/subtitle_picker",
+        ).setMethodCallHandler(null)
         videoLevels?.dispose()
         videoLevels = null
         videoPip?.dispose()

@@ -19,6 +19,7 @@ import 'mobile_episode_picker.dart';
 import 'mobile_playback_exit.dart';
 import 'mobile_playback_smoothness.dart';
 import 'mobile_source_policy.dart';
+import 'mobile_startup_recovery.dart';
 import 'mobile_secondary_subtitle.dart';
 import 'mobile_subtitle_selection.dart';
 import 'mobile_trickplay.dart';
@@ -51,7 +52,8 @@ class MobileVideoPage extends StatefulWidget {
 
 class _MobileVideoPageState extends State<MobileVideoPage>
     with WidgetsBindingObserver {
-  late final _player = Player();
+  late final _player = Player(
+      configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn));
   late final _video = VideoController(_player);
   late final _subtitles = MobileSubtitleSelection(
     apply: _applyPrimarySubtitle,
@@ -91,6 +93,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   );
   late final StreamSubscription<String> _errors;
   late final StreamSubscription<bool> _playing;
+  late final StreamSubscription<PlayerLog> _decoderLogs;
+  late final StreamSubscription<VideoParams> _decodedFrames;
+  final _startupRecovery = MobileStartupRecovery();
+  final _startupClock = Stopwatch();
+  Timer? _retryDelay, _retryDeadline;
+  Future<void>? _openingFile;
+  bool _retrying = false, _openingSoftware = false;
+  bool _decoderErrorShown = false, _networkErrorShown = false;
+
   MobileVideoSource? _source;
   MobileVideoCache _videoCache = MobileVideoCache.disabled;
   PlaybackPlan? get _plan => _source?.plan;
@@ -113,16 +124,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     WidgetsBinding.instance.addObserver(this);
     // Create the Android video output before loading any media.
     final _ = _video;
-    _errors = _player.stream.error.listen((_) {
-      if (mounted && !_leaving) {
-        setState(() => _error = '无法播放当前片源，请尝试其他影片或播放策略。');
-      }
-    });
+    _decoderLogs = _player.stream.log.listen(_onDecoderLog);
+    _decodedFrames = _player.stream.videoParams.listen(_onVideoParams);
+    _errors = _player.stream.error.listen(_onPlayerError);
     _playing = _player.stream.playing.listen((playing) {
       if (_leaving) return;
       if (playing && _background) unawaited(_player.pause());
       final plan = _plan;
-      if (widget.hdr10Trial || plan == null || !_opened) return;
+      if (widget.hdr10Trial || plan == null || !_opened || _retrying) return;
       if (playing && !_background) {
         _report.begin(plan,
             position: _position, paused: false, playMethod: _reportMethod);
@@ -130,6 +139,189 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _report.progress(position: _position, paused: !playing || _background);
     });
     unawaited(_open());
+  }
+
+  bool get _eligibleForStartupRecovery {
+    final source = _source;
+    return !widget.hdr10Trial &&
+        source?.canUseOriginalTimelineFeatures == true &&
+        source?.plan.videoTrack != null &&
+        !source!.plan.tracks
+            .any((track) => track.type == 'Video' && track.isHdr);
+  }
+
+  void _onDecoderLog(PlayerLog log) {
+    if (!mounted ||
+        _leaving ||
+        _background ||
+        _networkErrorShown ||
+        !_eligibleForStartupRecovery ||
+        !_startupClock.isRunning ||
+        _startupClock.elapsed > const Duration(seconds: 20)) {
+      return;
+    }
+    if (!_startupRecovery.observeLog(
+        prefix: log.prefix, level: log.level, text: log.text)) {
+      return;
+    }
+    setState(() {
+      _decoderErrorShown = false;
+      _error = null;
+    });
+    _retryDelay = Timer(const Duration(milliseconds: 1250),
+        () => unawaited(_retrySameOriginalInSoftware()));
+  }
+
+  void _onPlayerError(String message) {
+    if (!mounted || _leaving) return;
+    final network = MobileStartupRecovery.networkFailure(message);
+    if (_startupRecovery.pending || _retrying) {
+      if (!network) return;
+      _retryDelay?.cancel();
+      _retryDeadline?.cancel();
+      _startupRecovery.cancelPending();
+    }
+    setState(() {
+      _retrying = false;
+      _networkErrorShown = network;
+      _decoderErrorShown =
+          MobileStartupRecovery.looksLikeHardwareFailure(message);
+      _error = network ? '无法读取视频，请检查服务器连接或登录状态。' : '无法播放当前片源，请尝试其他影片或播放策略。';
+    });
+  }
+
+  void _onVideoParams(VideoParams params) {
+    if (!mounted ||
+        _leaving ||
+        (params.w ?? 0) <= 0 ||
+        (params.h ?? 0) <= 0 ||
+        (_retrying && !_openingSoftware)) {
+      return;
+    }
+    final waited = _startupRecovery.pending;
+    _startupRecovery.decodedFrame();
+    _retryDelay?.cancel();
+    _retryDeadline?.cancel();
+    if (!_retrying && !_decoderErrorShown && !waited) return;
+    setState(() {
+      _retrying = false;
+      _decoderErrorShown = false;
+      _error = null;
+    });
+    final plan = _plan;
+    if (!widget.hdr10Trial &&
+        plan != null &&
+        _opened &&
+        !_background &&
+        _player.state.playing) {
+      _report.begin(plan,
+          position: _position, paused: false, playMethod: _reportMethod);
+    }
+  }
+
+  Future<void> _openCurrentFile(MobileVideoSource source) => _player.open(
+        Media(source.url.toString(),
+            start: source.engineStart, httpHeaders: widget.api.mediaHeaders),
+        play: !_background,
+      );
+
+  Future<void> _retrySameOriginalInSoftware() async {
+    final source = _source;
+    final native = _player.platform;
+    bool current() =>
+        mounted &&
+        !_leaving &&
+        !_background &&
+        identical(source, _source) &&
+        _eligibleForStartupRecovery;
+    if (source == null ||
+        native is! NativePlayer ||
+        !current() ||
+        !_startupRecovery.pending) {
+      _startupRecovery.cancelPending();
+      return;
+    }
+    try {
+      await _openingFile?.catchError((Object _) {});
+      if (!current() || !_startupRecovery.pending) return;
+      final decodedWidth = int.tryParse((await native.getProperty(
+            'video-out-params/w',
+            waitForInitialization: false,
+          ))
+              .trim()) ??
+          0;
+      if (!current() || !_startupRecovery.pending) return;
+      if (decodedWidth > 0) {
+        setState(_startupRecovery.decodedFrame);
+        return;
+      }
+      final waitingForNetworkCache = (await native.getProperty(
+            'paused-for-cache',
+            waitForInitialization: false,
+          ))
+              .trim() ==
+          'yes';
+      if (!current() || !_startupRecovery.pending) return;
+      if (waitingForNetworkCache) {
+        setState(_startupRecovery.cancelPending);
+        return;
+      }
+      final configured = (await native.getProperty(
+        'options/hwdec',
+        waitForInitialization: false,
+      ))
+          .trim();
+      if (!current() || !_startupRecovery.takeRetry()) return;
+      if (configured.isEmpty || configured == 'no') {
+        _recoveryFailed();
+        return;
+      }
+      setState(() {
+        _retrying = true;
+        _error = null;
+      });
+      // This player's setting is not persisted or shared. The same
+      // negotiated source and resume point are used, with no server renegotiation.
+      final started = await MobileStartupRecovery.restartSameOriginal(
+        source: source,
+        stillCurrent: () => current() && _retrying,
+        stop: _player.stop,
+        selectSoftwareAndReadBack: () async {
+          await native.setProperty('options/hwdec', 'no',
+              waitForInitialization: false);
+          return (await native.getProperty(
+                'options/hwdec',
+                waitForInitialization: false,
+              ))
+                  .trim() ==
+              'no';
+        },
+        reopen: (same) {
+          _openingSoftware = true;
+          return _openCurrentFile(same);
+        },
+      );
+      if (!started) {
+        if (mounted && !_leaving && _retrying) _recoveryFailed();
+        return;
+      }
+      if (mounted && !_leaving && _retrying) {
+        _retryDeadline = Timer(const Duration(seconds: 10), _recoveryFailed);
+      }
+    } catch (_) {
+      if (mounted && !_leaving && !_networkErrorShown) _recoveryFailed();
+    }
+  }
+
+  void _recoveryFailed() {
+    if (!mounted || _leaving) return;
+    _startupRecovery.cancelPending();
+    setState(() {
+      _retrying = false;
+      // A late actual frame can still clear this startup-only notice.
+      _decoderErrorShown = true;
+      _error = '原片重试后仍未起播。可换一个片源版本，或试用原画优先。';
+    });
   }
 
   Duration get _position {
@@ -170,14 +362,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         );
       }
       if (!mounted || _leaving) return;
-      await _player.open(
-        Media(
-          source.url.toString(),
-          start: source.engineStart,
-          httpHeaders: widget.api.mediaHeaders,
-        ),
-        play: !_background,
-      );
+      if (_eligibleForStartupRecovery) _startupClock.start();
+      _openingFile = _openCurrentFile(source);
+      await _openingFile;
       if (!mounted || _leaving) return;
       setState(() => _opened = true);
       if (_originalTimeline &&
@@ -193,7 +380,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             position: _position, paused: false, playMethod: _reportMethod);
       }
       _heartbeat = PlaybackReporter.heartbeat(() async {
-        _report.progress(position: _position, paused: !_player.state.playing);
+        if (!_retrying) {
+          _report.progress(position: _position, paused: !_player.state.playing);
+        }
       });
     } on JellyfinApiException catch (e) {
       if (mounted && !_leaving) setState(() => _error = e.message);
@@ -211,6 +400,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _background = true;
+      _retryDelay?.cancel();
+      if (_startupRecovery.pending && mounted) {
+        setState(_startupRecovery.cancelPending);
+      }
       unawaited(_player.pause());
     }
   }
@@ -219,6 +412,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final previous = _exitReport;
     if (previous != null) return previous;
     _heartbeat?.cancel();
+    _retryDelay?.cancel();
+    _retryDeadline?.cancel();
     final plan = _plan;
     final finalPosition = _position;
     return _exitReport = !widget.hdr10Trial && _opened && plan != null
@@ -236,6 +431,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_errors.cancel());
+    unawaited(_decoderLogs.cancel());
+    unawaited(_decodedFrames.cancel());
     unawaited(_playing.cancel());
     unawaited(_finish());
     _secondary?.dispose();
@@ -243,7 +440,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     super.dispose();
   }
 
-  bool get _canUseTools => mounted && _opened && !_leaving && _error == null;
+  bool get _canUseTools =>
+      mounted && _opened && !_leaving && !_retrying && _error == null;
 
   Future<void> _loadSegments(PlaybackPlan plan) async {
     final segments = await widget.api.fetchVideoSegments(plan.item.id);
@@ -515,9 +713,21 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                   ),
                 ),
               ),
-              if (!_opened && _error == null)
-                const IgnorePointer(
-                  child: Center(child: CircularProgressIndicator()),
+              if ((!_opened || _retrying || _startupRecovery.pending) &&
+                  _error == null)
+                IgnorePointer(
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CircularProgressIndicator(),
+                        if (_retrying || _startupRecovery.pending) ...[
+                          const SizedBox(height: 12),
+                          const Text('正在恢复播放…'),
+                        ],
+                      ],
+                    ),
+                  ),
                 ),
               if (_error case final error?)
                 IgnorePointer(

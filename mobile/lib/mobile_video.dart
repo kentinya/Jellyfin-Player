@@ -18,6 +18,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_dolby_engine.dart';
+import 'mobile_playback_session.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
 import 'mobile_network_recovery.dart';
@@ -67,9 +68,9 @@ class MobileVideoPage extends StatefulWidget {
 
 class _MobileVideoPageState extends State<MobileVideoPage>
     with WidgetsBindingObserver {
-  late final _mpv = Player(
-      configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn));
-  late Player _player = _mpv;
+  late final _playback = MobilePlaybackSession(Player(
+      configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn)));
+  late final _player = Player(platformPlayer: _playback);
   Completer<MethodChannel?>? _dolbySurface;
   Future<DolbyStartup>? _dolbyOpening;
   MobileDolbyEngine? _dolby;
@@ -90,12 +91,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (channel == null || !mounted || _leaving || _background) {
       return DolbyStartup.unsupported;
     }
-    await _cancelPlayerObservers();
-    if (!mounted || _leaving) return DolbyStartup.unsupported;
     final engine = MobileDolbyEngine(channel);
     _dolby = engine;
-    setState(() => _player = Player(platformPlayer: engine));
-    _observePlayer();
+    _playback.attachAlternate(engine);
     try {
       await _openCurrentFile(source).timeout(const Duration(seconds: 3));
       final result = await engine.waitForStartup();
@@ -114,15 +112,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _useMpvAfterDolby() async {
-    if (_dolby case final engine?) {
-      await _cancelPlayerObservers();
-      await engine.dispose();
-      if (!mounted || _leaving) return;
-      _player = _mpv;
-      _dolby = null;
-      _observePlayer();
+    await _playback.usePrimary();
+    _dolby = null;
+    if (mounted && !_leaving) {
+      setState(() {
+        _dolbyReady = false;
+        _dolbyVisible = false;
+      });
     }
-    if (mounted && !_leaving) setState(() => _dolbyVisible = false);
   }
 
   VideoController? _video;
@@ -150,7 +147,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _nativeActive = false;
         final preferSoftware = _source?.softwareDecode == true;
         _video = VideoController(
-          _player,
+          _playback.primary,
           configuration: VideoControllerConfiguration(
             enableHardwareAcceleration: !preferSoftware,
             hwdec: preferSoftware ? 'no' : null,
@@ -330,8 +327,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   late final MobileSecondarySubtitle? _secondary = _createSecondary();
 
   MobileSecondarySubtitle? _createSecondary() {
-    final engine = _player.platform;
-    if (engine is! NativePlayer) return null;
+    final engine = _playback.native;
+    if (engine == null) return null;
     const timeout = Duration(milliseconds: 600);
     return MobileSecondarySubtitle(
       current: () => _canUseTools && _originalTimeline,
@@ -350,7 +347,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _applyPrimarySubtitle(SubtitleTrack track) async {
-    if (_dolby == null) await _secondary?.resetBeforePrimaryChange();
+    if (!_playback.usingAlternate) await _secondary?.resetBeforePrimaryChange();
     if (_canUseTools) await _player.setSubtitleTrack(track);
   }
 
@@ -475,9 +472,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     unawaited(_open());
   }
 
-  bool _observing = false;
   void _observePlayer() {
-    _observing = true;
     _decoderLogs = _player.stream.log.listen(_onDecoderLog);
     _decodedFrames = _player.stream.videoParams.listen(_onVideoParams);
     _errors = _player.stream.error.listen(_onPlayerError);
@@ -527,8 +522,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _cancelPlayerObservers() async {
-    if (!_observing) return;
-    _observing = false;
     await Future.wait([
       _errors.cancel(),
       _decoderLogs.cancel(),
@@ -720,8 +713,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<String?> _rendererFrameSignature() async {
-    final native = _player.platform;
-    if (native is! NativePlayer) return null;
+    final native = _playback.native;
+    if (native == null) return null;
     try {
       final result = (await native
               .getProperty('vo-passes', waitForInitialization: false)
@@ -751,8 +744,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _readLiveHardwareDecoder() async {
-    final native = _player.platform;
-    if (native is! NativePlayer || !_eligibleForStartupRecovery) return;
+    final native = _playback.native;
+    if (native == null || !_eligibleForStartupRecovery) return;
     try {
       final value = (await native
               .getProperty(
@@ -764,7 +757,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           .toLowerCase();
       if (mounted &&
           !_leaving &&
-          identical(native, _player.platform) &&
+          identical(native, _playback.native) &&
           value.startsWith('mediacodec')) {
         _hardwareWasActive = true;
       }
@@ -775,21 +768,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _openCurrentFile(MobileVideoSource source,
           {bool startPaused = false, Duration? resumeAt}) =>
-      _player.open(
-        Media(source.url.toString(),
-            start: resumeAt ?? source.engineStart,
-            extras: {
-              if (source.hdrRoute?.output.dolbyProfile case final profile?)
-                'dvProfile': profile
-            },
-            httpHeaders: widget.api.mediaHeaders),
+      _playback.openSource(
+        url: source.url,
+        start: resumeAt ?? source.engineStart,
+        headers: widget.api.mediaHeaders,
+        dolbyProfile: source.hdrRoute?.output.dolbyProfile,
         play: !_background && !startPaused,
       );
 
   Future<void> _retrySameOriginalInSoftware(
       {Duration? failedAt, String? failedRenderSignature}) async {
     final source = _source;
-    final native = _player.platform;
+    final native = _playback.native;
     bool current() =>
         mounted &&
         !_leaving &&
@@ -797,7 +787,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         identical(source, _source) &&
         _eligibleForStartupRecovery;
     if (source == null ||
-        native is! NativePlayer ||
+        native == null ||
         !current() ||
         !_startupRecovery.pending) {
       _startupRecovery.cancelPending();
@@ -923,10 +913,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void> _open() async {
     try {
       final (audio, software) = await (
-        MobileAudioCapabilities.probe(_player),
+        MobileAudioCapabilities.probe(_playback.primary),
         widget.hdr10Trial
             ? Future.value(const MobileSoftwareVideo.disabled())
-            : MobileSoftwareVideo.probe(_player),
+            : MobileSoftwareVideo.probe(_playback.primary),
       ).wait;
       _softwareCaps = software;
       if (!mounted || _leaving) return;
@@ -970,8 +960,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         }
       }
       final plan = source.plan;
-      final native = _player.platform;
-      if (widget.highBitrateCache && native is NativePlayer) {
+      final native = _playback.native;
+      if (widget.highBitrateCache && native != null) {
         _videoCache = await MobileVideoCache.prepare(
           enabled: true,
           isNetworkVideo: const {'https', 'http'}.contains(source.url.scheme),
@@ -983,7 +973,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         );
       }
       if (!mounted || _leaving) return;
-      if (native is NativePlayer &&
+      if (native != null &&
           MobileNetworkRecovery.supports(
             source.url,
             original: source.canUseOriginalTimelineFeatures,
@@ -1007,7 +997,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           !_background &&
           !kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android &&
-          native is NativePlayer &&
+          native != null &&
           canTryNativeHdr(
               delivery: source.delivery,
               tracks: plan.tracks,
@@ -1123,7 +1113,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     try {
       await _player.dispose();
-      if (!identical(_player, _mpv)) await _mpv.dispose();
     } catch (_) {}
   }
 
@@ -1165,10 +1154,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<List<VideoChapter>> _readChapters() async {
     final media = _plan;
-    final platform = _player.platform;
+    final platform = _playback.native;
     bool current() =>
         _canUseTools && _originalTimeline && identical(media, _plan);
-    if (!current() || platform is! NativePlayer) return const [];
+    if (!current() || platform == null) return const [];
     return VideoChapter.read(
       (key) => platform.getProperty(key, waitForInitialization: false),
       duration: _player.state.duration,
@@ -1179,10 +1168,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<Map<String, String>> _readDiagnostics() async {
     final state = _player.state;
     final video = state.videoParams;
-    final engine = _player.platform;
+    final engine = _playback.native;
     const unknown = '未报告';
     Future<String?> property(String key) async {
-      if (!_canUseTools || engine is! NativePlayer) return null;
+      if (!_canUseTools || engine == null) return null;
       try {
         final value = (await engine
                 .getProperty(key, waitForInitialization: false)
@@ -1252,8 +1241,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<MobilePlaybackSmoothness?> _readSmoothness() async {
     final plan = _plan;
-    final native = _player.platform;
-    if (!_canUseTools || plan == null || native is! NativePlayer) return null;
+    final native = _playback.native;
+    if (!_canUseTools || plan == null || native == null) return null;
     final result = await MobilePlaybackSmoothness.read(property: (key) async {
       try {
         return await native
@@ -1268,8 +1257,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<bool> _setCurrentAudioDelay(int ms) async {
     final plan = _plan;
-    final native = _player.platform;
-    if (!_canUseTools || plan == null || native is! NativePlayer) return false;
+    final native = _playback.native;
+    if (!_canUseTools || plan == null || native == null) return false;
     const timeout = Duration(milliseconds: 500);
     return VideoAudioTiming.apply(
       ms,
@@ -1493,7 +1482,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   List<ExternalSubtitle> _externalSubtitles() {
-    if (!_canUseTools || !_originalTimeline || _dolby != null) return const [];
+    if (!_canUseTools || !_originalTimeline || _playback.usingAlternate) {
+      return const [];
+    }
     return _plan?.externalSubtitles
             .where((subtitle) =>
                 RegExp(r'\.(srt|ass|ssa|vtt|webvtt)$', caseSensitive: false)
@@ -1542,7 +1533,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             _episodeTracks = _episodeTracks.withSubtitle(track);
           }
         },
-        secondary: _originalTimeline && _dolby == null ? _secondary : null,
+        secondary: _originalTimeline && !_playback.usingAlternate
+            ? _secondary
+            : null,
         serverSubtitles: _externalSubtitles,
         activeServerSubtitle: () => _subtitles.external,
         selectServerSubtitle: (subtitle) async {
@@ -1593,7 +1586,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             },
             toggleFullscreen: () => _toggleVideoFullscreen(surface),
             activeSegment: _activeSegment,
-            secondaryText: _dolby == null ? _secondary?.text : null,
+            secondaryText: !_playback.usingAlternate ? _secondary?.text : null,
             loadPreview: _originalTimeline ? _loadTrickplay : null,
             tools: [
               if (!widget.hdr10Trial &&

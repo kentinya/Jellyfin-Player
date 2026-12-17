@@ -185,7 +185,18 @@ class MobilePlaybackSession extends PlatformPlayer {
       }
       if (!sameSource()) return;
       try {
-        await engine.open(playable, play: shouldPlay && _requestedPlaying);
+        if (engine is NativePlayer &&
+            playable is Media &&
+            playable.extras?['lanRelay'] == true) {
+          await _openNativeRelay(
+            engine,
+            playable,
+            sameSource: sameSource,
+            shouldPlay: () => shouldPlay && _requestedPlaying,
+          );
+        } else {
+          await engine.open(playable, play: shouldPlay && _requestedPlaying);
+        }
         // A late open must not unpause after Home, focus loss or route exit.
         if (sameSource() && intent != _intentRevision && !_requestedPlaying) {
           await engine.pause();
@@ -200,6 +211,156 @@ class MobilePlaybackSession extends PlatformPlayer {
         if (sameSource() && !_requestedPlaying && needsFocus) {
           await videoAudioFocus!.release();
         }
+      }
+    });
+  }
+
+  Future<void> _openNativeRelay(
+    NativePlayer engine,
+    Media media, {
+    required bool Function() sameSource,
+    required bool Function() shouldPlay,
+  }) async {
+    final uri = Uri.parse(media.uri);
+    if (uri.scheme != 'http' ||
+        uri.host != '127.0.0.1' ||
+        !uri.hasPort ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !RegExp(r'^/media/[a-f0-9]{48}(\.[a-z0-9]+)?
+    if (_automaticPlayBlocked) return Future.value();
+    _intent(true);
+    final intent = _intentRevision;
+    final revision = _openRevision;
+    final generation = _generation;
+    return _call((engine) async {
+      if (!usingAlternate &&
+          videoAudioFocus != null &&
+          !await _allowPrimaryAudio(intent)) {
+        return;
+      }
+      if (_closed || intent != _intentRevision || generation != _generation) {
+        return;
+      }
+      try {
+        await engine.play();
+        if (!_closed &&
+            generation == _generation &&
+            revision == _openRevision &&
+            intent != _intentRevision &&
+            !_requestedPlaying) {
+          await engine.pause();
+        }
+      } catch (_) {
+        if (!_closed &&
+            generation == _generation &&
+            intent == _intentRevision) {
+          _intent(false);
+          await videoAudioFocus?.release();
+        }
+        rethrow;
+      }
+    });
+  }
+
+  Future<void> playFromUser() {
+    _automaticPlayBlocked = false;
+    return play();
+  }
+
+  Future<void> pauseFromUser() {
+    if (videoAudioFocus != null) _automaticPlayBlocked = true;
+    return pause();
+  }
+
+  @override
+  Future<void> pause() {
+    _intent(false);
+    final release = videoAudioFocus?.release();
+    return _call((engine) => engine.pause()).whenComplete(() async {
+      await release;
+    });
+  }
+
+  @override
+  Future<void> playOrPause() => state.playing ||
+          (!state.completed &&
+              requestedPlaying &&
+              (state.buffering || (!usingAlternate && videoAudioFocus != null)))
+      ? pauseFromUser()
+      : playFromUser();
+
+  @override
+  Future<void> stop() {
+    _intent(false);
+    final release = videoAudioFocus?.release();
+    return _call((engine) => engine.stop()).whenComplete(() async {
+      await release;
+    });
+  }
+
+  @override
+  Future<void> seek(Duration duration) =>
+      _call((engine) => engine.seek(duration));
+  @override
+  Future<void> setRate(double rate) => _call((engine) => engine.setRate(rate));
+  @override
+  Future<void> setAudioTrack(AudioTrack track) =>
+      _call((engine) => engine.setAudioTrack(track));
+  @override
+  Future<void> setSubtitleTrack(SubtitleTrack track) =>
+      _call((engine) => engine.setSubtitleTrack(track));
+
+  @override
+  Future<void> dispose() => _closing ??= _dispose(() => super.dispose());
+
+  Future<void> _dispose(Future<void> Function() closeStreams) async {
+    _closed = true;
+    ++_generation;
+    final disposeFocus = videoAudioFocus?.dispose();
+    try {
+      await Future.wait(
+          _subscriptions.map((subscription) => subscription.cancel()));
+      _subscriptions.clear();
+      await _closingAlternate;
+      if (usingAlternate) await _active.dispose();
+    } finally {
+      try {
+        await primary.dispose();
+      } finally {
+        try {
+          await disposeFocus;
+        } finally {
+          await closeStreams();
+        }
+      }
+    }
+  }
+}
+).hasMatch(uri.path) ||
+        (media.httpHeaders?.isNotEmpty ?? false)) {
+      throw StateError('Invalid protected loopback media');
+    }
+    // NativePlayer.open writes a temporary playlist and invokes loadlist,
+    // which conflicts with mpv's protected reference policy. add uses
+    // loadfile for the one approved URL, preserving Media (resume/headers)
+    // for media_kit's on-load hooks. Never relax the demuxer's guards.
+    await NativePlayer.lock.synchronized(() async {
+      if (!sameSource()) return;
+      await engine.stop(synchronized: false);
+      if (!sameSource()) return;
+      await engine.pause(synchronized: false);
+      engine.current = <Media>[];
+      await engine.add(media, synchronized: false);
+      if (!sameSource()) return;
+      if (await engine.getProperty('playlist-count') != '1') {
+        throw StateError('Native player rejected the loopback media');
+      }
+      if (!sameSource()) return;
+      await engine.setProperty('playlist-pos', '0');
+      if (sameSource() && shouldPlay()) {
+        await engine.play(synchronized: false);
       }
     });
   }

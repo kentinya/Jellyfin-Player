@@ -19,6 +19,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -59,16 +60,21 @@ private class DolbyMediaSurface(
     private var expectedProfile: Int? = null
     private val player = ExoPlayer.Builder(
         context,
-        DefaultRenderersFactory(context).setMediaCodecSelector { mime, secure, tunnel ->
-            val candidates = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnel)
-            if (mime != MimeTypes.VIDEO_DOLBY_VISION) candidates else {
-                val expected = expectedProfile
-                candidates.filter { codec ->
-                    expected != null && codec.hardwareAccelerated &&
-                        codec.profileLevels.any { it.profile == expected }
+        DefaultRenderersFactory(context)
+            // Use the system renderer first. The official FFmpeg extension
+            // supplies PCM when the current device/route cannot play a track.
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector { mime, secure, tunnel ->
+                val candidates = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnel)
+                if (mime != MimeTypes.VIDEO_DOLBY_VISION) candidates else {
+                    val expected = expectedProfile
+                    candidates.filter { codec ->
+                        expected != null && codec.hardwareAccelerated &&
+                            codec.profileLevels.any { it.profile == expected }
+                    }
                 }
-            }
-        },
+            },
     ).build()
     private val view = PlayerView(context).apply {
         useController = false
@@ -82,6 +88,11 @@ private class DolbyMediaSurface(
     private var inputMime: String? = null
     private var nativeDolbyDecoder = false
     private var audio = emptyList<Choice>()
+    private var hasAudio = false
+    private var audioFailureSent = false
+    private var manualAudioOff = false
+    private var audioRetried = false
+    private var openGeneration = 0
     private var text = emptyList<Choice>()
     private val tick = object : Runnable {
         override fun run() {
@@ -97,7 +108,20 @@ private class DolbyMediaSurface(
             val f = group.getTrackFormat(index)
             return mapOf(
                 "id" to id, "title" to f.label, "language" to f.language,
-                "codec" to f.sampleMimeType?.substringAfter('/'),
+                "codec" to when (f.sampleMimeType) {
+                    MimeTypes.AUDIO_AAC -> "aac"
+                    MimeTypes.AUDIO_AC3 -> "ac3"
+                    MimeTypes.AUDIO_E_AC3 -> "eac3"
+                    MimeTypes.AUDIO_E_AC3_JOC -> "eac3-joc"
+                    MimeTypes.AUDIO_TRUEHD -> "truehd"
+                    MimeTypes.AUDIO_DTS -> "dts"
+                    MimeTypes.AUDIO_DTS_HD -> "dts-hd"
+                    MimeTypes.AUDIO_DTS_EXPRESS -> "dts-express"
+                    else -> f.sampleMimeType?.substringAfter('/')
+                },
+                "channels" to f.channelCount.takeIf { it > 0 },
+                "sampleRate" to f.sampleRate.takeIf { it > 0 },
+                "bitrate" to f.bitrate.takeIf { it > 0 },
                 "selected" to group.isTrackSelected(index),
             )
         }
@@ -141,13 +165,18 @@ private class DolbyMediaSurface(
             override fun onTracksChanged(tracks: Tracks) {
                 audio = choices(tracks, C.TRACK_TYPE_AUDIO)
                 text = choices(tracks, C.TRACK_TYPE_TEXT)
-                if (tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO } &&
-                    audio.isEmpty()) {
-                    channel.invokeMethod("failure", "audio")
-                }
+                hasAudio = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
+                if (hasAudio && audio.isEmpty() && !manualAudioOff) reportAudioFailure()
                 publish()
             }
             override fun onPlayerError(error: PlaybackException) {
+                if (error is ExoPlaybackException &&
+                    error.type == ExoPlaybackException.TYPE_RENDERER &&
+                    (error.rendererFormat?.sampleMimeType?.startsWith("audio/") == true ||
+                        error.rendererName?.contains("AudioRenderer") == true)) {
+                    if (!tryAlternateAudio(error.rendererFormat)) reportAudioFailure()
+                    return
+                }
                 val kind = when (error.errorCode) {
                     PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
@@ -180,7 +209,18 @@ private class DolbyMediaSurface(
                         val upstream = OkHttpDataSource.Factory(http)
                             .setDefaultRequestProperties(headers)
                         val media = MediaItem.fromUri(url)
+                        openGeneration++
                         prepared = true
+                        hasAudio = false
+                        audio = emptyList()
+                        text = emptyList()
+                        manualAudioOff = false
+                        audioRetried = false
+                        audioFailureSent = false
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                            .build()
                         firstFrame = false
                         inputMime = null
                         nativeDolbyDecoder = false
@@ -195,12 +235,26 @@ private class DolbyMediaSurface(
                     }
                     "play" -> player.play()
                     "pause" -> player.pause()
-                    "stop" -> player.stop()
+                    "stop" -> {
+                        openGeneration++
+                        prepared = false
+                        player.stop()
+                    }
                     "unmute" -> player.volume = 1f
                     "seek" -> player.seekTo(call.argument<Number>("position")?.toLong() ?: 0L)
                     "speed" -> player.setPlaybackSpeed(
                         (call.argument<Double>("value") ?: 1.0).coerceIn(.5, 2.0).toFloat())
-                    "audio" -> select(audio, C.TRACK_TYPE_AUDIO, call.argument<String>("track"))
+                    "audio" -> {
+                        val target = call.argument<String>("track")
+                        if (target == "no" || target == "auto" || audio.any { it.id == target }) {
+                            manualAudioOff = target == "no"
+                            select(audio, C.TRACK_TYPE_AUDIO, target)
+                            if (audioFailureSent && prepared) {
+                                audioFailureSent = false
+                                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                            }
+                        }
+                    }
                     "subtitle" -> select(text, C.TRACK_TYPE_TEXT, call.argument<String>("track"))
                     "shutdown" -> close()
                     else -> {
@@ -215,6 +269,43 @@ private class DolbyMediaSurface(
         }
     }
 
+    private fun reportAudioFailure() {
+        if (!prepared || disposed || audioFailureSent) return
+        audioFailureSent = true
+        channel.invokeMethod("failure", "audio")
+    }
+
+    private fun tryAlternateAudio(failedFormat: Format?): Boolean {
+        if (!prepared || disposed || manualAudioOff || audioRetried) return false
+        val selected = audio.firstOrNull { it.group.isTrackSelected(it.index) }
+        val failed = failedFormat ?: selected?.let { it.group.getTrackFormat(it.index) }
+            ?: return false
+        val sameLanguage = failed.language?.takeIf { it.isNotBlank() && it != "und" }
+        val alternative = audio.filter {
+            it.id != selected?.id && it.group.getTrackFormat(it.index) != failed
+        }.minByOrNull {
+            val f = it.group.getTrackFormat(it.index)
+            when {
+                sameLanguage != null && f.language == sameLanguage -> 0
+                (f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 -> 1
+                else -> 2
+            }
+        } ?: return false
+        audioRetried = true
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val generation = openGeneration
+        // ExoPlayer enters IDLE after delivering onPlayerError. Re-prepare
+        // after that transition, retaining the same URL, video and position.
+        main.post {
+            if (prepared && !disposed && generation == openGeneration) {
+                applySelection(C.TRACK_TYPE_AUDIO, false, alternative)
+                player.seekTo(position)
+                player.prepare()
+            }
+        }
+        return true
+    }
+
     private fun choices(tracks: Tracks, type: Int): List<Choice> =
         tracks.groups.flatMapIndexed { groupIndex, group ->
             if (group.type != type) emptyList() else
@@ -226,9 +317,13 @@ private class DolbyMediaSurface(
     private fun select(options: List<Choice>, type: Int, target: String?) {
         val choice = options.firstOrNull { it.id == target }
         if (target !in setOf("auto", "no") && choice == null) return
+        applySelection(type, target == "no", choice)
+    }
+
+    private fun applySelection(type: Int, off: Boolean, choice: Choice?) {
         val params = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(type)
-            .setTrackTypeDisabled(type, target == "no")
+            .setTrackTypeDisabled(type, off)
         if (choice != null) {
             params.addOverride(TrackSelectionOverride(choice.group.mediaTrackGroup, listOf(choice.index)))
         }
@@ -248,6 +343,8 @@ private class DolbyMediaSurface(
             "height" to player.videoSize.height,
             "rate" to player.playbackParameters.speed.toDouble(),
             "dolby" to (firstFrame && inputMime == MimeTypes.VIDEO_DOLBY_VISION && nativeDolbyDecoder),
+            "audioReady" to (player.playbackState == Player.STATE_READY && !audioFailureSent &&
+                (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })),
             "audio" to audio.map { it.serialize() },
             "text" to text.map { it.serialize() },
         ))

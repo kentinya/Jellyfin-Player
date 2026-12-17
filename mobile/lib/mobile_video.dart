@@ -578,6 +578,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   void _onPlayerError(String message) {
     if (!mounted || _leaving) return;
+    if (_dolbyReady && message == mobileDolbyAudioError) {
+      // Keep playback controls usable so another embedded track can be selected.
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(const SnackBar(content: Text(mobileDolbyAudioError)));
+      return;
+    }
     if (_nativeVisible && !_nativeActive && _nativeOpening != null) {
       _nativeNetworkFailure |= MobileStartupRecovery.networkFailure(message);
       _nativeFailed = true;

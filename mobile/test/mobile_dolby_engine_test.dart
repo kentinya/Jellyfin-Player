@@ -51,7 +51,8 @@ void main() {
       'duration': 920000,
       'width': 3840,
       'height': 2160,
-      'dolby': true
+      'dolby': true,
+      'audioReady': true,
     });
     expect(await engine.waitForStartup(), DolbyStartup.ready);
     expect(engine.state.position, const Duration(seconds: 93));
@@ -67,13 +68,49 @@ void main() {
     expect(engine.dolbyDecoderConfirmed, isFalse);
   });
 
+  test('verified video must still wait for audio selection and readiness',
+      () async {
+    final startup = engine.waitForStartup();
+    var settled = false;
+    startup.then((_) => settled = true);
+    await event('state', {'dolby': true, 'audioReady': false});
+    expect(engine.dolbyDecoderConfirmed, isTrue);
+    expect(settled, isFalse);
+    await event('state', {'dolby': true, 'audioReady': true});
+    expect(await startup, DolbyStartup.ready);
+  });
+
+  test('no playable audio is not reported as successful Dolby playback',
+      () async {
+    await event('state', {'dolby': true, 'audioReady': false});
+    await event('failure', 'audio');
+    expect(await engine.waitForStartup(), DolbyStartup.audioUnsupported);
+  });
+
+  test('runtime audio errors ask for a different track without a network error',
+      () async {
+    await event('state', {'dolby': true, 'audioReady': true});
+    expect(await engine.waitForStartup(), DolbyStartup.ready);
+    final error = engine.stream.error.first;
+    await event('failure', 'audio');
+    expect(await error, mobileDolbyAudioError);
+  });
+
   test('supported embedded tracks are usable through the existing controls',
       () async {
     await event('state', {
       'dolby': true,
       'audio': [
         {'id': '1:0', 'language': 'en', 'selected': true, 'codec': 'mp4a-latm'},
-        {'id': '1:1', 'language': 'jpn', 'selected': false},
+        {
+          'id': '1:1',
+          'language': 'jpn',
+          'selected': false,
+          'codec': 'truehd',
+          'channels': 8,
+          'sampleRate': 48000,
+          'bitrate': 3360000,
+        },
       ],
       'text': [
         {'id': '2:0', 'language': 'zh', 'selected': true},
@@ -81,7 +118,12 @@ void main() {
     });
     expect(engine.state.track.audio.id, '1:0');
     expect(engine.state.track.subtitle.id, '2:0');
-    await engine.setAudioTrack(engine.state.tracks.audio.last);
+    final trueHd = engine.state.tracks.audio.last;
+    expect(trueHd.codec, 'truehd');
+    expect(trueHd.channelscount, 8);
+    expect(trueHd.samplerate, 48000);
+    expect(trueHd.bitrate, 3360000);
+    await engine.setAudioTrack(trueHd);
     await engine.setSubtitleTrack(SubtitleTrack.no());
     await engine.seek(const Duration(minutes: 2));
     expect(calls.map((item) => item.method), ['audio', 'subtitle', 'seek']);

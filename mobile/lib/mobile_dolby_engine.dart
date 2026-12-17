@@ -7,6 +7,8 @@ import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+const mobileDolbyAudioError = '当前音轨无法解码或输出，可尝试切换音轨。';
+
 const _dolbySurfaceType = 'app.jellyfincinema/dolby_surface';
 
 class MobileDolbySurface extends StatelessWidget {
@@ -35,7 +37,7 @@ class MobileDolbySurface extends StatelessWidget {
       );
 }
 
-enum DolbyStartup { ready, unsupported, network }
+enum DolbyStartup { ready, unsupported, network, audioUnsupported }
 
 /// Exposes Media3's live state to the existing playback chrome and Jellyfin
 /// reporting, without using the mpv controller for a Dolby-only bitstream.
@@ -64,15 +66,19 @@ class MobileDolbyEngine extends PlatformPlayer {
   Future<void> _event(MethodCall call) async {
     if (_closed) return;
     if (call.method == 'failure') {
-      final result = call.arguments == 'network'
-          ? DolbyStartup.network
-          : DolbyStartup.unsupported;
+      final result = switch (call.arguments) {
+        'network' => DolbyStartup.network,
+        'audio' => DolbyStartup.audioUnsupported,
+        _ => DolbyStartup.unsupported,
+      };
       if (!_startup.isCompleted) {
         _settle(result);
       } else {
-        errorController.add(result == DolbyStartup.network
-            ? 'network connection failed'
-            : 'Dolby Vision 播放器无法继续解码');
+        errorController.add(switch (result) {
+          DolbyStartup.network => 'network connection failed',
+          DolbyStartup.audioUnsupported => mobileDolbyAudioError,
+          _ => 'Dolby Vision 播放器无法继续解码',
+        });
       }
     }
     if (call.method != 'state' || call.arguments is! Map) return;
@@ -88,7 +94,10 @@ class MobileDolbyEngine extends PlatformPlayer {
       if (m['id'] is! String) continue;
       final track = AudioTrack(
           m['id'] as String, m['title'] as String?, m['language'] as String?,
-          codec: m['codec'] as String?);
+          codec: m['codec'] as String?,
+          channelscount: m['channels'] as int?,
+          samplerate: m['sampleRate'] as int?,
+          bitrate: m['bitrate'] as int?);
       audio.add(track);
       if (m['selected'] == true) audioSelected = track;
     }
@@ -131,7 +140,9 @@ class MobileDolbyEngine extends PlatformPlayer {
     trackController.add(selected);
 
     dolbyDecoderConfirmed = data['dolby'] == true;
-    if (dolbyDecoderConfirmed) _settle(DolbyStartup.ready);
+    if (dolbyDecoderConfirmed && data['audioReady'] == true) {
+      _settle(DolbyStartup.ready);
+    }
   }
 
   Future<void> _invoke(String method, [Map<String, Object?>? args]) async {

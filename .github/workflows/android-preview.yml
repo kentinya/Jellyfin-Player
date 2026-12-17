@@ -25,16 +25,25 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
+      - name: Build ARM64 Media3 software audio decoder
+        run: |
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          if ! test -d "$ndk"; then sdkmanager "ndk;28.2.13676358"; fi
+          bash tool/build-media3-audio.sh "$ndk" "$RUNNER_TEMP/media3-audio"
       - run: flutter build apk --debug --target-platform android-arm64 --dart-define=APP_VERSION=0.2.0
-      - name: Verify APK and MPV native library
+      - name: Verify APK and native libraries
         run: |
           python3 - <<'PY'
           import zipfile
           with zipfile.ZipFile('build/app/outputs/flutter-apk/app-debug.apk') as apk:
               assert 'AndroidManifest.xml' in apk.namelist()
+              assert 'lib/arm64-v8a/libffmpegJNI.so' in apk.namelist(), 'Missing Media3 software audio decoder'
+              assert any(name.endswith('licenses/ffmpeg-LGPL-2.1.txt') for name in apk.namelist())
+              apk.extract('lib/arm64-v8a/libffmpegJNI.so', '/tmp/jfc-apk')
               assert any(name.startswith('lib/arm64-v8a/') and '/libmpv.so' in name
                          for name in apk.namelist()), 'Missing ARM64 libmpv'
           PY
+          readelf -lW /tmp/jfc-apk/lib/arm64-v8a/libffmpegJNI.so | awk '/LOAD/ { if ($NF+0 < 16384) exit 1; count++ } END { if (!count) exit 1 }'
           sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -42,4 +51,9 @@ jobs:
           path: |
             mobile/build/app/outputs/flutter-apk/app-debug.apk
             mobile/build/app/outputs/flutter-apk/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Cinema-Media3-Audio-Source
+          path: ${{ runner.temp }}/media3-audio/corresponding-source/
           if-no-files-found: error

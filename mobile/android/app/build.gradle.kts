@@ -29,6 +29,11 @@ android {
         versionName = flutter.versionName
     }
 
+    sourceSets.named("main") {
+        jniLibs.srcDir("../../build/media3-audio/jniLibs")
+        assets.srcDir("../../build/media3-audio/assets")
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
@@ -47,6 +52,8 @@ kotlin {
 dependencies {
     val media3Version = "1.11.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-decoder:$media3Version")
+    compileOnly("org.checkerframework:checker-qual:3.13.0")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
 }

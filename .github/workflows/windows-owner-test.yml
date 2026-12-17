@@ -1,0 +1,94 @@
+name: Windows 1.1.0 test overlay
+on:
+  push:
+    branches: [verify/windows-110-owner-test]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ensure unzip for Flutter SDK
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            choco install unzip --yes --no-progress --version=6.0.0.20250209
+          fi
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Build and check Windows app
+        shell: pwsh
+        run: ./tool/check_windows.ps1
+      - name: Prepare app-only overlay and verify against the released 1.0.2 runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = 'build/windows/x64/runner/Release'
+          $out = Join-Path $PWD 'owner-test'
+          $app = Join-Path $out 'Jellyfin-Cinema-1.1.0-Windows-x64-Test'
+          New-Item -ItemType Directory -Path $app -Force | Out-Null
+          $pins = @(Get-Content third_party/windows/runtime-sha256.txt)
+          $names = @($pins | ForEach-Object { ($_ -split '  ', 2)[1] })
+          if ($names.Count -ne 7 -or 'libmpv-2.dll' -notin $names) { throw 'Missing runtime pins' }
+          $exe = Get-Item "$build/jellyfin_universal_player.exe"
+          if ($exe.VersionInfo.FileVersion -notmatch '^1[.]1[.]0[.]\d+$') { throw "Unexpected app version: $($exe.VersionInfo.FileVersion)" }
+          Get-ChildItem -LiteralPath $build | Where-Object { $_.Name -notin $names } | Copy-Item -Destination $app -Recurse
+          foreach ($name in @('LICENSE', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md')) {
+            Copy-Item -LiteralPath $name -Destination $app
+          }
+          $notices = Join-Path $app 'third_party/windows'
+          New-Item -ItemType Directory -Path $notices -Force | Out-Null
+          Get-ChildItem third_party/windows -File | Where-Object { $_.Extension -in '.md', '.txt' } | Copy-Item -Destination $notices
+          if (Get-ChildItem -LiteralPath $app -File -Recurse | Where-Object { $_.Name -in $names }) { throw 'Overlay must not contain any of the pinned native DLLs' }
+          @'
+          1. Extract the 1.1.0 test ZIP into its own folder.
+          2. Copy the seven DLLs named in third_party/windows/runtime-sha256.txt from your working v1.0.2 portable folder into this folder. Do not copy old application files or overwrite v1.0.2.
+          3. Run jellyfin_universal_player.exe from the new folder.
+          '@ | Set-Content (Join-Path $app 'TEST-INSTRUCTIONS.txt')
+          $zip = Join-Path $out 'Jellyfin-Cinema-1.1.0-Windows-x64-Test.zip'
+          Compress-Archive -Path $app -DestinationPath $zip
+          $baseline = Join-Path $env:RUNNER_TEMP 'baseline-102'
+          $baselineZip = Join-Path $env:RUNNER_TEMP 'baseline-102.zip'
+          $uri = 'https://github.com/kentinya/Jellyfin-Player/releases/download/v1.0.2/Jellyfin-Cinema-1.0.2-Windows-x64-portable.zip'
+          curl.exe -fSL --retry 2 -o $baselineZip $uri
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch official v1.0.2 portable' }
+          Expand-Archive -Path $baselineZip -DestinationPath $baseline
+          $runtime = (Get-ChildItem -Path $baseline -Recurse -File -Filter libmpv-2.dll | Select-Object -First 1).DirectoryName
+          $trial = Join-Path $env:RUNNER_TEMP 'trial-110'
+          Expand-Archive -Path $zip -DestinationPath $trial
+          $trialApp = Join-Path $trial (Split-Path $app -Leaf)
+          foreach ($line in $pins) {
+            $hash, $name = $line -split '  ', 2
+            $source = Join-Path $runtime $name
+            if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $hash) { throw "Unexpected v1.0.2 DLL hash: $name" }
+            Copy-Item -LiteralPath $source -Destination $trialApp
+          }
+          $process = Start-Process -FilePath (Join-Path $trialApp $exe.Name) -WorkingDirectory $trialApp -PassThru
+          try {
+            $until = (Get-Date).AddSeconds(25)
+            do {
+              Start-Sleep -Milliseconds 500
+              $process.Refresh()
+              if ($process.HasExited) { throw "Test player exited early: $($process.ExitCode)" }
+            } while ($process.MainWindowHandle -eq 0 -and (Get-Date) -lt $until)
+            if ($process.MainWindowHandle -eq 0) { throw 'Test player did not open a window' }
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id }
+          }
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $zip -Leaf)" | Set-Content (Join-Path $out 'SHA256SUMS.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Cinema-1.1.0-Windows-x64-Test-overlay
+          path: |
+            owner-test/*.zip
+            owner-test/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

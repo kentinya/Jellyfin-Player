@@ -15,6 +15,7 @@ import 'mobile_device_audio.dart';
 import 'mobile_episode_picker.dart';
 import 'mobile_playback_exit.dart';
 import 'mobile_source_policy.dart';
+import 'mobile_secondary_subtitle.dart';
 import 'mobile_subtitle_selection.dart';
 import 'mobile_trickplay.dart';
 import 'mobile_track_button.dart';
@@ -44,9 +45,36 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   late final _player = Player();
   late final _video = VideoController(_player);
   late final _subtitles = MobileSubtitleSelection(
-    apply: _player.setSubtitleTrack,
+    apply: _applyPrimarySubtitle,
     isCurrent: () => _canUseTools,
   );
+  late final MobileSecondarySubtitle? _secondary = _createSecondary();
+
+  MobileSecondarySubtitle? _createSecondary() {
+    final engine = _player.platform;
+    if (engine is! NativePlayer) return null;
+    const timeout = Duration(milliseconds: 600);
+    return MobileSecondarySubtitle(
+      current: () => _canUseTools && _originalTimeline,
+      available: () => _player.state.tracks.subtitle,
+      positions: _player.stream.position,
+      read: (key) => engine
+          .getProperty(key, waitForInitialization: false)
+          .timeout(timeout),
+      write: (key, value) => engine
+          .setProperty(key, value, waitForInitialization: false)
+          .timeout(timeout),
+      observe: (key, listener) => engine
+          .observeProperty(key, listener, waitForInitialization: false)
+          .timeout(timeout),
+    );
+  }
+
+  Future<void> _applyPrimarySubtitle(SubtitleTrack track) async {
+    await _secondary?.resetBeforePrimaryChange();
+    if (_canUseTools) await _player.setSubtitleTrack(track);
+  }
+
   late final _report = VideoPlaybackReporting(
     PlaybackReporter(widget.api),
     onSyncStatus: (_) {},
@@ -183,6 +211,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     unawaited(_errors.cancel());
     unawaited(_playing.cancel());
     unawaited(_finish());
+    _secondary?.dispose();
     unawaited(_player.dispose());
     super.dispose();
   }
@@ -353,6 +382,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           if (mounted && !_leaving) await _player.setAudioTrack(track);
         },
         selectSubtitle: _subtitles.useEmbedded,
+        secondary: _originalTimeline ? _secondary : null,
         serverSubtitles: _externalSubtitles,
         activeServerSubtitle: () => _subtitles.external,
         selectServerSubtitle: (subtitle) =>
@@ -391,6 +421,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                     toggleFullscreen: () =>
                         unawaited(toggleFullscreen(surface)),
                     activeSegment: _activeSegment,
+                    secondaryText: _secondary?.text,
                     loadPreview: _originalTimeline ? _loadTrickplay : null,
                     tools: [
                       if (widget.item.seriesId?.isNotEmpty == true)

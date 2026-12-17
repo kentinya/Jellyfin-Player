@@ -6,6 +6,8 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/track_labels.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'mobile_secondary_subtitle.dart';
+
 enum MobileTrackKind { audio, subtitle }
 
 /// Shows tracks reported by the open media, never guessed from Jellyfin
@@ -21,6 +23,7 @@ class MobileTrackButton extends StatelessWidget {
     this.serverSubtitles,
     this.activeServerSubtitle,
     this.selectServerSubtitle,
+    this.secondary,
   });
 
   final MobileTrackKind kind;
@@ -31,6 +34,8 @@ class MobileTrackButton extends StatelessWidget {
   final List<ExternalSubtitle> Function()? serverSubtitles;
   final ExternalSubtitle? Function()? activeServerSubtitle;
   final Future<void> Function(ExternalSubtitle)? selectServerSubtitle;
+  final MobileSecondarySubtitle? secondary;
+  static const _secondMenu = ValueKey('secondary-menu');
 
   bool get _audioMenu => kind == MobileTrackKind.audio;
   String get _label => _audioMenu ? '音轨' : '字幕';
@@ -72,6 +77,8 @@ class MobileTrackButton extends StatelessWidget {
               ],
             ]
           : [
+              if (secondary != null)
+                _option(sheet, _secondMenu, '第二条字幕', false),
               _option(sheet, SubtitleTrack.no(), '关闭字幕',
                   !subtitleExternalActive && current.subtitle.id == 'no'),
               if (subtitles.isEmpty && external.isEmpty)
@@ -107,7 +114,9 @@ class MobileTrackButton extends StatelessWidget {
     );
     if (!root.mounted || result == null) return;
     try {
-      if (_audioMenu &&
+      if (result == _secondMenu && context.mounted) {
+        await _chooseSecondary(context);
+      } else if (_audioMenu &&
           result is AudioTrack &&
           (result.id == 'auto' || _audio(available()).contains(result))) {
         await selectAudio(result);
@@ -127,6 +136,45 @@ class MobileTrackButton extends StatelessWidget {
           const SnackBar(content: Text('未能切换轨道，请重试。')),
         );
       }
+    }
+  }
+
+  Future<void> _chooseSecondary(BuildContext context) async {
+    final controller = secondary;
+    if (controller == null) return;
+    final options = await controller.options();
+    if (!context.mounted) return;
+    if (options == null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('请先选一条主字幕。')),
+      );
+      return;
+    }
+    final choice = await _showCompactMenu<String>(
+      context,
+      title: '第二条字幕',
+      entries: (sheet) => [
+        _option(sheet, 'no', '关闭第二条字幕', options.activeId == 'no'),
+        if (options.tracks.isEmpty)
+          const ListTile(dense: true, title: Text('没有其他可用的文本字幕')),
+        for (final (index, track) in options.tracks.indexed)
+          _option(
+            sheet,
+            track.id,
+            trackName(
+                title: track.title,
+                language: track.language,
+                fallback: '字幕 ${index + 1}'),
+            options.activeId == track.id,
+            details: trackDetails(codec: track.codec, isDefault: false),
+          ),
+      ],
+    );
+    if (choice != null && !await controller.select(choice)) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('未能确认第二条字幕已切换。')),
+      );
     }
   }
 

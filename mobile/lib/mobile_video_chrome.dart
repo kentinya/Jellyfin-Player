@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 import 'package:jellyfin_universal_player/video_trickplay.dart';
@@ -26,6 +27,7 @@ class MobileVideoChrome extends StatefulWidget {
     required this.activeSegment,
     this.eyebrow,
     this.loadPreview,
+    this.secondaryText,
     this.hideAfter = const Duration(seconds: 4),
   });
 
@@ -38,6 +40,7 @@ class MobileVideoChrome extends StatefulWidget {
   final VideoSegment? Function() activeSegment;
   final Future<TrickplayPreviewSource?> Function()? loadPreview;
   final Duration hideAfter;
+  final ValueListenable<String>? secondaryText;
 
   @override
   State<MobileVideoChrome> createState() => _MobileVideoChromeState();
@@ -205,6 +208,46 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                   onTap: _toggle,
                 ),
               ),
+              if (widget.secondaryText case final cue?)
+                Positioned(
+                  top: math.max(padding.top + (portrait ? 12 : 58),
+                      frameTop + (portrait ? 14 : 22)),
+                  left: l + width * .09,
+                  right: r + width * .09,
+                  child: IgnorePointer(
+                    child: ValueListenableBuilder<String>(
+                      valueListenable: cue,
+                      builder: (_, text, __) => text.isEmpty
+                          ? const SizedBox.shrink()
+                          : Center(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: const Color(0xB0000000),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  child: Text(
+                                    text,
+                                    key: const ValueKey('mobile-secondary-cue'),
+                                    textAlign: TextAlign.center,
+                                    maxLines: 5,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: (width * .038)
+                                          .clamp(15, 23)
+                                          .toDouble(),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
               Positioned.fill(
                 child: IgnorePointer(
                   ignoring: !_shown,

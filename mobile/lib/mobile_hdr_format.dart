@@ -10,11 +10,18 @@ enum MobileHdrFormat {
   hdr10Plus('hdr10plus', 'HDR10+', 4),
   hlg('hlg', 'HLG', 3),
   dolby5('dv5', '杜比视界 P5', 1),
+  dolby7('dv7', '杜比视界 P7', 1),
   dolby8('dv8', '杜比视界 P8', 1);
 
   const MobileHdrFormat(this.wire, this.label, this.displayType);
   final String wire, label;
   final int displayType;
+  int? get dolbyProfile => switch (this) {
+        dolby5 => 5,
+        dolby7 => 7,
+        dolby8 => 8,
+        _ => null,
+      };
 }
 
 enum MobileHdrSourceKind { hdr10, hdr10Plus, hlg, dv5, dv7, dv81, dv84 }
@@ -25,8 +32,7 @@ class MobileHdrRoute {
 
   /// A requested native path, not physical display readback.
   final MobileHdrFormat output;
-  bool get usesMedia3 =>
-      output == MobileHdrFormat.dolby5 || output == MobileHdrFormat.dolby8;
+  bool get usesMedia3 => output.dolbyProfile != null;
   bool get baseLayer =>
       !usesMedia3 &&
       (source == MobileHdrSourceKind.dv7 ||
@@ -151,7 +157,9 @@ List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind) =>
           MobileHdrFormat.dolby8,
           MobileHdrFormat.hlg
         ],
-      MobileHdrSourceKind.hdr10 || MobileHdrSourceKind.dv7 => const [
+      MobileHdrSourceKind.hdr10 => const [MobileHdrFormat.hdr10],
+      MobileHdrSourceKind.dv7 => const [
+          MobileHdrFormat.dolby7,
           MobileHdrFormat.hdr10
         ],
       MobileHdrSourceKind.dv81 => const [
@@ -175,6 +183,8 @@ Set<String> jellyfinExtendedHdrRanges(Set<int> types,
       if (types.contains(3)) ...['HLG', 'DOVIWithHLG'],
       if (allowNativeDolby && types.contains(1)) ...[
         'DOVI',
+        'DOVIWithEL',
+        'DOVIWithELHDR10Plus',
         'DOVIWithHDR10',
         'DOVIWithHDR10Plus',
         'DOVIWithHLG',

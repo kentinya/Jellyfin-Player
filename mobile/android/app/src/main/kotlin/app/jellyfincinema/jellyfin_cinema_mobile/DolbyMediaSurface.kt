@@ -1,6 +1,7 @@
 package app.jellyfincinema.jellyfin_cinema_mobile
 
 import android.content.Context
+import android.media.MediaCodecInfo.CodecProfileLevel
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +18,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -54,8 +56,20 @@ private class DolbyMediaSurface(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
-    private val player = ExoPlayer.Builder(context)
-        .build()
+    private var expectedProfile: Int? = null
+    private val player = ExoPlayer.Builder(
+        context,
+        DefaultRenderersFactory(context).setMediaCodecSelector { mime, secure, tunnel ->
+            val candidates = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnel)
+            if (mime != MimeTypes.VIDEO_DOLBY_VISION) candidates else {
+                val expected = expectedProfile
+                candidates.filter { codec ->
+                    expected != null && codec.hardwareAccelerated &&
+                        codec.profileLevels.any { it.profile == expected }
+                }
+            }
+        },
+    ).build()
     private val view = PlayerView(context).apply {
         useController = false
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -110,7 +124,10 @@ private class DolbyMediaSurface(
                 nativeDolbyDecoder = runCatching {
                     MediaCodecSelector.DEFAULT
                         .getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)
-                        .any { it.name == decoderName && it.hardwareAccelerated }
+                        .any { codec ->
+                            codec.name == decoderName && codec.hardwareAccelerated &&
+                                codec.profileLevels.any { it.profile == expectedProfile }
+                        }
                 }.getOrDefault(false)
                 publish()
             }
@@ -153,6 +170,12 @@ private class DolbyMediaSurface(
                         val url = Uri.parse(raw)
                         require(url.scheme == "https" && !url.host.isNullOrEmpty() &&
                                 url.userInfo == null)
+                        expectedProfile = when (call.argument<Int>("dvProfile")) {
+                            5 -> CodecProfileLevel.DolbyVisionProfileDvheStn
+                            7 -> CodecProfileLevel.DolbyVisionProfileDvheDtb
+                            8 -> CodecProfileLevel.DolbyVisionProfileDvheSt
+                            else -> error("Unverified Dolby Vision profile")
+                        }
                         val headers = call.argument<Map<String, String>>("headers") ?: emptyMap()
                         val upstream = OkHttpDataSource.Factory(http)
                             .setDefaultRequestProperties(headers)

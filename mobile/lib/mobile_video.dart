@@ -676,6 +676,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _player.open(
         Media(source.url.toString(),
             start: resumeAt ?? source.engineStart,
+            extras: {
+              if (source.hdrRoute?.output.dolbyProfile case final profile?)
+                'dvProfile': profile
+            },
             httpHeaders: widget.api.mediaHeaders),
         play: !_background && !startPaused,
       );

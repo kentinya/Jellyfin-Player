@@ -412,8 +412,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       final kind = hdrSourceKind(video);
       if (kind == null) continue;
       for (final output in hdrOutputOrder(kind)) {
-        final usesDolby = output == MobileHdrFormat.dolby5 ||
-            output == MobileHdrFormat.dolby8;
+        final usesDolby = output.dolbyProfile != null;
         if (usesDolby &&
             (!allowNativeDolby ||
                 !const {'mkv', 'mp4', 'm4v'}.contains(container) ||

@@ -279,6 +279,28 @@ void main() {
         throwsA(isA<JellyfinApiException>()));
   });
 
+  test('P7 cannot borrow a P5/P8 decoder; exact P7 may try native', () async {
+    final metadata = _fixture('DOVIWithEL',
+        dv: 7, compatibility: 6, enhancement: true, transfer: 'smpte2084');
+    final caps = _Formats({
+      1,
+      2
+    }, decoders: {
+      MobileHdrFormat.dolby5,
+      MobileHdrFormat.dolby8,
+      MobileHdrFormat.hdr10,
+    });
+    final base = await negotiateMobileSource(_api(metadata, []), movie,
+        capabilities: _Hevc(), extendedHdr: caps);
+    expect(caps.checks, [MobileHdrFormat.dolby7, MobileHdrFormat.hdr10]);
+    expect(base.hdrRoute?.baseLayer, isTrue);
+    final native = await negotiateMobileSource(_api(metadata, []), movie,
+        capabilities: _Hevc(),
+        extendedHdr: _Formats({1}, decoders: {MobileHdrFormat.dolby7}));
+    expect(native.hdrRoute?.usesMedia3, isTrue);
+    expect(native.hdrRoute?.output.dolbyProfile, 7);
+  });
+
   test('P8.4 prefers native Dolby, then carries its HLG base if disabled',
       () async {
     final metadata = _fixture('DOVIWithHLG', dv: 8, compatibility: 4);

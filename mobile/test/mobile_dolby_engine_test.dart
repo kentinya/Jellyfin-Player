@@ -35,10 +35,12 @@ void main() {
       'https://example.test/one',
       start: const Duration(seconds: 92),
       httpHeaders: {'Authorization': 'demo'},
+      extras: {'dvProfile': 5},
     ));
     final open = calls.single;
     expect(open.method, 'open');
     expect(open.arguments['start'], 92000);
+    expect(open.arguments['dvProfile'], 5);
     await event('state',
         {'playing': true, 'width': 3840, 'height': 2160, 'dolby': false});
     expect(engine.dolbyDecoderConfirmed, isFalse);

@@ -149,6 +149,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       'headers': playable.httpHeaders ?? const <String, String>{},
       'start': playable.start?.inMilliseconds ?? 0,
       'play': play,
+      'dvProfile': playable.extras?['dvProfile'],
     });
   }
 

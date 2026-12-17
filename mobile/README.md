@@ -22,7 +22,7 @@
 | HDR10 | 通过检查时优先尝试原生 HDR10 显示 |
 | HDR10+ | 屏幕和解码器都支持 HDR10+ 才尝试；否则可用 HDR10 兼容底层 |
 | HLG | 匹配 HLG 的屏幕和解码器时尝试原画 |
-| Dolby Vision P7 MEL / FEL | 明确有 HDR10 兼容底层时按 HDR10 播放；不合成增强层，不声称还原 MEL/FEL |
+| Dolby Vision P7 MEL / FEL | 只有屏幕和硬解明确报告 P7 才尝试原生 Dolby 路径，无法确认增强层合成；否则明确有兼容底层时用 HDR10 播放 |
 | Dolby Vision P8.1 / P8.4 | 设备确认支持时尝试 Media3 原生杜比解码；否则分别退到 HDR10 / HLG 兼容底层 |
 | Dolby Vision P5 | 无 HDR10/HLG 兼容底层。设备报告对应硬解与杜比视界屏幕能力时尝试 Media3 原生直放；否则由 Jellyfin 在权限允许时转换，未启用色调映射的服务器不能保证颜色正确 |
 

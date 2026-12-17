@@ -152,7 +152,7 @@ class MainActivity : FlutterActivity() {
                 )
                 return@setMethodCallHandler
             }
-            if (method !in setOf("hevcProfiles", "supportsHevc", "extraVideoModes", "supportsExtraVideo")) {
+            if (method !in setOf("hevcProfiles", "supportsHevc", "extraVideoModes", "supportsExtraVideo", "supportsHdr10")) {
                 result.notImplemented()
                 return@setMethodCallHandler
             }
@@ -170,6 +170,8 @@ class MainActivity : FlutterActivity() {
                         "extraVideoModes" -> listOf("vp8", "vp9-8", "av1-8", "av1-10").filter { mode ->
                             supportsVideo(mode, 1280, 720, 30.0, null)
                         }
+                        "supportsHdr10" -> width != null && height != null && fps != null &&
+                            supportsVideo("hevc-hdr10", width, height, fps, bitrate)
                         else -> profile != null && width != null && height != null && fps != null &&
                             supportsVideo(profile, width, height, fps, bitrate)
                     }
@@ -190,6 +192,7 @@ class MainActivity : FlutterActivity() {
         val (mime, androidProfile) = when (profile) {
             "main" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
             "main 10" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
+            "hevc-hdr10" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
             "vp8" -> MediaFormat.MIMETYPE_VIDEO_VP8 to null
             "vp9-8" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile0
             "av1-8" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain8
@@ -206,6 +209,10 @@ class MainActivity : FlutterActivity() {
                 val format = MediaFormat.createVideoFormat(mime, width, height)
                 if (androidProfile != null) format.setInteger(MediaFormat.KEY_PROFILE, androidProfile)
                 format.setFloat(MediaFormat.KEY_FRAME_RATE, fps.toFloat())
+                if (profile == "hevc-hdr10") {
+                    format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_ST2084)
+                    format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
+                }
                 if (bitrate != null && bitrate in 1..Int.MAX_VALUE.toLong()) {
                     format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate.toInt())
                 }

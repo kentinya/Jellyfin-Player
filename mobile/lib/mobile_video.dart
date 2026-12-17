@@ -37,11 +37,13 @@ class MobileVideoPage extends StatefulWidget {
     required this.item,
     this.sourceMode = MobileSourceMode.originalOnly,
     this.highBitrateCache = false,
+    this.hdr10Trial = false,
   });
   final JellyfinApi api;
   final JellyfinItem item;
   final MobileSourceMode sourceMode;
   final bool highBitrateCache;
+  final bool hdr10Trial;
 
   @override
   State<MobileVideoPage> createState() => _MobileVideoPageState();
@@ -120,7 +122,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (_leaving) return;
       if (playing && _background) unawaited(_player.pause());
       final plan = _plan;
-      if (plan == null || !_opened) return;
+      if (widget.hdr10Trial || plan == null || !_opened) return;
       if (playing && !_background) {
         _report.begin(plan,
             position: _position, paused: false, playMethod: _reportMethod);
@@ -143,12 +145,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     try {
       final audio = await MobileAudioCapabilities.probe(_player);
       if (!mounted || _leaving) return;
-      final source = await negotiateMobileSource(
-        widget.api,
-        widget.item,
-        mode: widget.sourceMode,
-        audio: audio,
-      );
+      final source = widget.hdr10Trial
+          ? await negotiateMobileHdr10Trial(widget.api, widget.item,
+              audio: audio)
+          : await negotiateMobileSource(
+              widget.api,
+              widget.item,
+              mode: widget.sourceMode,
+              audio: audio,
+            );
       if (!mounted || _leaving) return;
       _source = source;
       final plan = source.plan;
@@ -182,6 +187,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (_background) await _player.pause();
       if (!mounted || _leaving) return;
+      if (widget.hdr10Trial) return;
       if (_player.state.playing && !_background) {
         _report.begin(plan,
             position: _position, paused: false, playMethod: _reportMethod);
@@ -215,7 +221,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _heartbeat?.cancel();
     final plan = _plan;
     final finalPosition = _position;
-    return _exitReport = _opened && plan != null
+    return _exitReport = !widget.hdr10Trial && _opened && plan != null
         ? _report.end(plan, position: finalPosition, saveOnExit: true)
         : Future<void>.value();
   }
@@ -315,6 +321,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '当前硬解': properties[0] == 'no' ? '未使用' : properties[0] ?? unknown,
       '当前渲染器': properties[1] ?? unknown,
       ...colour.rows,
+      if (widget.hdr10Trial) 'HDR10 原片试播': '仅验证取流与播放链路，不代表屏幕在输出 HDR。',
       '渲染丢帧': drops != null && drops >= 0 ? '$drops' : unknown,
       '视频缓存策略': _videoCache.status,
       '播放器前向缓存上限': MobileVideoCache.describe(properties[4]),
@@ -472,11 +479,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                   builder: (surface) => MobileVideoChrome(
                     player: _player,
                     title: widget.item.name,
-                    eyebrow: widget.item.type == 'Episode'
-                        ? [widget.item.seriesName, widget.item.subtitle]
-                            .whereType<String>()
-                            .join('  ·  ')
-                        : widget.item.subtitle,
+                    eyebrow: widget.hdr10Trial
+                        ? 'HDR10 原片试播 · 屏幕输出未验证'
+                        : widget.item.type == 'Episode'
+                            ? [widget.item.seriesName, widget.item.subtitle]
+                                .whereType<String>()
+                                .join('  ·  ')
+                            : widget.item.subtitle,
                     ready: _canUseTools,
                     fullscreen: isFullscreen(surface),
                     back: () {
@@ -492,7 +501,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                     secondaryText: _secondary?.text,
                     loadPreview: _originalTimeline ? _loadTrickplay : null,
                     tools: [
-                      if (widget.item.seriesId?.isNotEmpty == true)
+                      if (!widget.hdr10Trial &&
+                          widget.item.seriesId?.isNotEmpty == true)
                         IconButton(
                           tooltip: '选集',
                           icon: const Icon(Icons.playlist_play_rounded),

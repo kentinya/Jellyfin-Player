@@ -462,7 +462,11 @@ class _LibraryState extends State<_Library> {
         MaterialPageRoute(
             builder: (context) => Scaffold(
                   appBar: AppBar(title: Text(item.seriesName ?? item.name)),
-                  body: _Details(api: widget.api, item: item, play: _play),
+                  body: _Details(
+                      api: widget.api,
+                      item: item,
+                      play: _play,
+                      trial: _offerHdr10Trial),
                 )),
       ));
     }
@@ -474,12 +478,33 @@ class _LibraryState extends State<_Library> {
         api: widget.api,
         splitWidth: mobileSplitWidth,
         library: _library,
-        details: (item) => _Details(api: widget.api, item: item, play: _play),
+        details: (item) => _Details(
+            api: widget.api, item: item, play: _play, trial: _offerHdr10Trial),
       ),
     )));
   }
 
-  Future<void> _play(JellyfinItem item) async {
+  Future<void> _offerHdr10Trial(JellyfinItem item) async {
+    final tryOnce = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('HDR10 原片试播'),
+        content: const Text(
+            '仅试播这一个视频，不更改默认策略，也不写观看进度。播放器可能仍以 SDR 显示；屏幕实际 HDR 输出需另行确认。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('开始试播')),
+        ],
+      ),
+    );
+    if (mounted && tryOnce == true) await _play(item, hdr10Trial: true);
+  }
+
+  Future<void> _play(JellyfinItem item, {bool hdr10Trial = false}) async {
     final custom = widget.playbackBuilder;
     final mode = custom == null
         ? (_sourceMode ?? await _savedMode)
@@ -499,11 +524,12 @@ class _LibraryState extends State<_Library> {
                 item: playing,
                 sourceMode: mode,
                 highBitrateCache: highCache,
+                hdr10Trial: hdr10Trial,
               ),
         ),
       );
       final next = exit?.next;
-      if (next != null && next.id != playing.id) {
+      if (!hdr10Trial && next != null && next.id != playing.id) {
         target = next;
         continue;
       }
@@ -669,7 +695,8 @@ class _LibraryState extends State<_Library> {
                                     key: ValueKey(_selected!.id),
                                     api: widget.api,
                                     item: _selected!,
-                                    play: _play)),
+                                    play: _play,
+                                    trial: _offerHdr10Trial)),
                     ])
                   : content),
         );
@@ -725,10 +752,15 @@ class _LibraryState extends State<_Library> {
 
 class _Details extends StatefulWidget {
   const _Details(
-      {super.key, required this.api, required this.item, required this.play});
+      {super.key,
+      required this.api,
+      required this.item,
+      required this.play,
+      required this.trial});
   final JellyfinApi api;
   final JellyfinItem item;
   final ValueChanged<JellyfinItem> play;
+  final ValueChanged<JellyfinItem> trial;
 
   @override
   State<_Details> createState() => _DetailsState();
@@ -767,10 +799,20 @@ class _DetailsState extends State<_Details> {
           ],
           if (item.playable) ...[
             const SizedBox(height: 14),
-            FilledButton.icon(
-              onPressed: () => widget.play(item),
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: Text(item.hasResume ? '继续播放' : '播放'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                FilledButton.icon(
+                  onPressed: () => widget.play(item),
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: Text(item.hasResume ? '继续播放' : '播放'),
+                ),
+                OutlinedButton(
+                  onPressed: () => widget.trial(item),
+                  child: const Text('HDR10 试播'),
+                ),
+              ],
             ),
           ],
         ]),
@@ -803,6 +845,13 @@ class _DetailsState extends State<_Details> {
                   title: Text(episode.name),
                   subtitle: Text(episode.subtitle),
                   onTap: () => widget.play(episode),
+                  trailing: PopupMenuButton<String>(
+                    tooltip: '剧集播放选项',
+                    onSelected: (_) => widget.trial(episode),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'hdr10', child: Text('HDR10 试播')),
+                    ],
+                  ),
                 );
               },
             );

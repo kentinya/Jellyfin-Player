@@ -55,6 +55,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
       '音频输出采样率',
     ],
     '色彩': [
+      'HDR10 原片试播',
       '原片动态范围（Jellyfin）',
       '解码后色彩（mpv）',
       '渲染目标色彩（mpv）',

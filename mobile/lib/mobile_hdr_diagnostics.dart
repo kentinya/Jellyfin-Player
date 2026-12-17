@@ -36,6 +36,8 @@ class AndroidHdrDisplayCapabilities {
     }
   }
 
+  bool get supportsHdr10 => types.contains(2);
+
   String get label {
     final scope = modeSpecific ? '当前显示模式' : '当前屏幕';
     if (types.isEmpty) return '$scope未报告 HDR 格式';

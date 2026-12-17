@@ -187,6 +187,37 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('HDR10 trial is a separate action with an explicit cancel',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(MobileApp(
+      api: _Api(),
+      sessions: _Sessions(),
+      playbackBuilder: (_, item) => Scaffold(body: Text('Playing ${item.id}')),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('电影').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('mobile-item-m')).first);
+    await tester.pumpAndSettle();
+    final trial = find.text('HDR10 试播');
+    expect(trial, findsOneWidget);
+    expect(find.text('播放'), findsOneWidget);
+    await tester.ensureVisible(trial);
+    await tester.tap(trial);
+    await tester.pumpAndSettle();
+    expect(find.text('HDR10 原片试播'), findsOneWidget);
+    expect(find.text('开始试播'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('HDR10 原片试播'), findsNothing);
+    expect(find.text('Playing m'), findsNothing);
+    expect(trial, findsOneWidget);
+  });
+
   for (final multiple in [false, true]) {
     testWidgets('home movie shortcut honors actual library scope ($multiple)',
         (tester) async {

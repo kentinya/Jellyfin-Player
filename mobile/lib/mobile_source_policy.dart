@@ -3,6 +3,7 @@ import 'package:jellyfin_universal_player/video_delivery.dart';
 
 import 'mobile_device_audio.dart';
 import 'mobile_device_video.dart';
+import 'mobile_hdr10_trial.dart';
 
 /// A choice for the next opening only. Never modifies Jellyfin configuration.
 enum MobileSourceMode {
@@ -167,6 +168,113 @@ const _sdrCondition = {
   'Property': 'VideoRangeType',
   'Value': 'SDR',
 };
+
+Map<String, Object?> androidHdr10TrialProfile(MobileAudioCapabilities audio) {
+  final base =
+      androidSourceProfile(MobileSourceMode.originalOnly, audio: audio);
+  return {
+    ...base,
+    'Name': 'Jellyfin Cinema Android · HDR10 direct source trial',
+    'DirectPlayProfiles': [
+      for (final container in ['mkv', 'mp4,m4v', 'mov'])
+        {
+          'Type': 'Video',
+          'Container': container,
+          'VideoCodec': 'hevc',
+          'AudioCodec': audio.jellyfinCodecs(container),
+        },
+    ],
+    'CodecProfiles': const [
+      {
+        'Type': 'Video',
+        'Codec': 'hevc',
+        'Conditions': [
+          {
+            'Condition': 'Equals',
+            'Property': 'VideoRangeType',
+            'Value': 'HDR10',
+            'IsRequired': true
+          },
+          {
+            'Condition': 'EqualsAny',
+            'Property': 'VideoProfile',
+            'Value': 'main 10|main10',
+            'IsRequired': true
+          },
+          {
+            'Condition': 'Equals',
+            'Property': 'VideoBitDepth',
+            'Value': '10',
+            'IsRequired': true
+          },
+        ],
+      },
+    ],
+  };
+}
+
+Future<MobileVideoSource> negotiateMobileHdr10Trial(
+  JellyfinApi api,
+  JellyfinItem item, {
+  MobileHdr10Capabilities capabilities = const AndroidHdr10Capabilities(),
+  MobileAudioCapabilities audio = const MobileAudioCapabilities.baseline(),
+}) async {
+  if (!await capabilities.displaySupportsHdr10()) {
+    throw JellyfinApiException('HDR10 试播：当前屏幕未报告 HDR10 支持。');
+  }
+  final plans = await api.negotiateSources(
+    item,
+    directPlayOnly: true,
+    startAt: Duration.zero,
+    deviceProfile: androidHdr10TrialProfile(audio),
+  );
+
+  var hasHdr10 = false;
+  var hasDirect = false;
+  var audioRejected = false;
+  for (final plan in plans) {
+    final videos = plan.tracks.where((track) => track.type == 'Video').toList();
+    if (videos.length != 1 || !isHdr10TrialTrack(videos.single)) continue;
+    hasHdr10 = true;
+    final direct = plan.directUrl;
+    final container = plan.container?.split(',').first.trim().toLowerCase();
+    if (!plan.supportsDirectPlay ||
+        direct == null ||
+        !const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container)) {
+      continue;
+    }
+    hasDirect = true;
+    if (audio.hasKnownIncompatibleAudio(plan)) {
+      audioRejected = true;
+      continue;
+    }
+    if (!await capabilities.supportsHdr10Video(videos.single)) continue;
+    // Query again only after server negotiation: a dock/display may have
+    // changed while the request was in flight. Never cache this signal.
+    if (!await capabilities.displaySupportsHdr10()) {
+      throw JellyfinApiException('HDR10 试播：当前屏幕已变化，未确认 HDR10 支持。');
+    }
+    return MobileVideoSource._(
+      plan: plan,
+      url: direct,
+      engineStart: Duration.zero,
+      timelineOffset: Duration.zero,
+      resume: Duration.zero,
+      delivery: VideoDelivery.directPlay,
+      reportMethod: 'DirectPlay',
+      serverPath: false,
+      deliveryReasons: const [],
+      sourceCount: plans.length,
+    );
+  }
+  throw JellyfinApiException(!hasHdr10
+      ? 'HDR10 试播：没有可确认的 HEVC Main 10 静态 HDR10 版本。杜比视界、HDR10+ 和 HLG 不在本次试播范围。'
+      : !hasDirect
+          ? 'HDR10 试播：Jellyfin 没有提供可直接播放的原片，未请求转码。'
+          : audioRejected
+              ? 'HDR10 试播：没有可确认能直放且音轨兼容的版本，未请求转码。'
+              : 'HDR10 试播：未确认本机硬解支持这段视频的尺寸、帧率或编码规格。');
+}
 
 class MobileVideoSource {
   const MobileVideoSource._({

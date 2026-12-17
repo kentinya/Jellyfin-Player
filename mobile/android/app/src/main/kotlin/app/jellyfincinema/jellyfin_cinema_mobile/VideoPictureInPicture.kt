@@ -25,6 +25,7 @@ internal class VideoPictureInPicture(
     private var active = false
     private var owner: Int? = null
     private var aspect = 16.0 / 9
+    private var sourceAspect = aspect
     private var playing = false
 
     init {
@@ -46,6 +47,13 @@ internal class VideoPictureInPicture(
                     }
                     result.success(null)
                 }
+                "release" -> {
+                    if (id != null && id == owner) {
+                        owner = null
+                        VideoPipActionReceiver.listener = null
+                    }
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -58,7 +66,8 @@ internal class VideoPictureInPicture(
         if (!supported() || Build.VERSION.SDK_INT < 26 || active ||
             activity.isInPictureInPictureMode || activity.isFinishing || activity.isDestroyed) return false
         owner = id
-        aspect = ratio.coerceIn(0.419, 2.38)
+        sourceAspect = ratio.coerceIn(0.18, 5.55)
+        aspect = sourceAspect.coerceIn(0.419, 2.38)
         playing = isPlaying
         val entered = runCatching {
             activity.enterPictureInPictureMode(params(sourceHint = true))
@@ -76,12 +85,12 @@ internal class VideoPictureInPicture(
             val rect = Rect()
             val content = activity.findViewById<android.view.View>(android.R.id.content)
             if (content != null && content.getGlobalVisibleRect(rect) && rect.width() > 0 && rect.height() > 0) {
-                val height = (rect.width() / aspect).roundToInt()
+                val height = (rect.width() / sourceAspect).roundToInt()
                 if (height <= rect.height()) {
                     val top = rect.centerY() - height / 2
                     rect.set(rect.left, top, rect.right, top + height)
                 } else {
-                    val width = (rect.height() * aspect).roundToInt()
+                    val width = (rect.height() * sourceAspect).roundToInt()
                     val left = rect.centerX() - width / 2
                     rect.set(left, rect.top, left + width, rect.bottom)
                 }
@@ -93,7 +102,7 @@ internal class VideoPictureInPicture(
             action = if (playing) "pause" else "play"
             putExtra("owner", owner ?: -1)
         }
-        val pending = PendingIntent.getBroadcast(activity, if (playing) 71 else 72, command,
+        val pending = PendingIntent.getBroadcast(activity, owner ?: -1, command,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val drawable = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         return builder.setActions(listOf(RemoteAction(

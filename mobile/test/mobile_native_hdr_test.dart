@@ -132,6 +132,41 @@ void main() {
     expect(operations.where((item) => item == 'release'), hasLength(1));
   });
 
+  test('redimensions a live native HDR surface without opening or releasing it',
+      () async {
+    final hdr = session();
+    expect(
+        await hdr.start(() async {
+          operations.add('open-original');
+        }),
+        isTrue);
+    expect(await hdr.hasLiveSurface(), isTrue);
+    Future<void> size(int width, int height) async {
+      await messenger.handlePlatformMessage(
+        _channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+            MethodCall('surfaceSize', {'width': width, 'height': height})),
+        (_) {},
+      );
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    await size(0, 100);
+    await size(384, 216);
+    await size(384, 216);
+    await size(1920, 1080);
+    expect(operations.where((item) => item == 'android-surface-size=384x216'),
+        hasLength(1));
+    expect(operations.where((item) => item == 'android-surface-size=1920x1080'),
+        hasLength(2));
+    expect(operations.where((item) => item == 'open-original'), hasLength(1));
+    expect(operations, isNot(contains('stop')));
+    expect(operations, isNot(contains('release')));
+    expect(lost, isFalse);
+    expect(await hdr.detach(), isTrue);
+    expect(await hdr.hasLiveSurface(), isFalse);
+  });
+
   test('a texture decoder or missing frame cannot claim native startup',
       () async {
     final hdr = session();

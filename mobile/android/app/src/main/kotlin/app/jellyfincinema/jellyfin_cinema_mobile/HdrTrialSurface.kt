@@ -1,6 +1,7 @@
 package app.jellyfincinema.jellyfin_cinema_mobile
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceHolder
@@ -55,7 +56,12 @@ private class HdrTrialSurface(
     id: Int
 ) : PlatformView, SurfaceHolder.Callback {
     private val channel = MethodChannel(messenger, "app.jellyfincinema/hdr_native_surface/$id")
-    private val view = SurfaceView(context).apply { keepScreenOn = true }
+    private val view = SurfaceView(context).apply {
+        keepScreenOn = true
+        if (Build.VERSION.SDK_INT >= 34) {
+            setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
+        }
+    }
     private var reference = 0L
     private var destroyed = false
     private var lostLease = false
@@ -96,7 +102,11 @@ private class HdrTrialSurface(
 
     override fun getView(): View = view
     override fun surfaceCreated(holder: SurfaceHolder) = Unit
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (reference != 0L && !lostLease && !destroyed && width > 0 && height > 0) {
+            channel.invokeMethod("surfaceSize", mapOf("width" to width, "height" to height))
+        }
+    }
 
     private fun invalidateLease() {
         if (reference != 0L && !lostLease) {

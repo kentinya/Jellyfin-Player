@@ -13,6 +13,8 @@ void main() {
   late MobileVideoPip pip;
   late List<String> events;
   late int owner;
+  late int fullSize;
+  late List<MethodCall> nativeCalls;
   late FutureOr<bool> Function() accept;
 
   Future<void> mode(String method,
@@ -28,8 +30,11 @@ void main() {
 
   setUp(() {
     events = [];
+    nativeCalls = [];
+    fullSize = 0;
     accept = () => true;
     messenger.setMockMethodCallHandler(channel, (call) async {
+      nativeCalls.add(call);
       if (call.method == 'supported') return true;
       if (call.method == 'enter') {
         owner = call.arguments['owner'] as int;
@@ -41,6 +46,7 @@ void main() {
       channel: channel,
       onBackground: () => events.add('background'),
       onVisible: () => events.add('visible'),
+      onFullSize: () => fullSize++,
       onCommand: (play) => events.add(play ? 'play' : 'pause'),
     );
   });
@@ -56,6 +62,81 @@ void main() {
         prepare: () async {},
         current: () => true,
       );
+
+  test('only verified texture, Media3 and native HDR routes can enter', () {
+    bool can(
+      MobilePipRenderPath path, {
+      bool texture = false,
+      bool native = false,
+      bool dolby = false,
+      bool recovering = false,
+      bool complete = false,
+      bool hidden = false,
+    }) =>
+        mobilePipCanEnter(
+            path: path,
+            ready: true,
+            textureDecoded: texture,
+            nativeVerified: native,
+            media3Verified: dolby,
+            recovering: recovering,
+            completed: complete,
+            background: hidden);
+    expect(can(MobilePipRenderPath.texture, texture: true), isTrue);
+    expect(can(MobilePipRenderPath.nativeHdr, native: true), isTrue);
+    expect(can(MobilePipRenderPath.media3, dolby: true), isTrue);
+    expect(can(MobilePipRenderPath.media3, texture: true), isFalse);
+    expect(can(MobilePipRenderPath.nativeHdr, texture: true), isFalse);
+    expect(can(MobilePipRenderPath.nativeHdr, native: true, recovering: true),
+        isFalse);
+    expect(
+        can(MobilePipRenderPath.media3, dolby: true, complete: true), isFalse);
+    expect(can(MobilePipRenderPath.media3, dolby: true, hidden: true), isFalse);
+  });
+
+  test(
+      'resume and mode callbacks may arrive in either order; only full size resumes pending work',
+      () async {
+    for (final resumeFirst in [true, false]) {
+      expect(await enter(), isTrue);
+      await mode('mode', {'active': true});
+      final before = fullSize;
+      expect(pip.fullSizeVisible, isFalse);
+      if (resumeFirst) pip.lifecycle(AppLifecycleState.resumed);
+      expect(fullSize, before);
+      await mode('mode', {'active': false});
+      if (!resumeFirst) {
+        expect(fullSize, before);
+        pip.lifecycle(AppLifecycleState.resumed);
+      }
+      expect(fullSize, before + 1);
+      expect(pip.fullSizeVisible, isTrue);
+    }
+  });
+
+  test('each entry gets its own system commands and paused entry stays paused',
+      () async {
+    expect(await enter(), isTrue);
+    final oldOwner = owner;
+    await mode('mode', {'active': true});
+    await mode('mode', {'active': false});
+    pip.lifecycle(AppLifecycleState.resumed);
+    expect(
+        await pip.enter(
+            aspect: 2.4,
+            playing: false,
+            prepare: () async {},
+            current: () => true),
+        isTrue);
+    expect(owner, isNot(oldOwner));
+    expect(nativeCalls.last.arguments['playing'], isFalse);
+    await mode('mode', {'active': true});
+    events.clear();
+    await mode('play', {'owner': oldOwner});
+    expect(events, isEmpty);
+    await mode('play');
+    expect(events, ['play']);
+  });
 
   test('ordinary background pauses and cannot start PiP', () async {
     expect(await pip.supported(), isTrue);

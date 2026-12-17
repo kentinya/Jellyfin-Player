@@ -115,7 +115,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _dolby = engine;
     _media3Subtitles = MobileMedia3Subtitles(
       engine: engine,
-      current: () => _canUseTools && _originalTimeline && identical(_dolby, engine),
+      current: () =>
+          _canUseTools && _originalTimeline && identical(_dolby, engine),
       available: _externalSubtitles,
       primaryExternal: () => _subtitles.external,
       download: widget.api.downloadSubtitle,
@@ -189,8 +190,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     await _video!.platform.future;
   }
 
-  bool get _allowSdrToneMap => !kIsWeb &&
-      defaultTargetPlatform == TargetPlatform.android && !widget.hdr10Trial;
+  bool get _allowSdrToneMap =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      !widget.hdr10Trial;
 
   Future<bool> _tryLocalSdr(MobileVideoSource source) async {
     final native = _playback.native;
@@ -203,7 +206,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     setState(() => _sdrPending = true);
     Future<String> read(String key) async {
       try {
-        return await native.getProperty(key, waitForInitialization: false)
+        return await native
+            .getProperty(key, waitForInitialization: false)
             .timeout(const Duration(milliseconds: 450));
       } catch (_) {
         return '';
@@ -212,22 +216,28 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
     final profile = MobileHdrSdrSession(
       read: read,
-      write: (key, value) => native.setProperty(
-          key, value, waitForInitialization: false).timeout(const Duration(milliseconds: 450)),
+      write: (key, value) => native
+          .setProperty(key, value, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 450)),
     );
     try {
       await _prepareTexture();
-      if (!current() || !await _visibility.whenVisible() || !current()) return false;
+      if (!current() || !await _visibility.whenVisible() || !current()) {
+        return false;
+      }
       if (!await profile.prepare(current: current) || !current()) return false;
       _openingFile = _openCurrentFile(source, startPaused: true);
       await _openingFile!.timeout(const Duration(seconds: 9));
       final width = track.width ?? 0;
       final height = track.height ?? 0;
-      final softAllowed = width > 0 && height > 0 &&
+      final softAllowed = width > 0 &&
+          height > 0 &&
           width * height <= 1920 * 1080 &&
           (track.frameRate ?? 1000) <= 30;
       for (var attempt = 0; attempt < 50 && current(); attempt++) {
-        if (!await _visibility.whenVisible() || !current() || _sdrNetworkFailure) {
+        if (!await _visibility.whenVisible() ||
+            !current() ||
+            _sdrNetworkFailure) {
           break;
         }
         final values = await Future.wait([
@@ -339,8 +349,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (!mounted || _leaving || !_nativeVisible) return;
     _nativeFailed = true;
     if (!_nativeActive) return; // Startup will fall back in its own sequence.
-    if (_background) {
+    if (_background || (_pip?.blocksAutoplay ?? false)) {
       _waitingToReplaceNative = true;
+      if (_pip?.blocksAutoplay == true) {
+        // If Android really destroys the HDR surface, don't leave audio
+        // running under a black small window or silently replace its output.
+        unawaited(_player.pause().catchError((Object _) {}));
+      }
       return;
     }
     _nativeFallback ??= _replaceLostNative();
@@ -393,7 +408,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _background = false;
     _visibility.show();
     unawaited(_dolby?.setForeground(true).catchError((Object _) {}));
-    if (_waitingToReplaceNative && mounted && !_leaving) {
+    _restoreNativeAfterPip();
+  }
+
+  void _restoreNativeAfterPip() {
+    if (_waitingToReplaceNative &&
+        mounted &&
+        !_leaving &&
+        !_background &&
+        (_pip?.fullSizeVisible ?? true)) {
       _nativeFallback ??= _replaceLostNative(keepPaused: true);
     }
   }
@@ -453,7 +476,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (_media3Subtitles case final media3?) {
         return media3.applyPrimary(subtitle, text);
       }
-      await _applyPrimarySubtitle(SubtitleTrack.data(text, title: subtitle.label));
+      await _applyPrimarySubtitle(
+          SubtitleTrack.data(text, title: subtitle.label));
       return _canUseTools;
     },
   );
@@ -548,15 +572,37 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
+  MobilePipRenderPath get _pipPath => _dolbyVisible
+      ? MobilePipRenderPath.media3
+      : _nativeVisible
+          ? MobilePipRenderPath.nativeHdr
+          : MobilePipRenderPath.texture;
+
+  bool get _pipPlaying =>
+      _player.state.playing ||
+      (_player.state.buffering && _playback.requestedPlaying);
+
+  bool get _canEnterPip =>
+      _pipSupported &&
+      mobilePipCanEnter(
+        path: _pipPath,
+        ready: _canUseTools && !widget.hdr10Trial,
+        textureDecoded: _sdrVerified || _startupRecovery.decoded,
+        nativeVerified: _nativeActive && !_nativeFailed,
+        media3Verified: _dolbyReady && _dolby?.dolbyDecoderConfirmed == true,
+        recovering: _retrying ||
+            _sdrPending ||
+            _startupRecovery.pending ||
+            _media3Recovering ||
+            _waitingForConnection,
+        completed: _player.state.completed,
+        background: _background,
+      );
+
   Future<void> _enterPip(BuildContext surface) async {
     final pip = _pip;
-    if (pip == null ||
-        pip.blocksAutoplay ||
-        !_canUseTools ||
-        !_startupRecovery.decoded ||
-        _player.state.completed) {
-      return;
-    }
+    if (pip == null || pip.blocksAutoplay || !_canEnterPip) return;
+    final path = _pipPath;
     final params = _player.state.videoParams;
     final width = params.dw ?? params.w ?? 0;
     final height = params.dh ?? params.h ?? 0;
@@ -568,11 +614,17 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     unawaited(_gestureLevels?.restore());
     final entered = await pip.enter(
       aspect: aspect,
-      playing: _player.state.playing,
-      prepare: () => WidgetsBinding.instance.endOfFrame,
+      playing: _pipPlaying,
+      prepare: () async {
+        await WidgetsBinding.instance.endOfFrame;
+        if (path == MobilePipRenderPath.nativeHdr &&
+            !await (_nativeHdr?.hasLiveSurface() ?? Future.value(false))) {
+          throw StateError('HDR surface unavailable');
+        }
+      },
       current: () =>
-          _canUseTools &&
-          !_background &&
+          _canEnterPip &&
+          _pipPath == path &&
           surface.mounted &&
           ModalRoute.of(surface)?.isCurrent == true,
     );
@@ -595,8 +647,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _pip = MobileVideoPip(
         onBackground: _pauseInBackground,
         onVisible: _returnToForeground,
+        onFullSize: _restoreNativeAfterPip,
         onCommand: (play) {
-          if (_canUseTools && !_background) {
+          if (_canUseTools &&
+              !_background &&
+              !(_nativeVisible && _nativeFailed)) {
             unawaited((play ? _player.play() : _player.pause())
                 .catchError((Object _) {}));
           }
@@ -613,6 +668,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _decodedFrames = _player.stream.videoParams.listen(_onVideoParams);
     _errors = _player.stream.error.listen(_onPlayerError);
     _networkBuffering = _player.stream.buffering.listen((buffering) {
+      unawaited(_pip?.playingChanged(_pipPlaying));
       if (mounted && !_leaving && (_waitingForConnection || _dolbyReady)) {
         setState(() {});
       }
@@ -627,7 +683,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     });
     _networkCompleted = _player.stream.completed.listen((completed) {
-      if (!mounted || _leaving || _retrying || _startupRecovery.pending ||
+      if (!mounted ||
+          _leaving ||
+          _retrying ||
+          _startupRecovery.pending ||
           _media3Recovering) {
         return;
       }
@@ -649,7 +708,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
     _playing = _player.stream.playing.listen((playing) {
       if (_leaving) return;
-      unawaited(_pip?.playingChanged(playing));
+      unawaited(_pip?.playingChanged(_pipPlaying));
       if (playing && _nextEpisode != null) _cancelAutoplay();
       if (playing && _background) unawaited(_player.pause());
       final plan = _plan;
@@ -1063,10 +1122,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   bool get _pausedForReport =>
-      _background || !_playback.requestedPlaying ||
-      _player.state.completed || _error != null ||
-      (!_player.state.playing && !_player.state.buffering &&
-          !_waitingForConnection && !_media3Recovering);
+      _background ||
+      !_playback.requestedPlaying ||
+      _player.state.completed ||
+      _error != null ||
+      (!_player.state.playing &&
+          !_player.state.buffering &&
+          !_waitingForConnection &&
+          !_media3Recovering);
 
   Future<void> _open() async {
     try {
@@ -1098,7 +1161,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _dolbyOpening = _tryDolby(source);
         var result = await _dolbyOpening!;
         if (!mounted || _leaving) return;
-        if (result == DolbyStartup.unsupported && revision != _visibility.revision) {
+        if (result == DolbyStartup.unsupported &&
+            revision != _visibility.revision) {
           // A hidden SurfaceView isn't a hardware-capability failure.
           // Recreate this native surface once on the same original.
           await _useMpvAfterDolby();
@@ -1140,7 +1204,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             throw const JellyfinApiException('无法读取 HDR 原片，请检查服务器连接。');
           }
           if (widget.sourceMode.directPlayOnly) {
-            throw const JellyfinApiException('本机没能确认 HDR 转 SDR，强制原画未请求转码。可换 SDR 版本，或改用原画优先。');
+            throw const JellyfinApiException(
+                '本机没能确认 HDR 转 SDR，强制原画未请求转码。可换 SDR 版本，或改用原画优先。');
           }
           source = await negotiateMobileSource(
             widget.api,
@@ -1740,8 +1805,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             : () async {
                 final controller = _media3Subtitles;
                 if (controller != null) {
-                  await _subtitles.useLocal(
-                      () => controller.pickLocal(secondary: false));
+                  await _subtitles
+                      .useLocal(() => controller.pickLocal(secondary: false));
                 }
               },
         selectServerSubtitle: (subtitle) async {
@@ -1776,13 +1841,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                     _gesturesCurrent &&
                     surface.mounted &&
                     ModalRoute.of(surface)?.isCurrent == true,
-            enterPictureInPicture: !_nativeVisible &&
-                    !_dolbyVisible &&
-                    _pipSupported &&
-                    _canUseTools &&
-                    _startupRecovery.decoded
-                ? () => unawaited(_enterPip(surface))
-                : null,
+            enterPictureInPicture:
+                _canEnterPip ? () => unawaited(_enterPip(surface)) : null,
             back: () {
               if (_fullscreen(surface)) {
                 unawaited(_exitVideoFullscreen(surface));
@@ -1824,11 +1884,74 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           );
   }
 
+  Widget _playbackOverlays() {
+    Widget labels() => Stack(fit: StackFit.expand, children: [
+          if (_sdrPending) const ColoredBox(color: Colors.black),
+          if ((!_opened ||
+                  _sdrPending ||
+                  _retrying ||
+                  _startupRecovery.pending) &&
+              _error == null)
+            IgnorePointer(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const CircularProgressIndicator(),
+                    if (_retrying || _startupRecovery.pending) ...[
+                      const SizedBox(height: 12),
+                      const Text('正在恢复播放…'),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          if ((_waitingForConnection || _media3Recovering) &&
+              _player.state.buffering &&
+              _error == null)
+            IgnorePointer(
+              child: Center(
+                child: Chip(
+                  avatar: const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  label:
+                      Text(_connectionTakingLong ? '网络仍未恢复，可返回重开' : '连接恢复中…'),
+                ),
+              ),
+            ),
+          if (_error case final error?)
+            IgnorePointer(
+              child: Center(
+                child: Container(
+                  margin: const EdgeInsets.all(24),
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: Colors.black87,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(error, textAlign: TextAlign.center),
+                ),
+              ),
+            ),
+        ]);
+    final compact = _pip?.compact;
+    if (compact == null) return labels();
+    return ValueListenableBuilder<bool>(
+      valueListenable: compact,
+      builder: (_, small, __) => small ? const SizedBox.shrink() : labels(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => MobilePlaybackExit(
         finish: _leave,
         intercept: () {
-          if (!_nativeColorFullscreen) return false;
+          if (!_nativeColorFullscreen || (_pip?.blocksAutoplay ?? false)) {
+            return false;
+          }
           unawaited(_setNativeFullscreen(false).catchError((Object _) {}));
           return true;
         },
@@ -1864,53 +1987,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                 )
               else
                 Builder(builder: _playbackControls),
-              if (_sdrPending) const ColoredBox(color: Colors.black),
-              if ((!_opened || _sdrPending || _retrying || _startupRecovery.pending) &&
-                  _error == null)
-                IgnorePointer(
-                  child: Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const CircularProgressIndicator(),
-                        if (_retrying || _startupRecovery.pending) ...[
-                          const SizedBox(height: 12),
-                          const Text('正在恢复播放…'),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              if ((_waitingForConnection || _media3Recovering) &&
-                  _player.state.buffering &&
-                  _error == null)
-                IgnorePointer(
-                  child: Center(
-                    child: Chip(
-                      avatar: const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      label: Text(
-                          _connectionTakingLong ? '网络仍未恢复，可返回重开' : '连接恢复中…'),
-                    ),
-                  ),
-                ),
-              if (_error case final error?)
-                IgnorePointer(
-                  child: Center(
-                    child: Container(
-                      margin: const EdgeInsets.all(24),
-                      padding: const EdgeInsets.all(18),
-                      decoration: BoxDecoration(
-                        color: Colors.black87,
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Text(error, textAlign: TextAlign.center),
-                    ),
-                  ),
-                ),
+              _playbackOverlays(),
             ],
           ),
         ),

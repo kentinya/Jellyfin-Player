@@ -3,8 +3,10 @@ package app.jellyfincinema.jellyfin_cinema_mobile
 import android.content.Context
 import android.media.MediaCodecInfo.CodecProfileLevel
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -130,6 +132,11 @@ private class DolbyMediaSurface(
         useController = false
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         keepScreenOn = true
+        if (Build.VERSION.SDK_INT >= 34) {
+            (videoSurfaceView as? SurfaceView)?.setSurfaceLifecycle(
+                SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT,
+            )
+        }
         player = this@DolbyMediaSurface.player
     }
     private val frame = FrameLayout(context).apply {

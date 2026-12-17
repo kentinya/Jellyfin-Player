@@ -109,16 +109,33 @@ class MobileNativeHdrSession {
   final String codec;
   final Duration acquireLimit, verifyLimit, poll;
 
-  bool _leased = false, _lost = false, _closing = false;
+  bool _leased = false, _lost = false, _closing = false, _ready = false;
+  (int, int)? _pendingSize, _lastSize;
+  Future<void>? _resize;
   Future<bool>? _detachFuture;
 
   bool get _live => !_lost && !_closing && current();
 
   Future<bool> start(Future<void> Function() open) async {
     bridge.setMethodCallHandler((call) async {
-      if (call.method != 'surfaceLost' || _closing) return;
-      _lost = true;
-      onLost();
+      if (_closing || _lost) return;
+      if (call.method == 'surfaceLost') {
+        _lost = true;
+        onLost();
+      } else if (call.method == 'surfaceSize') {
+        final size = call.arguments;
+        if (size is! Map) return;
+        final w = size['width'], h = size['height'];
+        if (w is int &&
+            h is int &&
+            w > 0 &&
+            h > 0 &&
+            w <= 16384 &&
+            h <= 16384) {
+          _pendingSize = (w, h);
+          _queueResize();
+        }
+      }
     });
     try {
       final deadline = Stopwatch()..start();
@@ -140,6 +157,7 @@ class MobileNativeHdrSession {
         return false;
       }
 
+      _lastSize = (surface.width, surface.height);
       for (final (key, value) in nativeHdrOptions(surface, codec: codec)) {
         if (!_live) return false;
         await write(key, value);
@@ -163,6 +181,8 @@ class MobileNativeHdrSession {
                 await read('current-vo'), await read('hwdec-current'))) {
           if (!_live) return false;
           await write('mute', 'no');
+          _ready = _live;
+          _queueResize();
           return _live;
         }
         await Future<void>.delayed(poll);
@@ -173,12 +193,50 @@ class MobileNativeHdrSession {
     return false;
   }
 
+  Future<bool> hasLiveSurface() async {
+    if (!_live || !_ready) return false;
+    try {
+      return await bridge
+                  .invokeMethod<bool>('valid')
+                  .timeout(const Duration(milliseconds: 450)) ==
+              true &&
+          _live;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _queueResize() {
+    if (!_ready || !_live || _pendingSize == null || _resize != null) return;
+    _resize = _applyResize().whenComplete(() {
+      _resize = null;
+      if (_pendingSize != null) _queueResize();
+    });
+  }
+
+  Future<void> _applyResize() async {
+    while (_live && _ready && _pendingSize != null) {
+      final size = _pendingSize!;
+      _pendingSize = null;
+      if (size == _lastSize) continue;
+      try {
+        // Same Java Surface reference, new buffer geometry. Don't reset vo,
+        // reload the media or change the color path when the OS resizes PiP.
+        await write('android-surface-size', '${size.$1}x${size.$2}');
+        _lastSize = size;
+      } catch (_) {
+        // A genuine Surface loss has its own signal and safe detach path.
+      }
+    }
+  }
+
   /// Never let MediaKit texture setup race a JNI Surface being used by mpv.
   Future<bool> detach() => _detachFuture ??= _detach();
 
   Future<bool> _detach() async {
     _closing = true;
     try {
+      await _resize;
       if (!_leased) return true;
       await stop();
       await write('vo', 'null');

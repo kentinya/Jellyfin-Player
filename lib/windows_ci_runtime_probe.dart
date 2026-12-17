@@ -1,4 +1,4 @@
-/// Verification-branch entrypoint for an actual Windows Flutter texture.
+// Verification-branch entrypoint for an actual Windows Flutter texture.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';

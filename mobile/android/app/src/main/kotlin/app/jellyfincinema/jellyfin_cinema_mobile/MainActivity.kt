@@ -162,6 +162,7 @@ class MainActivity : FlutterActivity() {
                         "availableBytes" to memory.availMem,
                         "thresholdBytes" to memory.threshold,
                         "lowRam" to manager.isLowRamDevice,
+                        "processors" to Runtime.getRuntime().availableProcessors(),
                         "lowMemory" to memory.lowMemory
                     )
                 }.fold(
@@ -199,7 +200,7 @@ class MainActivity : FlutterActivity() {
                         "hevcProfiles" -> listOf("main", "main 10").filter { mode ->
                             supportsVideo(mode, 1280, 720, 30.0, null)
                         }
-                        "extraVideoModes" -> listOf("vp8", "vp9-8", "av1-8", "av1-10").filter { mode ->
+                        "extraVideoModes" -> listOf("vp8", "vp9-8", "vp9-10", "av1-8", "av1-10", "mpeg2video", "mpeg4").filter { mode ->
                             supportsVideo(mode, 1280, 720, 30.0, null)
                         }
                         "supportsHdr10" -> width != null && height != null && fps != null &&
@@ -243,7 +244,10 @@ class MainActivity : FlutterActivity() {
             "hevc-dv8" -> MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION to MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt
             "hevc-hlg" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
             "vp8" -> MediaFormat.MIMETYPE_VIDEO_VP8 to null
+            "mpeg2video" -> MediaFormat.MIMETYPE_VIDEO_MPEG2 to null
+            "mpeg4" -> MediaFormat.MIMETYPE_VIDEO_MPEG4 to null
             "vp9-8" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile0
+            "vp9-10" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile2
             "av1-8" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain8
             "av1-10" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10
             else -> return false
@@ -255,6 +259,16 @@ class MainActivity : FlutterActivity() {
                     !video.areSizeAndRateSupported(width, height, fps) ||
                     (bitrate != null && bitrate > video.bitrateRange.upper.toLong())
                 ) return@runCatching false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    profile in setOf("main", "main 10", "vp8", "vp9-8", "vp9-10", "av1-8", "av1-10")) {
+                    val points = video.supportedPerformancePoints
+                    // Null means the vendor did not report these data; do
+                    // not treat that as a negative capability on older HALs.
+                    val requested = MediaCodecInfo.VideoCapabilities.PerformancePoint(
+                        width, height, kotlin.math.ceil(fps).toInt()
+                    )
+                    if (points != null && points.none { it.covers(requested) }) return@runCatching false
+                }
                 val format = MediaFormat.createVideoFormat(mime, width, height)
                 if (androidProfile != null) format.setInteger(MediaFormat.KEY_PROFILE, androidProfile)
                 format.setFloat(MediaFormat.KEY_FRAME_RATE, fps.toFloat())

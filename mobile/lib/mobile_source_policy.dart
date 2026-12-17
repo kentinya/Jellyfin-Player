@@ -5,6 +5,7 @@ import 'mobile_device_audio.dart';
 import 'mobile_device_video.dart';
 import 'mobile_hdr10_trial.dart';
 import 'mobile_hdr_format.dart';
+import 'mobile_software_video.dart';
 
 /// A choice for the next opening only. Never modifies Jellyfin configuration.
 enum MobileSourceMode {
@@ -29,6 +30,7 @@ Map<String, Object?> androidSourceProfile(
   bool preserveHevcForAudioFallback = false,
   bool allowHdr10 = false,
   Set<String> extendedHdrRanges = const {},
+  Set<String> legacyCodecs = const {},
 }) =>
     {
       'Name': allowHdr10 || extendedHdrRanges.isNotEmpty
@@ -46,8 +48,11 @@ Map<String, Object?> androidSourceProfile(
             'VideoCodec': [
               'h264',
               if (hevcProfiles.isNotEmpty) 'hevc',
+              if (container == 'mkv') ...legacyCodecs,
+              if (container == 'mp4,m4v' && legacyCodecs.contains('mpeg4'))
+                'mpeg4',
               if (container == 'mkv' && extraVideoModes.contains('vp8')) 'vp8',
-              if (container == 'mkv' && extraVideoModes.contains('vp9-8'))
+              if (container == 'mkv' && _vp9Modes(extraVideoModes).isNotEmpty)
                 'vp9',
               if (container != 'mov' && _av1Modes(extraVideoModes).isNotEmpty)
                 'av1',
@@ -61,7 +66,7 @@ Map<String, Object?> androidSourceProfile(
             'Container': 'webm',
             'VideoCodec': [
               if (extraVideoModes.contains('vp8')) 'vp8',
-              if (extraVideoModes.contains('vp9-8')) 'vp9',
+              if (_vp9Modes(extraVideoModes).isNotEmpty) 'vp9',
               if (_av1Modes(extraVideoModes).isNotEmpty) 'av1',
             ].join(','),
             'AudioCodec': audio.codecs
@@ -107,7 +112,7 @@ Map<String, Object?> androidSourceProfile(
             'Codec': 'vp8',
             'Conditions': const [_sdrCondition]
           },
-        if (extraVideoModes.contains('vp9-8'))
+        if (_vp9Modes(extraVideoModes).isNotEmpty)
           {
             'Type': 'Video',
             'Codec': 'vp9',
@@ -116,10 +121,16 @@ Map<String, Object?> androidSourceProfile(
               {
                 'Condition': 'EqualsAny',
                 'Property': 'VideoProfile',
-                'Value': 'profile 0|0',
+                'Value': _vp9Modes(extraVideoModes).join('|'),
                 'IsRequired': true
               },
             ],
+          },
+        for (final codec in legacyCodecs)
+          {
+            'Type': 'Video',
+            'Codec': codec,
+            'Conditions': const [_sdrCondition],
           },
         if (_av1Modes(extraVideoModes).isNotEmpty)
           {
@@ -174,6 +185,11 @@ Map<String, Object?> androidSourceProfile(
         {'Format': 'ssa', 'Method': 'Embed'},
       ],
     };
+
+List<String> _vp9Modes(Set<String> modes) => [
+      if (modes.contains('vp9-8')) ...['profile 0', '0'],
+      if (modes.contains('vp9-10')) ...['profile 2', '2'],
+    ];
 
 List<String> _av1Modes(Set<String> modes) => [
       if (modes.contains('av1-8')) '8',
@@ -306,6 +322,7 @@ class MobileVideoSource {
     required this.deliveryReasons,
     required this.sourceCount,
     this.hdrRoute,
+    this.softwareDecode = false,
   });
 
   final PlaybackPlan plan;
@@ -316,6 +333,7 @@ class MobileVideoSource {
   final bool serverPath;
   final List<String> deliveryReasons;
   final MobileHdrRoute? hdrRoute;
+  final bool softwareDecode;
 
   /// Number of candidates returned for this negotiation, not total files in the library.
   final int sourceCount;
@@ -338,6 +356,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   MobileHdrFormatCapabilities extendedHdr =
       const AndroidHdrFormatCapabilities(),
   bool allowNativeDolby = true,
+  MobileSoftwareVideo software = const MobileSoftwareVideo.disabled(),
   MobileVideoCapabilities capabilities = const AndroidVideoCapabilities(),
   MobileExtraVideoCapabilities extraVideo =
       const AndroidExtraVideoCapabilities(),
@@ -346,6 +365,10 @@ Future<MobileVideoSource> negotiateMobileSource(
   final videoCaps =
       await (capabilities.hevcProfiles(), extraVideo.modes()).wait;
   final (profiles, extraModes) = videoCaps;
+  final local = mode == MobileSourceMode.smooth
+      ? const MobileSoftwareVideo.disabled()
+      : software;
+  final softwareSources = <String>{};
   // Do not change the low-bandwidth preset. An HDR bitstream requiring
   // conversion stays on the established compatibility profile.
   final canProbeHdr =
@@ -355,28 +378,42 @@ Future<MobileVideoSource> negotiateMobileSource(
       : (false, const <int>{});
 
   final hdrRoutes = <String, MobileHdrRoute>{};
-  Future<bool> unsupportedVideo(PlaybackPlan plan) async {
+  Future<bool> unsupportedVideo(PlaybackPlan plan,
+      {bool rememberSoftware = false}) async {
     if (plan.isHdr) return !hdrRoutes.containsKey(plan.mediaSourceId);
-    for (final track in plan.tracks) {
-      if (isHevcTrack(track) &&
-          (!profiles.contains(hevcProfile(track)) ||
-              !await capabilities.supportsHevc(track))) {
-        return true;
+    final videos = plan.tracks.where((track) => track.type == 'Video').toList();
+    for (final track in videos) {
+      final name = MobileSoftwareVideo.codec(track);
+      final container = plan.container?.split(',').first.trim().toLowerCase();
+      bool hasHardware = true;
+      if (isHevcTrack(track)) {
+        hasHardware = profiles.contains(hevcProfile(track)) &&
+            await capabilities.supportsHevc(track);
       }
       final codec = extraVideoCodec(track);
-      if (codec != null) {
-        final container = plan.container?.split(',').first.trim().toLowerCase();
+      if (codec != null && !const {'mpeg2video', 'mpeg4'}.contains(codec)) {
         final supportedContainer = container == null ||
             container.isEmpty ||
             container == 'mkv' ||
             container == 'webm' ||
             (codec == 'av1' && (container == 'mp4' || container == 'm4v'));
-        if (!supportedContainer ||
-            !extraModes.contains(extraVideoMode(track)) ||
-            !await extraVideo.supports(track)) {
-          return true;
-        }
+        if (!supportedContainer) return true;
+        hasHardware = extraModes.contains(extraVideoMode(track)) &&
+            await extraVideo.supports(track);
       }
+      if (const {'mpeg2video', 'mpeg4'}.contains(name)) {
+        final legacyContainer = container == 'mkv' ||
+            (name == 'mpeg4' && const {'mp4', 'm4v'}.contains(container));
+        if (!legacyContainer) return true;
+        hasHardware = extraModes.contains(extraVideoMode(track)) &&
+            await extraVideo.supports(track);
+      }
+      // High 10 AVC isn't the ordinary 8-bit Android hardware baseline.
+      final high10 = name == 'h264' && (track.bitDepth ?? 8) == 10;
+      if (high10 && local.allows(track)) hasHardware = false;
+      if (hasHardware) continue;
+      if (videos.length != 1 || !local.allows(track)) return true;
+      if (rememberSoftware) softwareSources.add(plan.mediaSourceId);
     }
     return false;
   }
@@ -387,9 +424,13 @@ Future<MobileVideoSource> negotiateMobileSource(
     maxStreamingBitrate: mode.maxStreamingBitrate,
     deviceProfile: androidSourceProfile(
       mode,
-      hevcProfiles: profiles,
-      extraVideoModes: extraModes,
+      hevcProfiles: {...profiles, ...local.hevcProfiles},
+      extraVideoModes: {...extraModes, ...local.extraModes},
       audio: audio,
+      legacyCodecs: {
+        ...local.legacy,
+        ...extraModes.intersection(const {'mpeg2video', 'mpeg4'})
+      },
       allowHdr10: advertiseHdr10,
       extendedHdrRanges: jellyfinExtendedHdrRanges(displays,
           allowNativeDolby: allowNativeDolby),
@@ -454,7 +495,9 @@ Future<MobileVideoSource> negotiateMobileSource(
     if (audio.hasKnownIncompatibleAudio(plan)) {
       audioUnsupported.add(plan.mediaSourceId);
     }
-    if (await unsupportedVideo(plan)) unsupported.add(plan.mediaSourceId);
+    if (await unsupportedVideo(plan, rememberSoftware: true)) {
+      unsupported.add(plan.mediaSourceId);
+    }
   }
 
   MobileVideoSource? selected;
@@ -467,6 +510,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       unsupportedVideoSources: unsupported,
       unsupportedAudioSources: audioUnsupported,
       hdrRoutes: hdrRoutes,
+      softwareSources: softwareSources,
     );
     if (selected.delivery == VideoDelivery.directPlay ||
         selected.delivery == VideoDelivery.remux ||
@@ -557,6 +601,7 @@ MobileVideoSource selectMobileSource(
   Set<String> unsupportedVideoSources = const {},
   Set<String> unsupportedAudioSources = const {},
   Map<String, MobileHdrRoute> hdrRoutes = const {},
+  Set<String> softwareSources = const {},
   bool requireEncodedAudio = false,
 }) {
   MobileVideoSource? best;
@@ -593,6 +638,7 @@ MobileVideoSource selectMobileSource(
         deliveryReasons: const [],
         sourceCount: candidates.length,
         hdrRoute: hdrRoutes[plan.mediaSourceId],
+        softwareDecode: softwareSources.contains(plan.mediaSourceId),
       );
     }
 
@@ -643,6 +689,9 @@ MobileVideoSource selectMobileSource(
       serverPath: true,
       deliveryReasons: plan.serverDeliveryReasons,
       sourceCount: candidates.length,
+      softwareDecode: (delivery == VideoDelivery.remux ||
+              delivery == VideoDelivery.audioTranscode) &&
+          softwareSources.contains(plan.mediaSourceId),
     );
   }
   if (best != null) return best;

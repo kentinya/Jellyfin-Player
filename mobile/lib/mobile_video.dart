@@ -20,6 +20,7 @@ import 'mobile_device_audio.dart';
 import 'mobile_dolby_engine.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_network_recovery.dart';
+import 'mobile_software_video.dart';
 import 'mobile_native_hdr.dart';
 import 'mobile_episode_picker.dart';
 import 'mobile_episode_autoplay.dart';
@@ -146,7 +147,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       setState(() {
         _nativeVisible = false;
         _nativeActive = false;
-        _video = VideoController(_player);
+        final preferSoftware = _source?.softwareDecode == true;
+        _video = VideoController(
+          _player,
+          configuration: VideoControllerConfiguration(
+            enableHardwareAcceleration: !preferSoftware,
+            hwdec: preferSoftware ? 'no' : null,
+          ),
+        );
       });
     }
     await _video!.platform.future;
@@ -358,6 +366,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Timer? _retryDelay, _retryDeadline;
   Future<void>? _openingFile;
   bool _retrying = false, _openingSoftware = false;
+  bool _hardwareWasActive = false;
+  Duration? _decodeResumeAnchor;
+  ExternalSubtitle? _restoreAfterSoftware;
+  MobileSoftwareVideo _softwareCaps = const MobileSoftwareVideo.disabled();
   bool _decoderErrorShown = false, _networkErrorShown = false;
   late MobileEpisodeTracks _episodeTracks = widget.episodeTracks;
   BuildContext? _playbackSurface;
@@ -480,7 +492,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     });
     _networkCompleted = _player.stream.completed.listen((completed) {
-      if (!mounted || _leaving || _retrying) return;
+      if (!mounted || _leaving || _retrying || _startupRecovery.pending) return;
       if (!completed) {
         _handledEof = false;
         _cancelAutoplay();
@@ -529,6 +541,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   bool get _eligibleForStartupRecovery {
     final source = _source;
     return !widget.hdr10Trial &&
+        source?.softwareDecode != true &&
         source?.canUseOriginalTimelineFeatures == true &&
         source?.plan.videoTrack != null &&
         !source!.plan.tracks
@@ -572,13 +585,26 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _beginConnectionWait()) {
       return;
     }
-    if (_waitingForConnection) _clearConnectionWait();
+    final wasWaitingForConnection = _waitingForConnection;
+    if (wasWaitingForConnection) _clearConnectionWait();
 
     final network = MobileStartupRecovery.networkFailure(message);
     if (_nativeActive &&
         !network &&
         MobileStartupRecovery.looksLikeHardwareFailure(message)) {
       _nativeLost();
+      return;
+    }
+    if (!network &&
+        _opened &&
+        !_background &&
+        !_networkErrorShown &&
+        !wasWaitingForConnection &&
+        _hardwareWasActive &&
+        _eligibleForStartupRecovery &&
+        _softwareCaps.allows(_plan!.videoTrack!) &&
+        _startupRecovery.observeRuntimeError(message)) {
+      unawaited(_armRuntimeRecovery(_player.state.position));
       return;
     }
     if (_startupRecovery.pending || _retrying) {
@@ -646,7 +672,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         (_retrying && !_openingSoftware)) {
       return;
     }
+    // A format event isn't proof that frames have advanced after a mid-film error.
+    if (_startupRecovery.runtime && !_openingSoftware) return;
     final firstFrame = !_startupRecovery.decoded;
+    if (firstFrame) unawaited(_readLiveHardwareDecoder());
     final waited = _startupRecovery.pending;
     _startupRecovery.decodedFrame();
     _retryDelay?.cancel();
@@ -660,6 +689,17 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _decoderErrorShown = false;
       _error = null;
     });
+    if (_openingSoftware) {
+      _openingSoftware = false;
+      _decodeResumeAnchor = null;
+      final external = _restoreAfterSoftware;
+      _restoreAfterSoftware = null;
+      if (external != null && _canUseTools) {
+        unawaited(_subtitles
+            .useServer(external, widget.api.downloadSubtitle)
+            .catchError((Object _) {}));
+      }
+    }
     final plan = _plan;
     if (!widget.hdr10Trial &&
         plan != null &&
@@ -668,6 +708,60 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _player.state.playing) {
       _report.begin(plan,
           position: _position, paused: false, playMethod: _reportMethod);
+    }
+  }
+
+  Future<String?> _rendererFrameSignature() async {
+    final native = _player.platform;
+    if (native is! NativePlayer) return null;
+    try {
+      final result = (await native
+              .getProperty('vo-passes', waitForInitialization: false)
+              .timeout(const Duration(milliseconds: 350)))
+          .trim();
+      // No pass timing evidence on some VO implementations. An absent value
+      // must not be mistaken for successful picture output.
+      return result.length > 10 &&
+              result.contains('"fresh"') &&
+              result.contains('"last"')
+          ? result
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _armRuntimeRecovery(Duration failedAt) async {
+    final renderSignature = await _rendererFrameSignature();
+    if (!mounted || _leaving || _background || !_startupRecovery.runtime) {
+      return;
+    }
+    _retryDelay = Timer(
+        const Duration(milliseconds: 800),
+        () => unawaited(_retrySameOriginalInSoftware(
+            failedAt: failedAt, failedRenderSignature: renderSignature)));
+  }
+
+  Future<void> _readLiveHardwareDecoder() async {
+    final native = _player.platform;
+    if (native is! NativePlayer || !_eligibleForStartupRecovery) return;
+    try {
+      final value = (await native
+              .getProperty(
+                'hwdec-current',
+                waitForInitialization: false,
+              )
+              .timeout(const Duration(milliseconds: 450)))
+          .trim()
+          .toLowerCase();
+      if (mounted &&
+          !_leaving &&
+          identical(native, _player.platform) &&
+          value.startsWith('mediacodec')) {
+        _hardwareWasActive = true;
+      }
+    } catch (_) {
+      // The decoder may be unreported; don't infer an active hardware path.
     }
   }
 
@@ -684,7 +778,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         play: !_background && !startPaused,
       );
 
-  Future<void> _retrySameOriginalInSoftware() async {
+  Future<void> _retrySameOriginalInSoftware(
+      {Duration? failedAt, String? failedRenderSignature}) async {
     final source = _source;
     final native = _player.platform;
     bool current() =>
@@ -703,6 +798,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     try {
       await _openingFile?.catchError((Object _) {});
       if (!current() || !_startupRecovery.pending) return;
+      final runtime = _startupRecovery.runtime && failedAt != null;
       final decodedWidth = int.tryParse((await native.getProperty(
             'video-out-params/w',
             waitForInitialization: false,
@@ -710,7 +806,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               .trim()) ??
           0;
       if (!current() || !_startupRecovery.pending) return;
-      if (decodedWidth > 0) {
+      final currentRender = runtime && failedRenderSignature != null
+          ? await _rendererFrameSignature()
+          : null;
+      if (!current() || !_startupRecovery.pending) return;
+      final framesResumed = runtime &&
+          currentRender != null &&
+          currentRender != failedRenderSignature &&
+          _player.state.position > failedAt + const Duration(milliseconds: 250);
+      if ((!runtime && decodedWidth > 0) || framesResumed) {
         setState(_startupRecovery.decodedFrame);
         return;
       }
@@ -730,11 +834,19 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         waitForInitialization: false,
       ))
           .trim();
+      final wasPaused = runtime &&
+          (await native.getProperty('pause', waitForInitialization: false))
+                  .trim() ==
+              'yes';
       if (!current() || !_startupRecovery.takeRetry()) return;
       if (configured.isEmpty || configured == 'no') {
         _recoveryFailed();
         return;
       }
+      final restartAt = runtime ? failedAt : null;
+      _decodeResumeAnchor = restartAt ?? source.resume;
+      _restoreAfterSoftware = _subtitles.external;
+      _cancelAutoplay();
       setState(() {
         _retrying = true;
         _error = null;
@@ -758,10 +870,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         reopen: (same) async {
           _openingSoftware = true;
           final keepTracks = !_episodeTracks.empty;
-          await _openCurrentFile(same, startPaused: keepTracks);
+          await _openCurrentFile(same,
+              startPaused: keepTracks || wasPaused, resumeAt: restartAt);
           if (keepTracks && current()) {
             await _restoreEpisodeTracks();
-            if (current()) await _player.play();
+            if (current() && !wasPaused) await _player.play();
           }
         },
       );
@@ -784,11 +897,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _retrying = false;
       // A late actual frame can still clear this startup-only notice.
       _decoderErrorShown = true;
-      _error = '原片重试后仍未起播。可换一个片源版本，或试用原画优先。';
+      _error = '原片切换解码后仍未恢复。可换一个片源版本，或试用原画优先。';
     });
   }
 
   Duration get _position {
+    final anchored = _decodeResumeAnchor;
+    if (anchored != null) return anchored;
     final position = _player.state.position;
     // The engine may initially report zero while the resume seek is loading.
     if (_player.state.duration <= Duration.zero && position == Duration.zero) {
@@ -799,7 +914,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _open() async {
     try {
-      final audio = await MobileAudioCapabilities.probe(_player);
+      final (audio, software) = await (
+        MobileAudioCapabilities.probe(_player),
+        widget.hdr10Trial
+            ? Future.value(const MobileSoftwareVideo.disabled())
+            : MobileSoftwareVideo.probe(_player),
+      ).wait;
+      _softwareCaps = software;
       if (!mounted || _leaving) return;
       var source = widget.hdr10Trial
           ? await negotiateMobileHdr10Trial(widget.api, widget.item,
@@ -809,6 +930,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               widget.item,
               mode: widget.sourceMode,
               audio: audio,
+              software: software,
             );
       if (!mounted || _leaving) return;
       _source = source;
@@ -832,6 +954,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             widget.item,
             mode: widget.sourceMode,
             audio: audio,
+            software: software,
             allowNativeDolby: false,
           );
           if (!mounted || _leaving) return;

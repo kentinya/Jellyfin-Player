@@ -513,10 +513,12 @@ void main() {
     });
   }
 
-  test('VP9 high profile and AV1 unknown bit depth are not inferred', () {
+  test(
+      'VP9 Profile 2 with unsupported depth and AV1 unknown depth are not inferred',
+      () {
     expect(
         extraVideoMode(const MediaTrackInfo(
-            type: 'Video', codec: 'vp9', profile: 'Profile 2', bitDepth: 10)),
+            type: 'Video', codec: 'vp9', profile: 'Profile 2', bitDepth: 12)),
         isNull);
     expect(
         extraVideoMode(

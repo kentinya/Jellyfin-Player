@@ -1,11 +1,12 @@
 /// Gives mpv's own hardware fallback time to work. A separate reopen is
 /// permitted only once, before decoded video, for the current player instance.
 class MobileStartupRecovery {
-  bool _decoded = false, _pending = false, _attempted = false;
+  bool _decoded = false, _pending = false, _attempted = false, _runtime = false;
 
   bool get decoded => _decoded;
   bool get pending => _pending;
   bool get attempted => _attempted;
+  bool get runtime => _pending && _runtime;
 
   static bool looksLikeHardwareFailure(String text) {
     final s = text.toLowerCase();
@@ -46,18 +47,37 @@ class MobileStartupRecovery {
     return _pending = true;
   }
 
+  /// An error event (not a warning or mere dropped frames) can re-arm the
+  /// same one-shot budget after playback has already produced frames.
+  bool observeRuntimeError(String text) {
+    if (!_decoded ||
+        _pending ||
+        _attempted ||
+        networkFailure(text) ||
+        !looksLikeHardwareFailure(text) ||
+        RegExp(r'fall(?:ing)? back to software decod', caseSensitive: false)
+            .hasMatch(text)) {
+      return false;
+    }
+    _runtime = true;
+    return _pending = true;
+  }
+
   /// A post-decoder frame description is evidence local decode recovered;
   /// do not restart mpv simply because its initial probing logged a failure.
   void decodedFrame() {
     _decoded = true;
-    _pending = false;
+    cancelPending();
   }
 
-  void cancelPending() => _pending = false;
+  void cancelPending() {
+    _pending = false;
+    _runtime = false;
+  }
 
   bool takeRetry() {
-    if (!_pending || _decoded || _attempted) return false;
-    _pending = false;
+    if (!_pending || (_decoded && !_runtime) || _attempted) return false;
+    cancelPending();
     _attempted = true;
     return true;
   }

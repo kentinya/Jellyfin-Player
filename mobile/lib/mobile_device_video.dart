@@ -83,7 +83,15 @@ abstract interface class MobileExtraVideoCapabilities {
 
 class AndroidExtraVideoCapabilities implements MobileExtraVideoCapabilities {
   const AndroidExtraVideoCapabilities();
-  static const _knownModes = {'vp8', 'vp9-8', 'av1-8', 'av1-10'};
+  static const _knownModes = {
+    'vp8',
+    'vp9-8',
+    'vp9-10',
+    'av1-8',
+    'av1-10',
+    'mpeg2video',
+    'mpeg4',
+  };
   static Future<Set<String>>? _snapshot;
 
   @override
@@ -141,6 +149,7 @@ String? extraVideoCodec(MediaTrackInfo video) {
     'vp8' || 'vp08' => 'vp8',
     'vp9' || 'vp09' => 'vp9',
     'av1' || 'av01' => 'av1',
+    'mpeg2video' || 'mpeg4' => name,
     _ => null,
   };
 }
@@ -150,10 +159,13 @@ String? extraVideoMode(MediaTrackInfo video) {
   final bits = video.bitDepth;
   return switch (extraVideoCodec(video)) {
     'vp8' when bits == null || bits == 8 => 'vp8',
+    'mpeg2video' || 'mpeg4' when (bits ?? 8) == 8 => extraVideoCodec(video),
     'vp9'
         when (profile == 'profile 0' || profile == '0') &&
             (bits == null || bits == 8) =>
       'vp9-8',
+    'vp9' when (profile == 'profile 2' || profile == '2') && bits == 10 =>
+      'vp9-10',
     'av1' when profile == 'main' && (bits == 8 || bits == 10) => 'av1-$bits',
     _ => null,
   };

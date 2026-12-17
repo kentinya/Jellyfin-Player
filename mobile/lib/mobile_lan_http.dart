@@ -688,30 +688,39 @@ bool isLanManifest(Uri uri) =>
 
 /// Keep generic containers from opening references. Only the loopback relay's
 /// validated HLS path may use nested requests, through FFmpeg's HLS demuxer.
-Future<void> protectLanMpv(NativePlayer player, {bool hls = false}) async {
+Future<void> protectLanMpv(NativePlayer player, {bool hls = false}) =>
+    protectLanMpvOptions(read: player.getProperty, write: player.setProperty,
+        hls: hls);
+
+Future<void> protectLanMpvOptions({
+  required Future<String> Function(String) read,
+  required Future<void> Function(String, String) write,
+  bool hls = false,
+}) async {
   final values = {
     'access-references': hls ? 'yes' : 'no',
     'autoload-files': 'no',
-    'ytdl': 'no',
+    // mpv does not register ytdl in builds without Lua. There is no
+    // downloader to disable there; still require the two actual safeguards.
+    if ((await read('options/ytdl')).trim().isNotEmpty) 'ytdl': 'no',
   };
-  await clearLanMpvHls(player);
+  await write('options/demuxer-lavf-format', '');
+  await write('options/demuxer-lavf-o', '');
   if (hls) {
-    await player.setProperty('options/demuxer-lavf-format', 'hls');
-    await player.setProperty(
-        'options/demuxer-lavf-o', 'protocol_whitelist=%8%http,tcp');
-    final format =
-        (await player.getProperty('options/demuxer-lavf-format')).trim();
-    final protocols =
-        (await player.getProperty('options/demuxer-lavf-o')).trim();
+    await write('options/demuxer-lavf-format', 'hls');
+    await write('options/demuxer-lavf-o', 'protocol_whitelist=%8%http,tcp');
+    final format = (await read('options/demuxer-lavf-format')).trim();
+    final protocols = (await read('options/demuxer-lavf-o')).trim();
     if (format != 'hls' || protocols != 'protocol_whitelist=http,tcp') {
-      throw StateError('无法验证安全的局域网 HLS 渲染路径。');
+      throw const JellyfinApiException(
+          '局域网片源未打开：播放内核不能确认安全的 HLS 设置。');
     }
   }
   for (final entry in values.entries) {
-    await player.setProperty('options/${entry.key}', entry.value);
-    if ((await player.getProperty('options/${entry.key}')).trim() !=
-        entry.value) {
-      throw StateError('无法启用安全局域网播放。');
+    await write('options/${entry.key}', entry.value);
+    if ((await read('options/${entry.key}')).trim() != entry.value) {
+      throw JellyfinApiException(
+          '局域网片源未打开：播放内核无法确认安全设置（${entry.key}）。');
     }
   }
 }

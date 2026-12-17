@@ -85,6 +85,37 @@ void main() {
             .having((e) => e.message, 'message', isNot(contains('proxy failure')))));
   });
 
+  test('retry same version once without forced server subtitle, not a guessed stream', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      requests.add(body);
+      return http.Response(jsonEncode({
+        'MediaSources': [{
+          'Id': 'source',
+          'Container': 'mkv',
+          'DefaultSubtitleStreamIndex': 3,
+          'SupportsDirectPlay': body['SubtitleStreamIndex'] == -1,
+          'SupportsDirectStream': false,
+          'MediaStreams': [
+            {'Type': 'Subtitle', 'Index': 3, 'Codec': 'pgssub', 'IsForced': true},
+          ],
+        }],
+      }), 200);
+    }))..restoreSession(serverUrl: 'https://jellyfin.test/jf',
+        savedToken: 'test', savedUserId: 'test', savedUsername: 'test');
+    addTearDown(api.dispose);
+    final result = await api.negotiateSources(
+        const JellyfinItem(id: 'movie', name: 'Movie', type: 'Movie'),
+        directPlayOnly: true);
+    expect(requests, hasLength(2));
+    expect(requests.last['MediaSourceId'], 'source');
+    expect(requests.last['SubtitleStreamIndex'], -1);
+    expect(requests.every((r) => r['EnableTranscoding'] == false), isTrue);
+    expect(result.single.supportsDirectPlay, isTrue);
+    expect(result.single.tracks.single.codec, 'pgssub');
+  });
+
   test('resume ticks convert to duration', () {
     final item = JellyfinItem.fromJson({
       'Id': '123', 'Name': 'Episode', 'Type': 'Episode',

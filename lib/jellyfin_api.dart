@@ -1041,6 +1041,27 @@ class JellyfinApi {
         externalSubtitles: subtitles, tracks: trackInfo));
     }
     if (results.isEmpty) {
+      // A default image subtitle can make the server insist on burning it
+      // even though the client can play the original. Ask once for the
+      // same version without server-side subtitles. Never override a
+      // requested track or invent a URL Jellyfin did not authorize.
+      if (!item.isAudio && subtitleStreamIndex == null && audioStreamIndex == null &&
+          sources.length == 1) {
+        final only = sources.single;
+        final id = only['Id']?.toString();
+        final streams = only['MediaStreams'] as List<dynamic>? ?? const [];
+        final hasDefaultSubtitle = ((_asInt(only['DefaultSubtitleStreamIndex']) ?? -1) >= 0) ||
+            streams.whereType<Map>().any((track) => track['Type'] == 'Subtitle' &&
+                (track['IsDefault'] == true || track['IsForced'] == true));
+        if (id != null && id.isNotEmpty && (mediaSourceId == null || id == mediaSourceId) &&
+            hasDefaultSubtitle) {
+          return negotiateSources(item, forceVideoTranscode: forceVideoTranscode,
+              directPlayOnly: directPlayOnly, allowAudioStreamCopy: allowAudioStreamCopy,
+              startAt: startAt, maxStreamingBitrate: maxStreamingBitrate,
+              deviceProfile: deviceProfile, mediaSourceId: id, subtitleStreamIndex: -1,
+              serverPathOnly: serverPathOnly);
+        }
+      }
       if (directPlayOnly) throw const JellyfinApiException(noDirectSource);
       if (noSmoothSource != null) throw JellyfinApiException(noSmoothSource);
       throw JellyfinApiException(

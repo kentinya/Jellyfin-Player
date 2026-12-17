@@ -29,19 +29,19 @@ class Event(ctypes.Structure):
 class EndFile(ctypes.Structure):
     _fields_ = [("reason", ctypes.c_int), ("error", ctypes.c_int)]
 
-def smoke(dll, audio):
+def smoke(dll, audio, *, video=False):
     if platform.system() != "Windows" or ctypes.sizeof(ctypes.c_void_p) != 8:
         raise RuntimeError("The ABI/decode smoke requires 64-bit Windows Python")
     from _ctypes import FreeLibrary
 
     lib = ctypes.CDLL(str(dll))
     try:
-        smoke_loaded(lib, audio)
+        smoke_loaded(lib, audio, video=video)
     finally:
         # Windows won't let TemporaryDirectory remove a mapped DLL.
         FreeLibrary(lib._handle)
 
-def smoke_loaded(lib, audio):
+def smoke_loaded(lib, audio, *, video=False):
     ptr, string, integer = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int
 
     def export(name, result, *args):
@@ -65,14 +65,16 @@ def smoke_loaded(lib, audio):
         raise RuntimeError("Cannot create candidate mpv context")
     try:
         for option, value in ((b"config", b"no"), (b"ao", b"null"),
-                              (b"vid", b"no"), (b"load-scripts", b"no")):
+                              (b"vid", b"auto" if video else b"no"),
+                              (b"vo", b"null"), (b"load-scripts", b"no"),
+                              (b"http-header-fields", b"X-Cinema-Test: network-smoke")):
             if set_option(handle, option, value) < 0:
                 raise RuntimeError(f"Cannot set {option!r} on candidate")
         if initialize(handle) < 0:
             raise RuntimeError("Cannot initialize candidate libmpv")
         args = (string * 3)(b"loadfile", str(audio).encode("utf-8"), None)
         if command(handle, args) < 0:
-            raise RuntimeError("Candidate could not open synthetic WAV")
+            raise RuntimeError("Candidate could not open synthetic media")
         loaded = False
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -83,7 +85,7 @@ def smoke_loaded(lib, audio):
                 end = ctypes.cast(event.data, ctypes.POINTER(EndFile)).contents
                 if not loaded or end.reason != 0 or end.error < 0:
                     raise RuntimeError(f"Decode did not reach clean EOF: {end.reason}/{end.error}")
-                print(f"Candidate mpv client API {api >> 16}.{api & 0xFFFF}; synthetic PCM reached EOF.")
+                print(f"Candidate mpv client API {api >> 16}.{api & 0xFFFF}; synthetic media reached EOF.")
                 return
         raise RuntimeError("Timed out waiting for candidate PCM decode")
     finally:

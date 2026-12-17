@@ -52,9 +52,15 @@ jobs:
       - name: Analyze, test, and compile Windows Release
         shell: pwsh
         run: ./tool/check_windows.ps1
+      - name: Retain baseline libmpv for a network A/B test
+        shell: pwsh
+        run: Copy-Item build/windows/x64/runner/Release/libmpv-2.dll (Join-Path $env:RUNNER_TEMP 'baseline-libmpv-2.dll')
       - name: Build portable ZIP and setup EXE
         shell: pwsh
         run: ./tool/package_windows.ps1 -RequireInstaller
+      - name: Compare both Windows libmpv builds on the same HTTP and 302 video
+        shell: pwsh
+        run: python tool/smoke_windows_network_pair.py (Join-Path $env:RUNNER_TEMP 'baseline-libmpv-2.dll') build/windows/x64/runner/Release/libmpv-2.dll
       - name: Verify package hashes
         shell: pwsh
         run: ./tool/verify_release.ps1

@@ -474,7 +474,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (opening || rendererStarting) {
         if ((plan?.needsDolbyVisionDecodeRecovery == true && !usingTranscode) ||
             _isHardwareDecodeError(message)) {
-          openingPlaybackError = message;
+          openingPlaybackError = '播放内核未能启动视频解码。';
+          if (_isHardwareDecodeError(message)) {
+            openingPlaybackError = 'hardware decoder：视频解码器未能启动。';
+          }
+        } else if (RegExp(r'http|tls|tcp:|connect|could not open|failed to open|'
+            r'unrecognized file format|loading failed', caseSensitive: false)
+            .hasMatch(message)) {
+          // Never expose URLs, server tokens or signed CDN query strings.
+          openingPlaybackError = '已取得片源，但播放内核未能读取视频流。';
         }
         return;
       }
@@ -697,6 +705,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     bool current() => _currentEntry(attempt) && !_entryPictureShown;
     if (!current()) return;
 
+    var firstFrame = false;
     try {
       if (native) {
         final engine = player.platform;
@@ -712,12 +721,18 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       } else {
         await video.waitUntilFirstFrameRendered
             .timeout(const Duration(seconds: 3));
+        firstFrame = true;
       }
     } catch (_) {
       // Don't leave a permanent curtain if the renderer never publishes its
       // notification. The existing playback error/retry remains available.
     }
     if (!current()) return;
+    if (!native && !firstFrame &&
+        !player.state.tracks.video.any((track) => isRealTrack(track.id)) &&
+        player.state.duration == Duration.zero) {
+      throw const JellyfinApiException('已请求片源，但未读到视频轨或时长。');
+    }
     // Keep the cover for the frame scheduling the texture/host update.
     WidgetsBinding.instance.ensureVisualUpdate();
     await WidgetsBinding.instance.endOfFrame;
@@ -772,7 +787,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       // that can be discarded while the media is still loading.
       await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
         start: engineStart > Duration.zero ? engineStart : null),
-        play: !holdForEntry && playAfterOpen);
+        play: !holdForEntry && playAfterOpen)
+          .timeout(const Duration(seconds: 12), onTimeout: () {
+        throw const JellyfinApiException('已取得片源，但播放内核打开视频流超时。');
+      });
       if (disposed || stopReported || _host.isClosing) return;
       if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
       if (nativeSurface && hdrController != null && !activeItem.isAudio) {

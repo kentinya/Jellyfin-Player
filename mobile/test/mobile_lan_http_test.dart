@@ -8,6 +8,29 @@ import 'package:jellyfin_cinema_mobile/mobile_lan_http.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 void main() {
+  test('LAN playback works with an absent optional Lua downloader option', () async {
+    final options = {
+      'options/access-references': 'yes',
+      'options/autoload-files': 'yes',
+    };
+    final writes = <String>[];
+    Future<String> read(String key) async => options[key] ?? '';
+    Future<void> write(String key, String value) async {
+      writes.add(key);
+      options[key] = value;
+    }
+    await protectLanMpvOptions(read: read, write: write);
+    expect(writes, isNot(contains('options/ytdl')));
+    expect(options['options/access-references'], 'no');
+    expect(options['options/autoload-files'], 'no');
+    options['options/ytdl'] = 'yes';
+    await protectLanMpvOptions(read: read, write: write);
+    expect(options['options/ytdl'], 'no');
+    await expectLater(
+        protectLanMpvOptions(read: (_) async => '', write: (_, __) async {}),
+        throwsA(isA<JellyfinApiException>()));
+  });
+
   test('LAN HTTP requires consent for an IPv4 or hostname', () {
     for (final host in [
       '10.0.0.8',

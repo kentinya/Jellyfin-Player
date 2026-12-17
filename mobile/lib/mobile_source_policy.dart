@@ -189,6 +189,11 @@ Map<String, Object?> androidSourceProfile(
         {'Format': 'subrip', 'Method': 'Embed'},
         {'Format': 'ass', 'Method': 'Embed'},
         {'Format': 'ssa', 'Method': 'Embed'},
+        // The bundled libmpv decodes embedded PGS; the native HDR surface
+        // already routes image subtitles to the Flutter texture renderer.
+        {'Format': 'pgs', 'Method': 'Embed'},
+        {'Format': 'pgssub', 'Method': 'Embed'},
+        {'Format': 'hdmv_pgs_subtitle', 'Method': 'Embed'},
       ],
     };
 

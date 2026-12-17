@@ -35,6 +35,8 @@ internal data class MusicSystemState(
     val hasTrack: Boolean = false,
     val previous: Boolean = false,
     val next: Boolean = false,
+    val focusResumePending: Boolean = false,
+    val networkStream: Boolean = false,
 ) {
     companion object {
         fun from(raw: Map<*, *>): MusicSystemState = MusicSystemState(
@@ -44,6 +46,7 @@ internal data class MusicSystemState(
             (raw["position"] as? Number)?.toLong()?.coerceAtLeast(0) ?: 0,
             raw["playing"] == true, raw["loading"] == true, raw["hasTrack"] == true,
             raw["previous"] == true, raw["next"] == true,
+            raw["focusResumePending"] == true, raw["networkStream"] == true,
         )
     }
 }
@@ -57,6 +60,7 @@ internal object MusicSystemBridge {
     private var app: Context? = null
     private var focus: AudioFocusRequest? = null
     private var focusHeld = false
+    private var focusTransientLoss = false
     private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
     private var focusEpoch = 0L
 
@@ -84,7 +88,9 @@ internal object MusicSystemBridge {
                             val data = call.arguments as? Map<*, *>
                             if (data != null) {
                                 state = MusicSystemState.from(data)
-                                if (!state.playing && !state.loading) abandonFocus()
+                                if (!state.playing && !state.loading &&
+                                    !state.focusResumePending
+                                ) abandonFocus()
                                 service?.refresh(token, state)
                             }
                         }
@@ -115,6 +121,7 @@ internal object MusicSystemBridge {
             close(owner)
         }
         owner = token
+        if (focusTransientLoss) return "denied"
         if (!runCatching { requestFocus() }.getOrDefault(false)) {
             close(token)
             return "denied"
@@ -141,13 +148,25 @@ internal object MusicSystemBridge {
         val epoch = ++focusEpoch
         val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
             handler.post {
-                if (owner == token && focusEpoch == epoch &&
-                    (change == AudioManager.AUDIOFOCUS_LOSS ||
-                        change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
-                        change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
-                ) {
-                    emit("pause", token)
-                    if (change == AudioManager.AUDIOFOCUS_LOSS) abandonFocus()
+                if (owner != token || focusEpoch != epoch) return@post
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS -> {
+                        abandonFocus()
+                        emit("focusLoss", token)
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                        if (!focusTransientLoss) {
+                            focusTransientLoss = true
+                            emit("focusTransientLoss", token)
+                        }
+                    }
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        if (focusTransientLoss) {
+                            focusTransientLoss = false
+                            emit("focusGain", token)
+                        }
+                    }
                 }
             }
         }
@@ -183,6 +202,7 @@ internal object MusicSystemBridge {
         focus = null
         legacyFocusListener = null
         focusHeld = false
+        focusTransientLoss = false
     }
 
     fun emit(command: String, expected: Long = owner) {
@@ -218,6 +238,7 @@ class MusicForegroundService : Service() {
     private lateinit var session: MediaSession
     private lateinit var notifications: NotificationManager
     private var wakeLock: PowerManager.WakeLock? = null
+    private val streamingWifi by lazy { MusicStreamingWifiLock(this, handler) }
     private var primed = false
     private var lastNotificationKey: List<Any>? = null
     private var idleSince: Long? = null
@@ -345,6 +366,7 @@ class MusicForegroundService : Service() {
             handler.postDelayed(idle, 10 * 60 * 1000L)
         }
         keepAwake(working)
+        streamingWifi.refresh(working && data.hasTrack && data.networkStream)
     }
 
     private fun keepAwake(enabled: Boolean) {
@@ -415,6 +437,7 @@ class MusicForegroundService : Service() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         keepAwake(false)
+        streamingWifi.close()
         runCatching { unregisterReceiver(noisy) }
         session.isActive = false
         session.release()

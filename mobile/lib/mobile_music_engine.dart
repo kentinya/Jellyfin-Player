@@ -4,6 +4,8 @@ import 'package:jellyfin_universal_player/music_playback_session.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'mobile_lan_http.dart';
+import 'mobile_music_network_source.dart';
+import 'mobile_music_system.dart';
 
 abstract interface class MobileMusicEngine implements MusicPlaybackEngine {
   Duration get duration;
@@ -19,7 +21,7 @@ abstract interface class MobileMusicEngine implements MusicPlaybackEngine {
 }
 
 /// Creates no native player until a song is selected.
-class NativeMobileMusicEngine implements MobileMusicEngine {
+class NativeMobileMusicEngine implements MobileMusicEngine, MusicNetworkStream {
   NativeMobileMusicEngine({this.resolve});
   final MobileLanMedia Function(Uri)? resolve;
   Player? _player;
@@ -28,6 +30,17 @@ class NativeMobileMusicEngine implements MobileMusicEngine {
   final _errors = StreamController<String>.broadcast();
   final _subscriptions = <StreamSubscription<dynamic>>[];
   bool _background = false;
+  bool _networkStream = false;
+  bool _lanHlsApplied = false;
+
+  @override
+  bool get networkStream => _networkStream;
+
+  void _updateNetworkStream(bool next) {
+    if (_networkStream == next) return;
+    _networkStream = next;
+    if (!_changes.isClosed) _changes.add(null);
+  }
 
   @override
   Duration get position => _player?.state.position ?? Duration.zero;
@@ -66,13 +79,26 @@ class NativeMobileMusicEngine implements MobileMusicEngine {
     if (media.relay) {
       final native = _player!.platform;
       if (native is! NativePlayer) throw StateError('本地安全播放不可用');
-      await protectLanMpv(native);
+      await protectLanMpv(native, hls: media.hls);
+      _lanHlsApplied = media.hls;
+    } else if (_player?.platform case final NativePlayer native
+        when _lanHlsApplied) {
+      await clearLanMpvHls(native);
+      _lanHlsApplied = false;
     }
-    await _player!.open(
-      Media(media.url.toString(), httpHeaders: media.headers, start: start),
-      play: !_background,
+    _updateNetworkStream(
+      isRemoteMusicStream(media.url, trustedRelay: media.relay),
     );
-    if (_background) await _player?.pause();
+    try {
+      await _player!.open(
+        Media(media.url.toString(), httpHeaders: media.headers, start: start),
+        play: !_background,
+      );
+      if (_background) await _player?.pause();
+    } catch (_) {
+      _updateNetworkStream(false);
+      rethrow;
+    }
   }
 
   @override
@@ -102,13 +128,17 @@ class NativeMobileMusicEngine implements MobileMusicEngine {
   void allowForeground() => _background = false;
 
   @override
-  Future<void> stop() async => _player?.stop();
+  Future<void> stop() async {
+    _updateNetworkStream(false);
+    await _player?.stop();
+  }
 
   @override
   Future<void> dispose() async {
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }
+    _networkStream = false;
     await _player?.dispose();
     _player = null;
     await Future.wait([_changes.close(), _completed.close(), _errors.close()]);

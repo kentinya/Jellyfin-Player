@@ -48,6 +48,7 @@ import 'mobile_video_options.dart';
 import 'mobile_video_cache.dart';
 import 'mobile_video_chrome.dart';
 import 'mobile_video_pip.dart';
+import 'mobile_video_audio_focus.dart';
 import 'mobile_video_gestures.dart';
 
 // Keep the conservative/default profile available to the Android baseline test.
@@ -80,8 +81,24 @@ class MobileVideoPage extends StatefulWidget {
 
 class _MobileVideoPageState extends State<MobileVideoPage>
     with WidgetsBindingObserver {
-  late final _playback = MobilePlaybackSession(Player(
-      configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn)));
+  late final _playback = MobilePlaybackSession(
+    Player(configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn)),
+    videoAudioFocus: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+        ? MobileVideoAudioFocus(onPaused: _onVideoAudioPaused)
+        : null,
+  );
+
+  void _onVideoAudioPaused(MobileVideoAudioPause reason) {
+    if (!mounted || _leaving || _background) return;
+    _cancelAutoplay();
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+      content: Text(switch (reason) {
+        MobileVideoAudioPause.denied => '当前无法获取音频焦点，请稍后点击继续播放。',
+        MobileVideoAudioPause.focusLost => '音频被其他应用占用，已暂停。',
+        MobileVideoAudioPause.outputDisconnected => '耳机或蓝牙音频已断开，已暂停。',
+      }),
+    ));
+  }
   late final _player = Player(platformPlayer: _playback);
   MobileMpvDirectAudio? _mpvDirectAudio;
   Timer? _mpvAudioWatch;
@@ -815,7 +832,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           if (_canUseTools &&
               !_background &&
               !(_nativeVisible && _nativeFailed)) {
-            unawaited((play ? _player.play() : _player.pause())
+            unawaited((play ? _playback.playFromUser() : _playback.pauseFromUser())
                 .catchError((Object _) {}));
           }
         },
@@ -1137,7 +1154,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       {bool startPaused = false, Duration? resumeAt}) async {
     final media = MobileLanMedia.resolve(widget.api, source.url, image: false);
     if (_playback.native case final native?) {
-      if (media.relay) await protectLanMpv(native);
+      if (media.relay) await protectLanMpv(native, hls: media.hls);
       _mpvDirectAudio ??= MobileMpvDirectAudio(
         read: (key) => native
             .getProperty(key, waitForInitialization: false)

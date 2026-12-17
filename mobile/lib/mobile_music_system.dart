@@ -4,7 +4,21 @@ import 'package:flutter/services.dart';
 
 enum MobileMusicAccess { background, foreground, denied }
 
-enum MobileMusicAction { play, pause, next, previous, stop, serviceStopped }
+enum MobileMusicAction {
+  play,
+  pause,
+  next,
+  previous,
+  stop,
+  serviceStopped,
+  focusTransientLoss,
+  focusGain,
+  focusLoss,
+}
+
+abstract interface class MusicNetworkStream {
+  bool get networkStream;
+}
 
 typedef MobileMusicCommand = ({int owner, MobileMusicAction action});
 
@@ -26,10 +40,13 @@ class MobileMusicSnapshot {
     required this.hasTrack,
     required this.previous,
     required this.next,
+    this.focusResumePending = false,
+    this.networkStream = false,
   });
   final String? title, artist;
   final Duration duration, position;
   final bool playing, loading, hasTrack, previous, next;
+  final bool focusResumePending, networkStream;
 
   Map<String, Object> arguments(int owner) => {
         'owner': owner,
@@ -42,6 +59,8 @@ class MobileMusicSnapshot {
         'hasTrack': hasTrack,
         'previous': previous,
         'next': next,
+        'focusResumePending': focusResumePending,
+        'networkStream': networkStream,
       };
 }
 

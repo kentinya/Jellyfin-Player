@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -8,9 +9,14 @@ import 'package:http/io_client.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'mobile_lan_hls.dart';
+
 final mobileLanSessions = Expando<MobileLanHttp>('mobile LAN transport');
-final _privateAuthority = RegExp(
-    r'^http://((?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3})(?::[0-9]{1,5})?(?:/|$)');
+final _lanName = RegExp(
+    r'^(?=.{1,253}$)(?=.*[a-z])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$');
+final _httpAuthority = RegExp(
+    r'^http://([a-zA-Z0-9.-]+)(?::[0-9]{1,5})?(?:/|$)',
+    caseSensitive: false);
 
 Uri mobileServer(String input, {bool allowLanHttp = false}) {
   final raw = input.trim();
@@ -24,12 +30,19 @@ Uri mobileServer(String input, {bool allowLanHttp = false}) {
       uri.port > 0 &&
       uri.port <= 65535) {
     if (uri.scheme == 'https') return uri;
-    final host = _privateAuthority.firstMatch(raw)?.group(1);
-    if (allowLanHttp && host == uri.host && isPrivateLanHost(uri.host)) {
+    final host = _httpAuthority.firstMatch(raw)?.group(1)?.toLowerCase();
+    if (allowLanHttp &&
+        host != null &&
+        host == uri.host &&
+        (isPrivateLanHost(host) ||
+            (_lanName.hasMatch(host) &&
+                host != 'localhost' &&
+                !host.endsWith('.localhost') &&
+                !RegExp(r'^0x[0-9a-f.]+$').hasMatch(host)))) {
       return uri;
     }
   }
-  throw const FormatException('请输入 HTTPS 服务器地址，或明确允许可信局域网的私有 IPv4 HTTP 地址。');
+  throw const FormatException('请输入 HTTPS 服务器地址，或明确允许局域网 HTTP（私有 IPv4 或局域网域名）。');
 }
 
 bool isPrivateLanHost(String host) {
@@ -46,10 +59,11 @@ bool isPrivateLanHost(String host) {
 }
 
 class MobileLanMedia {
-  const MobileLanMedia(this.url, this.headers, {this.relay = false});
+  const MobileLanMedia(this.url, this.headers,
+      {this.relay = false, this.hls = false});
   final Uri url;
   final Map<String, String> headers;
-  final bool relay;
+  final bool relay, hls;
 
   static MobileLanMedia resolve(JellyfinApi api, Uri uri,
       {required bool image}) {
@@ -58,54 +72,114 @@ class MobileLanMedia {
     if (lan == null) throw StateError('局域网 HTTP 未获授权');
     return MobileLanMedia(
         lan.relay(uri, api.mediaHeaders, image: image), const {},
-        relay: true);
+        relay: true, hls: !image && _isHls(uri));
   }
 }
 
-/// Explicit, in-memory authorization for one literal IP:port on the current
-/// Android local network. No passwords, tokens or authorization are restored
-/// on restart. The two native players receive only opaque loopback URLs.
+class MobileLanNetwork {
+  const MobileLanNetwork(this.identity, this.localIp, this.peerIp);
+  final String identity, localIp, peerIp;
+}
+
+class MobileLanGrant {
+  const MobileLanGrant(this.networkId, this.peerIp);
+  final String networkId, peerIp;
+}
+
+class MobileLanReconfirmationRequired implements Exception {
+  const MobileLanReconfirmationRequired();
+  @override
+  String toString() => '当前网络或服务器 IP 已变更。请确认局域网后重试，不必重输密码。';
+}
+
+class MobileLanUnavailable implements Exception {
+  const MobileLanUnavailable();
+  @override
+  String toString() => '当前 Wi-Fi / 网线未找到可直达的私有 IPv4 服务器。';
+}
+
+/// One approved HTTP origin and resolved private peer. Transport may be
+/// rebuilt after a local DHCP change without deleting tokens or relay tickets.
 class MobileLanHttp extends http.BaseClient {
   MobileLanHttp({
     http.Client? secure,
     HttpClient Function()? newUpstream,
-    Future<String?> Function(String)? network,
+    Future<MobileLanNetwork?> Function(String)? network,
   })  : _secure = secure ?? http.Client(),
         _newUpstream = newUpstream ?? HttpClient.new,
         _bindSocket = newUpstream == null,
         _network = network ?? _androidNetwork;
 
   static const _channel = MethodChannel('app.jellyfincinema/lan_http');
-  static Future<String?> _androidNetwork(String host) =>
-      _channel.invokeMethod<String>('network', {'host': host});
+  static Future<MobileLanNetwork?> _androidNetwork(String host) async {
+    final data = await _channel
+        .invokeMapMethod<String, String>('network', {'host': host});
+    final id = data?['id'], local = data?['local'], peer = data?['peer'];
+    return id == null || local == null || peer == null
+        ? null
+        : MobileLanNetwork(id, local, peer);
+  }
 
   final http.Client _secure;
   final HttpClient Function() _newUpstream;
   final bool _bindSocket;
   Timer? _guard;
-  bool _checking = false;
-  final Future<String?> Function(String) _network;
+  Future<MobileLanNetwork?>? _lookupInFlight;
+  final Future<MobileLanNetwork?> Function(String) _network;
   final _random = Random.secure();
   Uri? _origin;
-  String? _networkId;
+  MobileLanGrant? _grant;
+  String? _sourceIp;
+  bool _notified = false;
+  void Function()? onTrustRequired;
+  void Function()? onTrustRestored;
   HttpClient? _upstream;
   IOClient? _client;
   HttpServer? _bridge;
-  final _tickets = <String, (Uri, Map<String, String>, bool)>{};
-  final _paths = <(Uri, bool), String>{};
+  final _tickets = <String, (Uri, Map<String, String>, bool, String)>{};
+  final _paths = <(Uri, bool, String), String>{};
   int _revision = 0;
   bool _closed = false;
+  MobileLanGrant? get grant => _grant;
+  bool get requiresConfirmation => _notified;
   static const _singleRange = r'^bytes=(?:[0-9]+-[0-9]*|-[0-9]+)$';
 
-  Future<void> authorize(Uri uri) async {
+  Future<MobileLanNetwork?> _lookup(String host) async {
+    final current = _lookupInFlight;
+    if (current != null) return current;
+    final pending = Future<MobileLanNetwork?>.sync(() => _network(host))
+        .timeout(const Duration(seconds: 5))
+        .then((result) {
+      if (result == null ||
+          result.identity.isEmpty ||
+          !isPrivateLanHost(result.peerIp) ||
+          InternetAddress.tryParse(result.localIp)?.type !=
+              InternetAddressType.IPv4 ||
+          (isPrivateLanHost(host) && result.peerIp != host)) {
+        return null;
+      }
+      return result;
+    }).catchError((Object _) => null);
+    _lookupInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (identical(_lookupInFlight, pending)) _lookupInFlight = null;
+    }
+  }
+
+  Future<void> authorize(Uri uri, {MobileLanGrant? remembered}) async {
     revoke();
     if (_closed) throw StateError('此连接已关闭');
     final revision = _revision;
     final target = mobileServer(uri.toString(), allowLanHttp: true);
     if (target.scheme != 'http') return;
-    final id = await _network(target.host);
-    if (id == null || revision != _revision || _closed) {
-      throw const FormatException('此服务器不在当前 Wi-Fi / 网线的可信局域网。');
+    final network = await _lookup(target.host);
+    if (network == null || revision != _revision || _closed) {
+      throw const MobileLanUnavailable();
+    }
+    if (remembered != null && !_matches(remembered, network)) {
+      throw const MobileLanReconfirmationRequired();
     }
     final bridge = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     if (revision != _revision || _closed) {
@@ -114,39 +188,84 @@ class MobileLanHttp extends http.BaseClient {
     }
     _bridge = bridge;
     _origin = target;
-    _networkId = id;
+    _grant = MobileLanGrant(network.identity, network.peerIp);
+    _openUpstream(network);
+    _guard = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (!permits(target)) return;
+      try {
+        await _ensureNetwork(target);
+      } catch (_) {
+        // Close only sockets until the approved network returns. Preserve
+        // the grant, token and opaque relay URLs.
+      }
+    });
+    bridge.listen((request) => unawaited(_serve(request)));
+  }
+
+  static bool _matches(MobileLanGrant grant, MobileLanNetwork network) =>
+      grant.networkId == network.identity && grant.peerIp == network.peerIp;
+
+  Future<void> reconfirm() async {
+    final target = _origin;
+    if (target == null || _closed) throw StateError('局域网会话已结束');
+    final revision = _revision;
+    final network = await _lookup(target.host);
+    if (network == null || revision != _revision) {
+      throw const FormatException('当前网络还未连接到此服务器。');
+    }
+    _grant = MobileLanGrant(network.identity, network.peerIp);
+    if (_notified) onTrustRestored?.call();
+    _notified = false;
+    _openUpstream(network);
+  }
+
+  void _closeUpstream() {
+    final client = _client;
+    _client = null;
+    final upstream = _upstream;
+    _upstream = null;
+    _sourceIp = null;
+    client?.close();
+    upstream?.close(force: true);
+  }
+
+  void _openUpstream(MobileLanNetwork network) {
+    _closeUpstream();
+    _sourceIp = network.localIp;
     final upstream = _upstream = _newUpstream()
       ..autoUncompress = false
       ..connectionTimeout = const Duration(seconds: 12);
     upstream.findProxy = (_) => 'DIRECT';
     if (_bindSocket) {
-      final local = InternetAddress.tryParse(id.split('|').last);
-      if (local == null || local.type != InternetAddressType.IPv4) {
-        revoke();
-        throw const FormatException('当前网络没有可绑定的 IPv4 地址。');
-      }
       upstream.connectionFactory = (url, proxyHost, proxyPort) async {
         if (proxyHost != null || proxyPort != null) {
           throw http.ClientException('局域网连接不使用代理');
         }
-        await _ensureNetwork(url);
-        return Socket.startConnect(InternetAddress(url.host), url.port,
-            sourceAddress: local);
+        final revision = _revision;
+        bool current(MobileLanNetwork? check) =>
+            permits(url) &&
+            check != null &&
+            _matches(_grant!, check) &&
+            check.localIp == network.localIp &&
+            identical(_upstream, upstream) &&
+            revision == _revision;
+        if (!current(await _lookup(url.host))) {
+          throw http.ClientException('局域网连接已变更');
+        }
+        final task = await Socket.startConnect(
+            InternetAddress(network.peerIp), url.port,
+            sourceAddress: InternetAddress(network.localIp));
+        // Recheck after TCP connects and before the HTTP client can write headers.
+        return ConnectionTask.fromSocket(task.socket.then((socket) async {
+          if (!current(await _lookup(url.host))) {
+            socket.destroy();
+            throw http.ClientException('局域网连接已变更');
+          }
+          return socket;
+        }), task.cancel);
       };
     }
     _client = IOClient(upstream);
-    _guard = Timer.periodic(const Duration(seconds: 3), (_) async {
-      if (_checking || !permits(target)) return;
-      _checking = true;
-      try {
-        await _ensureNetwork(target);
-      } catch (_) {
-        // Network changes revoke all tickets and close upstream sockets.
-      } finally {
-        _checking = false;
-      }
-    });
-    bridge.listen((request) => unawaited(_serve(request)));
   }
 
   bool permits(Uri uri) {
@@ -163,11 +282,25 @@ class MobileLanHttp extends http.BaseClient {
   Future<void> _ensureNetwork(Uri uri) async {
     if (!permits(uri)) throw http.ClientException('该地址未获局域网 HTTP 授权');
     final revision = _revision;
-    final id = await _network(uri.host).catchError((Object _) => null);
-    if (revision != _revision || id == null || id != _networkId) {
-      if (revision == _revision) revoke();
-      throw http.ClientException('网络已变更，请重新确认局域网连接');
+    final network = await _lookup(uri.host);
+    if (revision != _revision || !permits(uri)) {
+      throw http.ClientException('局域网会话已结束');
     }
+    if (network == null) {
+      _closeUpstream();
+      throw http.ClientException('局域网暂时不可用，可在连接恢复后重试');
+    }
+    if (!_matches(_grant!, network)) {
+      _closeUpstream();
+      if (!_notified) {
+        _notified = true;
+        onTrustRequired?.call();
+      }
+      throw const MobileLanReconfirmationRequired();
+    }
+    if (_notified) onTrustRestored?.call();
+    _notified = false;
+    if (_client == null || _sourceIp != network.localIp) _openUpstream(network);
   }
 
   @override
@@ -193,30 +326,36 @@ class MobileLanHttp extends http.BaseClient {
     if (bridge == null || !permits(uri)) {
       throw const JellyfinApiException('局域网 HTTP 未获授权或网络已变更，请重新连接。');
     }
-    if (!image && isLanManifest(uri)) {
-      throw const JellyfinApiException('局域网 HTTP 暂不播放 HLS/DASH，请用原画直放或 HTTPS。');
+    final hls = !image && _isHls(uri);
+    if (!image && !hls && isLanManifest(uri)) {
+      throw const JellyfinApiException('局域网 HTTP 不支持 DASH 或文件引用列表。');
     }
-    final key = (uri, image);
+    return _ticket(uri, headers, image: image, suffix: hls ? '.m3u8' : '');
+  }
+
+  Uri _ticket(Uri uri, Map<String, String> headers,
+      {required bool image, required String suffix}) {
+    final key = (uri, image, suffix);
     final existing = _paths[key];
     final ticket = existing ??
         List.generate(24,
                 (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'))
             .join();
     _paths[key] = ticket;
-    _tickets[ticket] = (uri, Map.unmodifiable(headers), image);
-    if (_tickets.length > 3000) {
+    _tickets[ticket] = (uri, Map.unmodifiable(headers), image, suffix);
+    if (_tickets.length > 12000) {
       _tickets.remove(_tickets.keys.first);
       _paths.remove(_paths.keys.first);
     }
-    return Uri.http('127.0.0.1:${bridge.port}', '/media/$ticket');
+    return Uri.http('127.0.0.1:${_bridge!.port}', '/media/$ticket$suffix');
   }
 
   Future<void> _serve(HttpRequest request) async {
     final reply = request.response;
     reply.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
     try {
-      final match =
-          RegExp(r'^/media/([a-f0-9]{48})$').firstMatch(request.uri.path);
+      final match = RegExp(r'^/media/([a-f0-9]{48})(\.[a-z0-9]+)?$')
+          .firstMatch(request.uri.path);
       final entry = match == null ? null : _tickets[match.group(1)];
       if (entry == null ||
           request.uri.hasQuery ||
@@ -227,7 +366,12 @@ class MobileLanHttp extends http.BaseClient {
         reply.statusCode = HttpStatus.notFound;
         return;
       }
-      final (uri, headers, image) = entry;
+      final (uri, headers, image, suffix) = entry;
+      final hls = suffix == '.m3u8';
+      if (suffix != (match?.group(2) ?? '')) {
+        reply.statusCode = HttpStatus.notFound;
+        return;
+      }
       await _ensureNetwork(uri);
       final range = request.headers.value(HttpHeaders.rangeHeader);
       if (range != null && !RegExp(_singleRange).hasMatch(range)) {
@@ -237,7 +381,9 @@ class MobileLanHttp extends http.BaseClient {
       final upstream = await _upstream!.openUrl(request.method, uri);
       upstream.followRedirects = false;
       headers.forEach(upstream.headers.set);
-      if (range != null) upstream.headers.set(HttpHeaders.rangeHeader, range);
+      if (!hls && range != null) {
+        upstream.headers.set(HttpHeaders.rangeHeader, range);
+      }
       final response =
           await upstream.close().timeout(const Duration(seconds: 20));
       if (response.statusCode != 200 && response.statusCode != 206) {
@@ -247,11 +393,50 @@ class MobileLanHttp extends http.BaseClient {
         return;
       }
       final type = response.headers.contentType?.mimeType.toLowerCase() ?? '';
+      if (hls) {
+        if (response.statusCode != 200 ||
+            !const {
+              'application/vnd.apple.mpegurl',
+              'application/x-mpegurl',
+              'audio/mpegurl',
+              'audio/x-mpegurl',
+              'application/octet-stream',
+              'text/plain'
+            }.contains(type)) {
+          await response.listen((_) {}).cancel();
+          reply.statusCode = HttpStatus.unsupportedMediaType;
+          return;
+        }
+        reply.headers.contentType =
+            ContentType('application', 'vnd.apple.mpegurl');
+        if (request.method == 'HEAD') return;
+        final bytes = <int>[];
+        await for (final chunk
+            in response.timeout(const Duration(seconds: 10))) {
+          if (bytes.length + chunk.length > 2 * 1024 * 1024) {
+            throw const FormatException('局域网 HLS 列表过大');
+          }
+          bytes.addAll(chunk);
+        }
+        final playlist = rewriteLanHls(utf8.decode(bytes), (raw, manifest) {
+          final child = _hlsChild(uri, raw);
+          return _ticket(child, headers,
+                  image: false,
+                  suffix: manifest || _isHls(child)
+                      ? '.m3u8'
+                      : _segmentSuffix(child))
+              .toString();
+        });
+        reply.write(playlist);
+        return;
+      }
       if (image
           ? !type.startsWith('image/') || type == 'image/svg+xml'
           : !type.startsWith('video/') &&
               !type.startsWith('audio/') &&
-              type != 'application/octet-stream') {
+              type != 'application/octet-stream' &&
+              type != 'application/mp4' &&
+              type != 'text/vtt') {
         await response.listen((_) {}).cancel();
         reply.statusCode = HttpStatus.unsupportedMediaType;
         return;
@@ -265,10 +450,13 @@ class MobileLanHttp extends http.BaseClient {
         final value = response.headers[name];
         if (value != null) reply.headers.set(name, value);
       }
-      if (response.contentLength >= 0) {
+      if (response.contentLength >= 0 &&
+          (suffix.isEmpty || request.method == 'HEAD')) {
         reply.contentLength = response.contentLength;
       }
-      await reply.addStream(response);
+      await reply.addStream(suffix.isEmpty || request.method == 'HEAD'
+          ? response
+          : _checkedSegment(response, suffix));
     } catch (_) {
       try {
         reply.statusCode = HttpStatus.badGateway;
@@ -282,20 +470,81 @@ class MobileLanHttp extends http.BaseClient {
     }
   }
 
+  static String _segmentSuffix(Uri child) {
+    final suffix = RegExp(r'\.(?:ts|m4s|mp4|aac|mp3|ac3|eac3|vtt)$')
+        .firstMatch(child.path.toLowerCase())
+        ?.group(0);
+    if (suffix == null) throw const FormatException('不支持此 HLS 分片类型');
+    return suffix;
+  }
+
+  /// Do not forward nested manifests disguised as a media segment once mpv
+  /// has been granted references to the sanitized, loopback-only playlist.
+  Stream<List<int>> _checkedSegment(
+      Stream<List<int>> response, String suffix) async* {
+    final prefix = <int>[];
+    var verified = false;
+    await for (final chunk in response) {
+      if (verified) {
+        yield chunk;
+        continue;
+      }
+      prefix.addAll(chunk);
+      if (prefix.length < 8) continue;
+      final starts = String.fromCharCodes(prefix.take(6));
+      final box = String.fromCharCodes(prefix.sublist(4, 8));
+      final synch = prefix[0] == 0xff && (prefix[1] & 0xe0) == 0xe0;
+      final permitted = switch (suffix) {
+        '.ts' => prefix[0] == 0x47,
+        '.mp4' ||
+        '.m4s' =>
+          const {'ftyp', 'styp', 'sidx', 'moof', 'mdat', 'emsg'}.contains(box),
+        '.mp3' || '.aac' => synch || starts.startsWith('ID3'),
+        '.ac3' || '.eac3' => prefix[0] == 0x0b && prefix[1] == 0x77,
+        '.vtt' => starts == 'WEBVTT',
+        _ => false,
+      };
+      if (!permitted) throw const FormatException('无效的 HLS 分片');
+      verified = true;
+      yield prefix;
+    }
+    if (!verified) throw const FormatException('无效的 HLS 分片');
+  }
+
+  Uri _hlsChild(Uri parent, String raw) {
+    if (raw.startsWith('//') ||
+        raw.contains(r'\') ||
+        raw.contains(RegExp(r'[\x00-\x20]'))) {
+      throw const FormatException('HLS 列表包含无效路径');
+    }
+    final uri = parent.resolve(raw);
+    final prefix = _origin!.path.replaceFirst(RegExp(r'/+$'), '');
+    if (!permits(uri) ||
+        (!_isHls(uri) && isLanManifest(uri)) ||
+        (prefix.isNotEmpty && !uri.path.startsWith('$prefix/')) ||
+        uri.pathSegments.any((segment) =>
+            segment == '..' ||
+            segment == '.' ||
+            segment.contains('/') ||
+            segment.contains(r'\'))) {
+      throw const FormatException('HLS 列表包含未授权资源');
+    }
+    return uri;
+  }
+
   void revoke() {
     _revision++;
     _guard?.cancel();
     _guard = null;
     _origin = null;
-    _networkId = null;
+    _grant = null;
+    _lookupInFlight = null;
+    _notified = false;
     _tickets.clear();
     _paths.clear();
     unawaited(_bridge?.close(force: true));
     _bridge = null;
-    _client?.close();
-    _client = null;
-    _upstream?.close(force: true);
-    _upstream = null;
+    _closeUpstream();
   }
 
   @override
@@ -307,17 +556,43 @@ class MobileLanHttp extends http.BaseClient {
   }
 }
 
+bool _isHls(Uri uri) => uri.path.toLowerCase().endsWith('.m3u8');
+
 bool isLanManifest(Uri uri) =>
     RegExp(r'\.(?:m3u8?|mpd|ffconcat)$', caseSensitive: false)
         .hasMatch(uri.path);
 
-/// Prohibit containers from opening referenced resources. The proxy also
-/// rejects manifests and redirects; this guards player-level indirection.
-Future<void> protectLanMpv(NativePlayer player) async {
-  for (final option in ['access-references', 'autoload-files', 'ytdl']) {
-    await player.setProperty('options/$option', 'no');
-    if ((await player.getProperty('options/$option')).trim() != 'no') {
+/// Keep generic containers from opening references. Only the loopback relay's
+/// validated HLS path may use nested requests, through FFmpeg's HLS demuxer.
+Future<void> protectLanMpv(NativePlayer player, {bool hls = false}) async {
+  final values = {
+    'access-references': hls ? 'yes' : 'no',
+    'autoload-files': 'no',
+    'ytdl': 'no',
+  };
+  await clearLanMpvHls(player);
+  if (hls) {
+    await player.setProperty('options/demuxer-lavf-format', 'hls');
+    await player.setProperty(
+        'options/demuxer-lavf-o', 'protocol_whitelist=%8%http,tcp');
+    final format =
+        (await player.getProperty('options/demuxer-lavf-format')).trim();
+    final protocols =
+        (await player.getProperty('options/demuxer-lavf-o')).trim();
+    if (format != 'hls' || protocols != 'protocol_whitelist=http,tcp') {
+      throw StateError('无法验证安全的局域网 HLS 渲染路径。');
+    }
+  }
+  for (final entry in values.entries) {
+    await player.setProperty('options/${entry.key}', entry.value);
+    if ((await player.getProperty('options/${entry.key}')).trim() !=
+        entry.value) {
       throw StateError('无法启用安全局域网播放。');
     }
   }
+}
+
+Future<void> clearLanMpvHls(NativePlayer player) async {
+  await player.setProperty('options/demuxer-lavf-format', '');
+  await player.setProperty('options/demuxer-lavf-o', '');
 }

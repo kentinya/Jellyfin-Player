@@ -1,3 +1,5 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/track_labels.dart';
@@ -206,6 +208,31 @@ Future<T?> _showCompactMenu<T>(
           ],
         ),
       );
+  Widget glass(BuildContext sheet, BorderRadius radius, Widget child) {
+    final scheme = Theme.of(sheet).colorScheme;
+    final highContrast = MediaQuery.highContrastOf(sheet);
+    final dark = scheme.brightness == Brightness.dark;
+    // Bound the blur to the sheet: do not dim or blur the rest of the video.
+    // The tint bounds contrast without reading back video frames or guessing color.
+    final panel = Material(
+      color: highContrast
+          ? scheme.surface
+          : scheme.surface.withValues(alpha: dark ? .73 : .83),
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      child: child,
+    );
+    return ClipRRect(
+      borderRadius: radius,
+      child: highContrast
+          ? panel
+          : BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 13, sigmaY: 13),
+              child: panel,
+            ),
+    );
+  }
+
   if (!wide) {
     return showModalBottomSheet<T>(
       context: context,
@@ -213,28 +240,37 @@ Future<T?> _showCompactMenu<T>(
       useSafeArea: true,
       isScrollControlled: true,
       showDragHandle: false,
-      builder: (sheet) => SafeArea(top: false, child: content(sheet)),
+      barrierColor: Colors.transparent,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      builder: (sheet) => glass(
+        sheet,
+        const BorderRadius.vertical(top: Radius.circular(18)),
+        SafeArea(top: false, child: content(sheet)),
+      ),
     );
   }
-  final scheme = Theme.of(context).colorScheme;
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    barrierColor: const Color(0x39000000),
+    barrierColor: Colors.transparent,
     transitionDuration: const Duration(milliseconds: 145),
-    transitionBuilder: (_, animation, __, child) =>
-        FadeTransition(opacity: animation, child: child),
+    transitionBuilder: (_, animation, __, child) => SlideTransition(
+      position: animation.drive(
+        Tween(begin: const Offset(0, .04), end: Offset.zero)
+            .chain(CurveTween(curve: Curves.easeOut)),
+      ),
+      child: child,
+    ),
     pageBuilder: (sheet, _, __) => SafeArea(
       minimum: const EdgeInsets.fromLTRB(14, 8, 24, 94),
       child: Align(
         alignment: Alignment.bottomRight,
-        child: Material(
-          color: scheme.surface,
-          borderRadius: BorderRadius.circular(16),
-          clipBehavior: Clip.antiAlias,
-          elevation: 8,
-          child: SizedBox(
+        child: glass(
+          sheet,
+          BorderRadius.circular(16),
+          SizedBox(
             width: (size.width * .31).clamp(245, 308).toDouble(),
             child: content(sheet),
           ),

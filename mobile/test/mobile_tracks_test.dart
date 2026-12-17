@@ -120,7 +120,16 @@ void main() {
         subtitle: (_) async {},
       ));
       await _open(tester, '音轨');
-      final bounds = tester.getRect(find.byKey(_compact));
+      final menu = find.byKey(_compact);
+      final bounds = tester.getRect(menu);
+      expect(find.ancestor(of: menu, matching: find.byType(BackdropFilter)),
+          findsOneWidget);
+      final frame = tester.widget<Material>(
+        find.ancestor(of: menu, matching: find.byType(Material)).first,
+      );
+      expect(frame.elevation, 0);
+      expect(ModalRoute.of(tester.element(menu))?.barrierColor,
+          Colors.transparent);
       expect(bounds.height, lessThan(220));
       if (size.width > size.height) {
         expect(bounds.width, lessThan(310));
@@ -129,6 +138,9 @@ void main() {
       } else {
         expect(bounds.bottom, size.height);
       }
+      await tester.tapAt(const Offset(20, 100));
+      await tester.pumpAndSettle();
+      expect(menu, findsNothing);
       expect(tester.takeException(), isNull);
     });
   }

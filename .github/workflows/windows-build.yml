@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       upload_packages:
-        description: Upload candidate packages after checks
+        description: Upload candidate packages if binary-distribution gates pass
         type: boolean
         default: false
       release_tag:
@@ -19,9 +19,11 @@ on:
 permissions:
   contents: read
   actions: read
+env:
+  FLUTTER_VERSION: '3.47.9'
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
     steps:
@@ -36,6 +38,20 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
           persist-credentials: false
+      - name: Verify the Windows publication gate
+        shell: pwsh
+        env:
+          PUBLIC_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_packages }}
+        run: |
+          python -m unittest discover -s tool -p test_windows_release_gate.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:RELEASE_TAG) {
+            python tool/windows_release_gate.py --tag $env:RELEASE_TAG
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($env:PUBLIC_PREVIEW -eq 'true') {
+            python tool/windows_release_gate.py --artifact-preview
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Ensure unzip is available for Flutter SDK setup
         shell: bash
         run: |
@@ -46,10 +62,11 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup -y --no-progress
+        run: choco install innosetup --yes --no-progress --version=6.7.1
       - name: Analyze, test, and compile Windows Release
         shell: pwsh
         run: ./tool/check_windows.ps1
@@ -153,6 +170,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ format('refs/tags/{0}', github.event.release.tag_name || inputs.release_tag) }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -165,7 +183,7 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: python3 tool/publish_windows_release.py
   jellyfin-live:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/1.0-validation'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/1.0-validation')
     name: Jellyfin 12.4 live protocol smoke
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -174,16 +192,17 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - name: Install FFmpeg for the synthetic H.264/AAC fixture
+      - name: Install FFmpeg for the synthetic fixture
         shell: bash
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
-      - name: Verify token restore, server resume, and direct media read
+      - name: Verify restore, revocation, resume and server track selection
         shell: bash
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           bash tool/live_jellyfin/run.sh

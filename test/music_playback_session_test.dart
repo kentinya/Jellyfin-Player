@@ -277,6 +277,16 @@ void main() {
     expect(h.session.position, const Duration(seconds: 30));
   });
 
+  test('shuffle with repeat off ends after each track plays', () async {
+    final h = Harness();
+    await h.session.start(h.api, a, [a, b]);
+    h.session.toggleShuffle();
+    await h.session.next(completed: true);
+    await h.session.next(completed: true);
+    expect(h.opens, ['a', 'b']);
+    expect(h.session.controller?.canGoNext, isFalse);
+  });
+
   test('auto repeat-one restarts at zero rather than using saved progress',
       () async {
     final h = Harness();

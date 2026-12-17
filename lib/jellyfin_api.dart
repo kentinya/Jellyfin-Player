@@ -123,8 +123,22 @@ class JellyfinApiException implements Exception {
 
 class JellyfinApi {
   final http.Client _client;
-  final String deviceId;
   final String deviceLabel;
+  String _deviceId;
+  String get deviceId => _deviceId;
+  int _sessionEpoch = 0;
+
+  /// Supplies the stable installation identity before the first server call.
+  void useStoredDeviceId(String value) {
+    if (_base != null) throw StateError('Device identity already in use');
+    if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(value)) {
+      throw const FormatException('设备标识格式无效');
+    }
+    _deviceId = value;
+  }
+
+  /// Called at most once for a current authenticated request returning HTTP 401.
+  void Function()? onSessionExpired;
   Uri? _base;
   String? token, userId;
   String? serverName, username;
@@ -132,7 +146,7 @@ class JellyfinApi {
   JellyfinApi({http.Client? client, String? deviceId,
     this.deviceLabel = 'Windows Desktop'})
       : _client = client ?? http.Client(),
-        deviceId = deviceId ?? _generateDeviceId();
+        _deviceId = deviceId ?? _generateDeviceId();
 
   static String _generateDeviceId() {
     final random = Random.secure();
@@ -148,7 +162,10 @@ class JellyfinApi {
         uri.host.isEmpty || uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
       throw const FormatException('服务器地址应为 http(s)://主机:端口，支持反向代理路径');
     }
-    _base = uri;
+    if (_base != uri) {
+      logout();
+      _base = uri;
+    }
   }
 
   Uri endpoint(String path, [Map<String, String>? query]) {
@@ -190,13 +207,22 @@ class JellyfinApi {
   Future<Map<String, dynamic>> _request(String path, {Map<String, String>? query,
       Map<String, dynamic>? payload}) async {
     final uri = endpoint(path, query);
+    final sessionAtRequest = _sessionEpoch;
+    final tokenAtRequest = token;
+    final authenticating = path == 'Users/AuthenticateByName';
+    final requestHeaders = authenticating
+        ? {...headers, 'Authorization': _clientIdentity(includeToken: false)}
+        : headers;
     final maxAttempts = payload == null ? 3 : 1;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (sessionAtRequest != _sessionEpoch) {
+        throw const JellyfinApiException('登录会话已切换，请重试');
+      }
       http.Response response;
       try {
         response = await (payload == null
-            ? _client.get(uri, headers: headers)
-            : _client.post(uri, headers: {...headers, 'Content-Type': 'application/json'},
+            ? _client.get(uri, headers: requestHeaders)
+            : _client.post(uri, headers: {...requestHeaders, 'Content-Type': 'application/json'},
                 body: jsonEncode(payload)))
             .timeout(const Duration(seconds: 15));
       } on TimeoutException {
@@ -214,9 +240,22 @@ class JellyfinApi {
         throw JellyfinApiException('无法连接服务器，请检查网络、地址或证书：$error',
             kind: JellyfinFailureKind.network);
       }
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        throw JellyfinApiException('认证失败或登录已失效',
-            kind: JellyfinFailureKind.unauthorized, statusCode: response.statusCode);
+      if (response.statusCode == 401) {
+        if (!authenticating && tokenAtRequest != null &&
+            sessionAtRequest == _sessionEpoch && token == tokenAtRequest &&
+            onSessionExpired != null) {
+          logout();
+          onSessionExpired?.call();
+        }
+        throw const JellyfinApiException('认证失败或登录已失效',
+            kind: JellyfinFailureKind.unauthorized, statusCode: 401);
+      }
+      if (response.statusCode == 403) {
+        throw const JellyfinApiException('服务器或反向代理拒绝了请求（HTTP 403）',
+            statusCode: 403);
+      }
+      if (sessionAtRequest != _sessionEpoch) {
+        throw const JellyfinApiException('登录会话已切换，请重试');
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         if (attempt < maxAttempts &&
@@ -247,6 +286,7 @@ class JellyfinApi {
     if (savedToken.isEmpty || savedUserId.isEmpty) {
       throw const FormatException('保存的会话信息不完整');
     }
+    _sessionEpoch++;
     token = savedToken;
     userId = savedUserId;
     username = savedUsername;
@@ -262,6 +302,7 @@ class JellyfinApi {
     if (receivedToken == null || id == null) {
       throw const FormatException('登录响应缺少 AccessToken 或 User.Id');
     }
+    _sessionEpoch++;
     token = receivedToken;
     userId = id;
     username = user;
@@ -793,11 +834,17 @@ class JellyfinApi {
   Future<List<PlaybackPlan>> negotiateSources(JellyfinItem item, {
       bool forceVideoTranscode = false, bool directPlayOnly = false,
       bool allowAudioStreamCopy = true, Duration? startAt, int? maxStreamingBitrate,
-      Map<String, Object?>? deviceProfile}) async {
+      Map<String, Object?>? deviceProfile, String? mediaSourceId,
+      int? audioStreamIndex, int? subtitleStreamIndex,
+      bool serverPathOnly = false}) async {
+    if ((audioStreamIndex != null || subtitleStreamIndex != null) &&
+        (mediaSourceId == null || mediaSourceId.isEmpty)) {
+      throw ArgumentError('轨道编号必须与具体媒体源一起请求');
+    }
     if (maxStreamingBitrate != null && maxStreamingBitrate <= 0) {
       throw ArgumentError.value(maxStreamingBitrate, 'maxStreamingBitrate');
     }
-    if (directPlayOnly && forceVideoTranscode) {
+    if (directPlayOnly && (forceVideoTranscode || serverPathOnly)) {
       throw ArgumentError('强制原画不能请求服务器转码');
     }
     const noDirectSource =
@@ -815,8 +862,11 @@ class JellyfinApi {
       },
       payload: {
         if (cap != null) 'MaxStreamingBitrate': cap,
-        'EnableDirectPlay': !forceVideoTranscode,
-        'EnableDirectStream': !forceVideoTranscode && !directPlayOnly,
+        if (mediaSourceId != null) 'MediaSourceId': mediaSourceId,
+        if (audioStreamIndex != null) 'AudioStreamIndex': audioStreamIndex,
+        if (subtitleStreamIndex != null) 'SubtitleStreamIndex': subtitleStreamIndex,
+        'EnableDirectPlay': !forceVideoTranscode && !serverPathOnly,
+        'EnableDirectStream': !forceVideoTranscode && !directPlayOnly && !serverPathOnly,
         'EnableTranscoding': !directPlayOnly,
         'AllowVideoStreamCopy': !forceVideoTranscode,
         'AllowAudioStreamCopy': allowAudioStreamCopy,
@@ -923,16 +973,17 @@ class JellyfinApi {
     for (var i = 0; i < sources.length; i++) {
       final source = sources[i];
       final sourceId = source['Id']?.toString() ?? item.id;
+      if (mediaSourceId != null && sourceId != mediaSourceId) continue;
       final transcode = source['TranscodingUrl']?.toString();
       final sourceBitrate = (source['Bitrate'] as num?)?.toInt();
       // Static streams bypass the server's encoder limit. Known over-budget
       // versions can only be offered via the negotiated server stream.
       final fitsStatic = cap == null ||
           (sourceBitrate != null && sourceBitrate > 0 && sourceBitrate <= cap);
-      final supportsDirectPlay = !forceVideoTranscode && fitsStatic &&
+      final supportsDirectPlay = !forceVideoTranscode && !serverPathOnly && fitsStatic &&
           source['SupportsDirectPlay'] == true;
       if (directPlayOnly && !supportsDirectPlay) continue;
-      final supportsDirectStream = !forceVideoTranscode && !directPlayOnly && fitsStatic &&
+      final supportsDirectStream = !forceVideoTranscode && !serverPathOnly && !directPlayOnly && fitsStatic &&
           source['SupportsDirectStream'] == true;
       final supportsDirect = supportsDirectPlay || supportsDirectStream;
       final direct = item.isAudio
@@ -948,7 +999,10 @@ class JellyfinApi {
         track['Type'] == 'Audio' || track['Type'] == 'Subtitle' || track['Type'] == 'Video')
         .map(MediaTrackInfo.fromJson).toList();
       for (final track in tracks) {
-        if (track['Type'] != 'Subtitle' || track['IsExternal'] != true) continue;
+        if (track['Type'] != 'Subtitle' ||
+            (track['IsExternal'] != true && track['DeliveryMethod'] != 'External')) {
+          continue;
+        }
         final raw = track['DeliveryUrl']?.toString();
         if (raw == null || raw.isEmpty) continue;
         try {
@@ -956,7 +1010,7 @@ class JellyfinApi {
           subtitles.add(ExternalSubtitle(
             label: (track['DisplayTitle'] ?? track['Title'] ??
                 track['Language'] ?? '外置字幕').toString(),
-            uri: uri,
+            uri: uri, index: _asInt(track['Index']),
           ));
         } on FormatException {
           // Jellyfin can provide server-local filesystem paths for .strm.
@@ -969,6 +1023,8 @@ class JellyfinApi {
         name: (source['Name'] ?? '媒体源 ${i + 1}').toString(),
         container: source['Container']?.toString(),
         defaultAudioStreamIndex: _asInt(source['DefaultAudioStreamIndex']),
+        serverAudioStreamIndex: audioStreamIndex,
+        serverSubtitleStreamIndex: subtitleStreamIndex,
         bitrate: sourceBitrate,
         playSessionId: result['PlaySessionId']?.toString(),
         supportsDirectPlay: supportsDirectPlay,
@@ -1091,12 +1147,33 @@ class JellyfinApi {
         'IsPaused': paused,
         'IsMuted': false,
         'PlayMethod': playMethod ?? 'DirectPlay',
+        if (playMethod == 'Transcode' && plan.serverAudioStreamIndex != null)
+          'AudioStreamIndex': plan.serverAudioStreamIndex,
+        if (playMethod == 'Transcode' && plan.serverSubtitleStreamIndex != null)
+          'SubtitleStreamIndex': plan.serverSubtitleStreamIndex,
       },
       if (event == 'stopped') 'Failed': failed,
     });
   }
 
+  /// Revoke this login on Jellyfin, without forwarding the token on redirects.
+  /// Require a successful HTTP response; a proxy 401/403 does not prove revocation.
+  Future<void> logoutRemote() async {
+    if (token == null) return;
+    final request = http.Request('POST', endpoint('Sessions/Logout'))
+      ..followRedirects = false
+      ..headers.addAll(headers);
+    final response = await _client.send(request).then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 5));
+    final status = response.statusCode;
+    if (status < 200 || status >= 300) {
+      throw JellyfinApiException('服务器退出登录未确认（HTTP $status）',
+          statusCode: status);
+    }
+  }
+
   void logout() {
+    _sessionEpoch++;
     token = null;
     userId = null;
     username = null;
@@ -1109,7 +1186,8 @@ class JellyfinApi {
 class ExternalSubtitle {
   final String label;
   final Uri uri;
-  const ExternalSubtitle({required this.label, required this.uri});
+  final int? index;
+  const ExternalSubtitle({required this.label, required this.uri, this.index});
 }
 
 /// Server metadata is only used when it can be matched to an actual player track.
@@ -1224,6 +1302,7 @@ class PlaybackPlan {
   final String mediaSourceId, name;
   final String? container;
   final int? bitrate, defaultAudioStreamIndex;
+  final int? serverAudioStreamIndex, serverSubtitleStreamIndex;
   final String? playSessionId;
   final Uri? directUrl, transcodeUrl;
   final String? transcodeProtocol;
@@ -1233,10 +1312,39 @@ class PlaybackPlan {
   final bool supportsDirectPlay, supportsDirectStream;
   const PlaybackPlan({required this.item, required this.mediaSourceId,
     this.name = '默认媒体源', this.container, this.bitrate, this.defaultAudioStreamIndex,
+    this.serverAudioStreamIndex, this.serverSubtitleStreamIndex,
     this.playSessionId, this.directUrl, this.transcodeUrl, this.transcodeProtocol,
     this.videoTranscodeRequested = false,
     this.externalSubtitles = const [], this.tracks = const [],
     this.supportsDirectPlay = false, this.supportsDirectStream = false});
+
+  // Prefer indices advertised by the actual server URL; the source's
+  // default metadata is only the fallback when the stream omits the index.
+  int? get activeServerAudioIndex =>
+      _serverQueryIndex('AudioStreamIndex') ?? serverAudioStreamIndex ?? defaultAudioStreamIndex;
+  int? get activeServerSubtitleIndex =>
+      _serverQueryIndex('SubtitleStreamIndex') ?? serverSubtitleStreamIndex;
+
+  int? _serverQueryIndex(String name) {
+    final parameters = transcodeUrl?.queryParameters;
+    if (parameters == null) return null;
+    final key = name.toLowerCase();
+    for (final entry in parameters.entries) {
+      if (entry.key.toLowerCase() == key) return int.tryParse(entry.value);
+    }
+    return null;
+  }
+
+  /// Refuse a new session if its URL points to a different requested track.
+  bool honorsServerTracks({int? audio, int? subtitle}) {
+    if (transcodeUrl == null) return false;
+    if (audio != null && _serverQueryIndex('AudioStreamIndex') != audio) return false;
+    if (subtitle == null) return true;
+    final output = _serverQueryIndex('SubtitleStreamIndex');
+    if (subtitle == -1) return output == null || output == -1;
+    return output == subtitle ||
+        (output == null && externalSubtitles.any((track) => track.index == subtitle));
+  }
 
   MediaTrackInfo? matchTrack(String type, {String? title, String? language,
       String? codec, int? channelCount}) {

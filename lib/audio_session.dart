@@ -25,6 +25,7 @@ class AudioSession extends ChangeNotifier implements MusicControls {
 
   AudioSession() {
     _subs.add(player.stream.position.listen((_) => _notifyUi()));
+    _subs.add(player.stream.volume.listen((_) => _notifyUi()));
     _subs.add(
       player.stream.duration.listen((value) {
         _duration = value;
@@ -59,6 +60,11 @@ class AudioSession extends ChangeNotifier implements MusicControls {
   bool get loading => _session.loading;
   @override
   bool get playing => _playing;
+  @override
+  double get volume => player.state.volume.clamp(0, 100).toDouble();
+  @override
+  Future<void> setVolume(double value) =>
+      player.setVolume(value.clamp(0, 100).toDouble());
   @override
   String? get error => _session.error;
   @override

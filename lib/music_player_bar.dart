@@ -16,6 +16,8 @@ abstract class MusicControls implements Listenable {
   Duration get position;
   Duration get duration;
   bool get playing;
+  double get volume;
+  Future<void> setVolume(double value);
   bool get loading;
   String? get error;
   Future<void> playPause();
@@ -323,7 +325,9 @@ class _MusicPlayerBarState extends State<MusicPlayerBar> {
                                       active:
                                           audio.controller?.shuffle == true),
                                   action('上一首', Icons.skip_previous_rounded,
-                                      multi ? () => audio.previous() : null),
+                                      audio.controller?.canGoPrevious == true
+                                          ? () => audio.previous()
+                                          : null),
                                   const SizedBox(width: 5),
                                   IconButton.filled(
                                     tooltip: audio.playing ? '暂停' : '播放',
@@ -341,7 +345,9 @@ class _MusicPlayerBarState extends State<MusicPlayerBar> {
                                   ),
                                   const SizedBox(width: 5),
                                   action('下一首', Icons.skip_next_rounded,
-                                      multi ? () => audio.next() : null),
+                                      audio.controller?.canGoNext == true
+                                          ? () => audio.next()
+                                          : null),
                                   action(
                                       '循环播放',
                                       audio.controller?.repeat == RepeatMode.one
@@ -382,6 +388,41 @@ class _MusicPlayerBarState extends State<MusicPlayerBar> {
                           child: Row(
                               mainAxisAlignment: MainAxisAlignment.end,
                               children: [
+                                MenuAnchor(
+                                  menuChildren: [
+                                    ListenableBuilder(
+                                      listenable: audio,
+                                      builder: (context, _) => SizedBox(
+                                        width: 205,
+                                        child: Row(children: [
+                                          Expanded(
+                                            child: Slider(
+                                              key: const ValueKey('music-volume'),
+                                              value: audio.volume,
+                                              max: 100,
+                                              semanticFormatterCallback: (value) =>
+                                                  '音乐音量 ${value.round()}%',
+                                              onChanged: audio.setVolume,
+                                            ),
+                                          ),
+                                          Padding(
+                                            padding: const EdgeInsets.only(right: 12),
+                                            child: Text('${audio.volume.round()}%'),
+                                          ),
+                                        ]),
+                                      ),
+                                    ),
+                                  ],
+                                  builder: (context, controller, child) => action(
+                                    '音乐音量',
+                                    audio.volume == 0
+                                        ? Icons.volume_off_rounded
+                                        : Icons.volume_up_rounded,
+                                    () => controller.isOpen
+                                        ? controller.close()
+                                        : controller.open(),
+                                  ),
+                                ),
                                 action('歌词', Icons.lyrics_outlined,
                                     () => _showNowPlaying()),
                                 action('播放队列', Icons.queue_music_rounded,

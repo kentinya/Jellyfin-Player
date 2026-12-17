@@ -9,16 +9,19 @@ function Invoke-Checked([string]$Step, [string[]]$Arguments) {
   & flutter @Arguments
   if ($LASTEXITCODE -ne 0) { throw "$Step failed (exit $LASTEXITCODE)" }
 }
+if (-not (Test-Path -LiteralPath 'pubspec.lock' -PathType Leaf)) { throw 'The checked-in pubspec.lock is required.' }
+$expectedLock = (Get-FileHash -LiteralPath 'pubspec.lock' -Algorithm SHA256).Hash
 Invoke-Checked 'Flutter doctor' @('doctor','-v')
-Invoke-Checked 'Generate Windows platform' @('create','--platforms=windows','.')
-Invoke-Checked 'Resolve dependencies' @('pub','get')
-Invoke-Checked 'Static analysis' @('analyze')
-if (-not $SkipTests) { Invoke-Checked 'Unit tests' @('test') }
+Invoke-Checked 'Generate Windows platform' @('create','--no-pub','--platforms=windows','.')
+Invoke-Checked 'Resolve dependencies' @('pub','get','--enforce-lockfile')
+Invoke-Checked 'Static analysis' @('analyze','--no-pub','lib','test','packages','tool/live_jellyfin')
+if (-not $SkipTests) { Invoke-Checked 'Unit tests' @('test','--no-pub') }
 $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
 if ($versionLine -notmatch '^version:\s*([^+\s]+)\+(\d+)\s*$') { throw 'Invalid pubspec version' }
 $version = $Matches[1]
 $buildNumber = $Matches[2]
-Invoke-Checked 'Build Windows Release' @('build','windows','--release', "--build-name=$version", "--build-number=$buildNumber", "--dart-define=APP_VERSION=$version")
+Invoke-Checked 'Build Windows Release' @('build','windows','--release','--no-pub', "--build-name=$version", "--build-number=$buildNumber", "--dart-define=APP_VERSION=$version")
+if ((Get-FileHash -LiteralPath 'pubspec.lock' -Algorithm SHA256).Hash -ne $expectedLock) { throw 'The Windows build changed pubspec.lock.' }
 # Exercise real Win32 fullscreen behavior on the same code compiled into the plugin.
 $cmake = Get-Command cmake -ErrorAction SilentlyContinue
 if ($cmake) {

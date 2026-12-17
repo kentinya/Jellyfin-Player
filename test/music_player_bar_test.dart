@@ -28,6 +28,13 @@ class _Music extends ChangeNotifier implements MusicControls {
   @override
   bool playing = true;
   @override
+  double volume = 100;
+  @override
+  Future<void> setVolume(double value) async {
+    volume = value;
+    notifyListeners();
+  }
+  @override
   bool get loading => false;
   @override
   String? get error => null;
@@ -116,6 +123,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Library'), findsOneWidget);
     expect(audio.current?.id, 'b');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('music player menu controls volume', (tester) async {
+    final audio = _Music();
+    addTearDown(audio.dispose);
+    final key = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: key,
+        home: const Scaffold(body: Text('Library')),
+        builder: (context, child) => DesktopOverlay(
+          child: Material(
+            child: Column(
+              children: [
+                Expanded(child: child!),
+                MusicPlayerBar(audio: audio, navigatorKey: key),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('音乐音量'));
+    await tester.pumpAndSettle();
+    expect(find.text('100%'), findsOneWidget);
+    final slider = find.byKey(const ValueKey('music-volume'));
+    await tester.tapAt(tester.getCenter(slider));
+    await tester.pumpAndSettle();
+    expect(audio.volume, closeTo(50, 1));
+    expect(find.text('50%'), findsOneWidget);
+    await tester.tapAt(tester.getTopLeft(slider) + const Offset(14, 24));
+    await tester.pumpAndSettle();
+    expect(audio.volume, 0);
+    expect(find.byIcon(Icons.volume_off_rounded), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
   });
 

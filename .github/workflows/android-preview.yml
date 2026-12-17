@@ -2,7 +2,12 @@ name: Android phone and tablet preview
 on:
   workflow_dispatch:
   push:
-    branches: [android/mobile-preview]
+    branches: [main, android/mobile-preview]
+    paths:
+      - 'mobile/**'
+      - 'lib/**'
+      - 'pubspec.yaml'
+      - '.github/workflows/android-preview.yml'
 permissions:
   contents: read
 jobs:
@@ -56,6 +61,7 @@ jobs:
           PY
           sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
+        if: github.ref != 'refs/heads/main'
         with:
           name: Jellyfin-Cinema-Android-ARM64-preview
           path: |
@@ -63,6 +69,7 @@ jobs:
             mobile/build/app/outputs/flutter-apk/SHA256SUMS.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
+        if: github.ref != 'refs/heads/main'
         with:
           name: Jellyfin-Cinema-Media3-Audio-Source
           path: ${{ runner.temp }}/media3-audio/corresponding-source/

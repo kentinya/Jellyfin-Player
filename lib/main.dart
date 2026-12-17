@@ -16,6 +16,7 @@ import 'jellyfin_api.dart';
 import 'app_version.dart';
 import 'fullscreen_controller.dart';
 import 'video_playback_host.dart';
+import 'playback_preferences.dart';
 import 'video_playback_page.dart';
 
 const _bg = CinemaPalette.background;
@@ -27,6 +28,7 @@ const _muted = CinemaPalette.muted;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
+  await PlaybackPreferences.restore();
   await windowManager.ensureInitialized();
   await windowManager.setMinimumSize(const Size(860, 560));
   await windowManager.setAsFrameless();
@@ -125,6 +127,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     await closeCinemaWindow(
       hide: windowManager.hide, destroy: windowManager.destroy,
       flush: [
+        PlaybackPreferences.flush,
         if (flushVideo != null) flushVideo,
         if (audioSession.current != null) () async {
           unawaited(audioSession.player.pause().catchError((Object _) {}));

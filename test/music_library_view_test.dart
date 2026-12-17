@@ -27,7 +27,7 @@ class _SavedLogin implements SessionStore {
   Future<void> save(SavedSession session) async {}
 }
 
-http.Response _page(List<Map<String, String>> items, int total) =>
+http.Response _page(List<Map<String, Object?>> items, int total) =>
     http.Response(
       jsonEncode({'Items': items, 'TotalRecordCount': total}),
       200,
@@ -382,9 +382,18 @@ void main() {
         expect(request.url.queryParameters['ParentId'], 'record');
         expect(request.url.queryParameters['IncludeItemTypes'], 'Audio');
         return _page([
-          _item('one', 'First song', 'Audio'),
-          _item('two', 'Second song', 'Audio'),
-        ], 2);
+          {
+            ..._item('three', 'Third song', 'Audio'),
+            'ParentIndexNumber': 2,
+            'IndexNumber': 1,
+          },
+          {..._item('two', 'Second song', 'Audio'), 'IndexNumber': 2},
+          {
+            ..._item('one', 'First song', 'Audio'),
+            'ParentIndexNumber': 1,
+            'IndexNumber': 1,
+          },
+        ], 3);
       }),
     );
     addTearDown(api.dispose);
@@ -415,8 +424,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('剧情简介'), findsNothing);
+    await tester.tap(find.text('播放专辑'));
+    expect(started, 'one');
+    expect(queued, ['one', 'two', 'three']);
     await tester.tap(find.text('Second song'));
     expect(started, 'two');
-    expect(queued, ['one', 'two']);
+    expect(queued, ['one', 'two', 'three']);
   });
 }

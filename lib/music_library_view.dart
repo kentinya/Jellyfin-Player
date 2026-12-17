@@ -370,7 +370,29 @@ class MusicAlbumPage extends StatefulWidget {
 }
 
 class _MusicAlbumPageState extends State<MusicAlbumPage> {
-  late var _tracks = widget.api.children(widget.album);
+  late var _tracks = _loadTracks();
+
+  Future<List<JellyfinItem>> _loadTracks() async {
+    final tracks = (await widget.api.children(widget.album))
+        .where((item) => item.isAudio)
+        .toList();
+    tracks.sort((a, b) {
+      // ParentIndexNumber on Jellyfin audio items is the disc number.
+      final disc = (a.parentIndexNumber ?? 1).compareTo(b.parentIndexNumber ?? 1);
+      if (disc != 0) return disc;
+      final track = switch ((a.indexNumber, b.indexNumber)) {
+        (final int left, final int right) => left.compareTo(right),
+        (null, null) => 0,
+        (null, _) => 1,
+        (_, null) => -1,
+      };
+      if (track != 0) return track;
+      final name = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      return name != 0 ? name : a.id.compareTo(b.id);
+    });
+    return tracks;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -381,8 +403,7 @@ class _MusicAlbumPageState extends State<MusicAlbumPage> {
       body: FutureBuilder<List<JellyfinItem>>(
         future: _tracks,
         builder: (context, snapshot) {
-          final tracks =
-              snapshot.data?.where((item) => item.isAudio).toList() ?? [];
+          final tracks = snapshot.data ?? const <JellyfinItem>[];
           return CustomScrollView(
             slivers: [
               SliverToBoxAdapter(
@@ -443,8 +464,7 @@ class _MusicAlbumPageState extends State<MusicAlbumPage> {
                   child: ListTile(
                     title: Text('曲目加载失败：${snapshot.error}'),
                     trailing: TextButton(
-                      onPressed: () =>
-                          setState(() => _tracks = widget.api.children(album)),
+                      onPressed: () => setState(() => _tracks = _loadTracks()),
                       child: const Text('重试'),
                     ),
                   ),

@@ -53,7 +53,7 @@ class _Api extends JellyfinApi {
   }
 
   @override
-  Future<List<JellyfinItem>> fetchResume({int limit = 24}) async => [_movie];
+  Future<List<JellyfinItem>> fetchResume({int limit = 24, String? parentId}) async => [_movie];
 
   @override
   Future<List<JellyfinItem>> fetchItems({
@@ -73,7 +73,7 @@ class _ResumeApi extends _Api {
   int reads = 0;
   bool synchronized = false;
   @override
-  Future<List<JellyfinItem>> fetchResume({int limit = 24}) async {
+  Future<List<JellyfinItem>> fetchResume({int limit = 24, String? parentId}) async {
     reads++;
     return [
       JellyfinItem(

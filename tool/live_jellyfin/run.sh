@@ -39,9 +39,25 @@ cat > "$d/config/network.xml" <<XML
 </NetworkConfiguration>
 XML
 ffmpeg -v error -f lavfi -i 'color=c=black:s=320x180:r=12' \
-  -f lavfi -i 'anullsrc=r=48000:cl=stereo' -t 360 -c:v libx264 -pix_fmt yuv420p \
+  -f lavfi -i 'anullsrc=r=48000:cl=stereo' \
+  -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
+  -map 0:v -map 1:a -map 2:a -metadata:s:a:0 language=eng \
+  -metadata:s:a:1 language=jpn -t 360 -c:v libx264 -pix_fmt yuv420p \
   -c:a aac -movflags +faststart "$d/media/Cinema CI Synthetic.mp4"
-"$binary" --datadir "$d/data" --configdir "$d/config" --cachedir "$d/cache" \
+cat > "$d/media/Cinema CI Synthetic.eng.srt" <<'SRT'
+1
+00:00:00,000 --> 00:00:02,000
+Cinema CI subtitle
+SRT
+cat > "$d/media/Cinema CI Synthetic.nfo" <<'NFO'
+<movie><title>Cinema CI Synthetic</title><lockdata>true</lockdata></movie>
+NFO
+# The fixture has no external data dependencies. Fail fast if its server
+# attempts to contact a metadata provider rather than scanning local bytes.
+env HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
+  http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 \
+  NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
+  "$binary" --datadir "$d/data" --configdir "$d/config" --cachedir "$d/cache" \
   --logdir "$d/logs" --ffmpeg "$(command -v ffmpeg)" --nowebclient --nonetchange \
   > "$d/server.log" 2>&1 &
 pid=$!

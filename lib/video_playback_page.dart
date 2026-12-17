@@ -32,6 +32,7 @@ import 'video_pcm_recovery.dart';
 import 'video_picture_diagnostic.dart';
 import 'video_picture_geometry.dart';
 import 'video_picture_preset.dart';
+import 'video_picture_option.dart';
 import 'video_picture_preset_store.dart';
 import 'video_playback_chrome.dart';
 import 'video_playback_host.dart';
@@ -46,6 +47,8 @@ import 'video_playback_session.dart';
 import 'video_tone_mapping.dart';
 import 'video_upscaling.dart';
 import 'windows_video_handoff.dart';
+
+part 'video_playback_picture.dart';
 
 const _accent = CinemaPalette.accent;
 const _muted = CinemaPalette.muted;
@@ -71,6 +74,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   String? _windowsAudioRequest;
   String? _hdmiAudioRequest;
   bool _recoveringPcm = false;
+  bool _switchingServerTrack = false;
 
   late final _session = VideoPlaybackSession(
     initialItem: widget.item,
@@ -602,12 +606,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await WidgetsBinding.instance.endOfFrame;
   }
 
-  Future<void> _retryWithSoftware(Duration position, {required bool forceTranscode}) async {
+  Future<void> _retryWithSoftware(Duration position, {required bool forceTranscode,
+      bool playAfterOpen = true}) async {
     if (disposed || stopReported || _host.isClosing ||
         !_decode.trySoftware(PlaybackPreferences.hardwareAcceleration)) {
       return;
     }
-    await _openPlan(forceTranscode: forceTranscode, resumeOverride: position);
+    await _openPlan(forceTranscode: forceTranscode, resumeOverride: position,
+      playAfterOpen: playAfterOpen);
   }
 
   Future<bool> _waitForDecodedVideoParams() async {
@@ -733,7 +739,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _openPlan({bool forceTranscode = false, Duration? resumeOverride}) async {
+  Future<void> _openPlan({bool forceTranscode = false, Duration? resumeOverride,
+      bool playAfterOpen = true}) async {
     if (disposed || _host.isClosing) return;
     final attempt = _session.beginOpen(
       forceTranscode: forceTranscode, resumeOverride: resumeOverride);
@@ -765,7 +772,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       // that can be discarded while the media is still loading.
       await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
         start: engineStart > Duration.zero ? engineStart : null),
-        play: !holdForEntry);
+        play: !holdForEntry && playAfterOpen);
       if (disposed || stopReported || _host.isClosing) return;
       if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
       if (nativeSurface && hdrController != null && !activeItem.isAudio) {
@@ -791,7 +798,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             fallbackAttempted = true;
             await _fallbackDolby(selection, seekTo);
           } else {
-            await _openPlan(forceTranscode: forceTranscode, resumeOverride: seekTo);
+            await _openPlan(forceTranscode: forceTranscode, resumeOverride: seekTo,
+              playAfterOpen: playAfterOpen);
           }
           return;
         }
@@ -822,7 +830,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         await _revealEntryPicture(entryAttempt, native: nativeSurface);
         if (!_currentEntry(entryAttempt)) return;
         if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
-        await player.play();
+        if (playAfterOpen) await player.play();
         if (!_currentEntry(entryAttempt)) return;
       }
       _session.markOpened();
@@ -865,7 +873,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           setState(() => error = '$e');
         }
       } else if (_isHardwareDecodeError(e) && _canRetrySoftware) {
-        await _retryWithSoftware(seekTo, forceTranscode: usingTranscode);
+        await _retryWithSoftware(seekTo, forceTranscode: usingTranscode, playAfterOpen: playAfterOpen);
       } else if (!usingTranscode && selection.isDolbyVision && !fallbackAttempted) {
         fallbackAttempted = true;
         try { await _fallbackDolby(selection, seekTo); } catch (fallbackError) {
@@ -979,7 +987,72 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       open: _openPlan);
   }
 
+  Future<void> _chooseServerTrack({required bool subtitle}) async {
+    final old = plan;
+    if (old == null || !canControl || _switchingServerTrack) return;
+    final index = await _sidePanel<int>(Builder(builder: (ctx) =>
+      buildServerTrackPanel(ctx, plan: old, subtitle: subtitle)));
+    if (index == null || !mounted || !_session.usingTranscode ||
+        !identical(plan, old) || !canControl || _switchingServerTrack) return;
+    _switchingServerTrack = true;
+    try {
+      await _session.recover(() async {
+        if (!canControl || !usingTranscode || !identical(plan, old)) return;
+        final resume = _reportPosition();
+        final audio = subtitle ? old.activeServerAudioIndex : index;
+        final captions = subtitle ? index : (old.activeServerSubtitleIndex ?? -1);
+        final choices = await widget.api.negotiateSources(old.item,
+          mediaSourceId: old.mediaSourceId, audioStreamIndex: audio,
+          subtitleStreamIndex: captions, startAt: resume, serverPathOnly: true,
+          forceVideoTranscode: old.videoTranscodeRequested,
+          maxStreamingBitrate: _videoMode.maxStreamingBitrate);
+        if (!mounted || !canControl || !usingTranscode || !identical(plan, old)) return;
+        final next = choices.first;
+        if (!next.honorsServerTracks(audio: audio, subtitle: captions)) {
+          throw StateError('Jellyfin 没有返回所选轨道的播放地址');
+        }
+        String? subtitleData;
+        ExternalSubtitle? external;
+        if (captions >= 0 && !next.transcodeUrl!.queryParameters.keys.any(
+            (key) => key.toLowerCase() == 'subtitlestreamindex')) {
+          external = next.externalSubtitles.firstWhere((track) => track.index == captions);
+          subtitleData = await widget.api.downloadSubtitle(external);
+        }
+        if (!mounted || !canControl || !usingTranscode || !identical(plan, old)) return;
+        final anchor = _reportPosition();
+        final wasPlaying = player.state.playing;
+        if (!_session.replacePlan(old, next)) return;
+        unawaited(_reporting.end(old, position: anchor));
+        await _openPlan(forceTranscode: true, resumeOverride: anchor, playAfterOpen: wasPlaying);
+        if (!mounted || stopReported || !identical(plan, next)) return;
+        if (!ready) {
+          if (_session.replacePlan(next, old)) {
+            await _openPlan(forceTranscode: true, resumeOverride: anchor, playAfterOpen: wasPlaying);
+          }
+          throw StateError('新轨道未能开始播放');
+        }
+        if (!wasPlaying && player.state.playing) await player.pause();
+        if (external != null && subtitleData != null) {
+          await _setMainSubtitle(SubtitleTrack.data(subtitleData, title: external.label));
+        } else {
+          await _setMainSubtitle(captions < 0 ? SubtitleTrack.no() : SubtitleTrack.auto());
+        }
+      });
+    } catch (e) {
+      if (mounted && !stopReported) {
+        final reason = e is JellyfinApiException ? e.message : '服务器未能切换轨道';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
+      }
+    } finally {
+      _switchingServerTrack = false;
+    }
+  }
+
   Future<void> _chooseAudioTrack() async {
+    if (usingTranscode && !activeItem.isAudio) {
+      await _chooseServerTrack(subtitle: false);
+      return;
+    }
     final available = player.state.tracks.audio.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.audio.id;
     await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackAudioPanel(ctx,
@@ -991,6 +1064,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _chooseSubtitleTrack() async {
+    if (usingTranscode && !activeItem.isAudio) {
+      await _chooseServerTrack(subtitle: true);
+      return;
+    }
     final available = player.state.tracks.subtitle.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.subtitle.id;
     await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackSubtitlePanel(ctx,
@@ -1176,456 +1253,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         break;
     }
     if (mounted) setState(() {});
-  }
-
-  Future<VideoToneMapping?> _currentToneMapping(NativePlayer engine) async {
-    if (!nativeSurface || activeItem.isAudio) return null;
-    try {
-      final renderer = await engine.getProperty('current-vo')
-          .timeout(const Duration(milliseconds: 600));
-      final option = await engine.getProperty('tone-mapping')
-          .timeout(const Duration(milliseconds: 600));
-      return VideoToneMapping.fromEngine(renderer, option);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _choosePictureSettings() async {
-    final engine = player.platform;
-    final previous =
-        engine is NativePlayer ? await _currentToneMapping(engine) : null;
-    if (!mounted || !canControl) return;
-    final choice = await _sidePanel<VideoToneMapping>(Builder(builder: (ctx) =>
-        buildPlaybackPicturePanel(ctx, current: previous)));
-    if (choice == null || choice == previous || engine is! NativePlayer ||
-        !mounted || !canControl || !nativeSurface) {
-      return;
-    }
-    try {
-      await engine.setProperty('tone-mapping', choice.mpvValue)
-          .timeout(const Duration(seconds: 1));
-      if (await _currentToneMapping(engine) != choice) {
-        throw StateError('tone-mapping not confirmed');
-      }
-      if (mounted && canControl) _showFeedback('色调映射：${choice.label}');
-    } catch (_) {
-      if (mounted && canControl) _showFeedback('未能确认色调映射切换');
-    }
-  }
-
-  Future<String?> _readGpuNextOption(NativePlayer engine, String property) async {
-    if (!nativeSurface || activeItem.isAudio) return null;
-    try {
-      const timeout = Duration(milliseconds: 600);
-      final renderer = await engine.getProperty('current-vo').timeout(timeout);
-      if (renderer.trim() != 'gpu-next') return null;
-      final value = (await engine.getProperty(property).timeout(timeout)).trim();
-      return value.isEmpty || value.toLowerCase() == 'n/a' ? null : value;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _chooseDownscaling() async {
-    final engine = player.platform;
-    if (engine is! NativePlayer) return;
-    final attempt = _entryAttempt;
-    bool current() => mounted && canControl && nativeSurface &&
-        attempt == _entryAttempt;
-    final actual = await _readGpuNextOption(engine, 'dscale');
-    if (actual == null || !current()) return;
-    final baseline = _originalDownscaling ?? actual;
-    final choice = await _sidePanel<VideoDownscaling>(Builder(builder: (ctx) =>
-        buildPlaybackDownscalingPanel(ctx,
-          original: baseline, current: actual, lastChoice: _lastDownscalingChoice)));
-    if (choice == null || !current()) return;
-    final requested = choice.resolve(baseline);
-    _originalDownscaling ??= baseline;
-    try {
-      if (requested != actual) {
-        await engine.setProperty('dscale', requested)
-            .timeout(const Duration(seconds: 1));
-        if (await _readGpuNextOption(engine, 'dscale') != requested) {
-          throw StateError('dscale not confirmed');
-        }
-      }
-      if (current()) {
-        _lastDownscalingChoice = choice;
-        _showFeedback('画面缩小：${choice.label}');
-      }
-    } catch (_) {
-      if (current()) _showFeedback('未能确认缩小算法切换');
-    }
-  }
-
-  Future<void> _chooseUpscaling() async {
-    final engine = player.platform;
-    final attempt = _entryAttempt;
-    final current = engine is NativePlayer ? await _readGpuNextOption(engine, 'scale') : null;
-    if (!mounted || !canControl || attempt != _entryAttempt) return;
-    final baseline = _originalUpscaling ?? current;
-    final choice = await _sidePanel<VideoUpscaling>(Builder(builder: (ctx) =>
-        buildPlaybackUpscalingPanel(ctx, original: baseline, current: current)));
-    if (choice == null || baseline == null || engine is! NativePlayer ||
-        !mounted || !canControl || !nativeSurface || attempt != _entryAttempt) {
-      return;
-    }
-    final requested = choice.resolve(baseline);
-    if (requested == current) return;
-    _originalUpscaling = baseline;
-    try {
-      await engine.setProperty('scale', requested)
-          .timeout(const Duration(seconds: 1));
-      if (await _readGpuNextOption(engine, 'scale') != requested) {
-        throw StateError('scale not confirmed');
-      }
-      if (mounted && canControl) _showFeedback('放大算法：${choice.label}');
-    } catch (_) {
-      if (mounted && canControl) _showFeedback('未能确认放大算法切换');
-    }
-  }
-
-  Future<void> _chooseDebanding() async {
-    final engine = player.platform;
-    final attempt = _entryAttempt;
-    final current = engine is NativePlayer
-        ? VideoDebanding.fromEngine(await _readGpuNextOption(engine, 'deband'))
-        : null;
-    if (!mounted || !canControl || attempt != _entryAttempt) return;
-    final choice = await _sidePanel<VideoDebanding>(Builder(builder: (ctx) =>
-        buildPlaybackDebandingPanel(ctx, current: current)));
-    if (choice == null || current == null || choice == current ||
-        engine is! NativePlayer || !mounted || !canControl || !nativeSurface ||
-        attempt != _entryAttempt) {
-      return;
-    }
-    _originalDebanding ??= current;
-    try {
-      await engine.setProperty('deband', choice.mpvValue)
-          .timeout(const Duration(seconds: 1));
-      if (await _readGpuNextOption(engine, 'deband') != choice.mpvValue) {
-        throw StateError('deband not confirmed');
-      }
-      if (mounted && canControl && attempt == _entryAttempt) {
-        _showFeedback(choice.label);
-      }
-    } catch (_) {
-      if (mounted && canControl && attempt == _entryAttempt) {
-        _showFeedback('未能确认去色带切换');
-      }
-    }
-  }
-
-  Future<void> _chooseDithering() async {
-    final engine = player.platform;
-    final attempt = _entryAttempt;
-    final current = engine is NativePlayer
-        ? VideoDithering.normalize(await _readGpuNextOption(engine, 'dither-depth'))
-        : null;
-    if (!mounted || !canControl || attempt != _entryAttempt) return;
-    final baseline = _originalDitherDepth ?? current;
-    final choice = await _sidePanel<VideoDithering>(Builder(builder: (ctx) =>
-        buildPlaybackDitheringPanel(ctx, original: baseline, current: current,
-          lastChoice: _lastDitheringChoice)));
-    if (choice == null || current == null || baseline == null ||
-        engine is! NativePlayer || !mounted || !canControl || !nativeSurface ||
-        attempt != _entryAttempt) {
-      return;
-    }
-    final requested = choice.resolve(baseline);
-    _originalDitherDepth ??= baseline;
-    try {
-      if (requested != current) {
-        await engine.setProperty('dither-depth', requested)
-            .timeout(const Duration(seconds: 1));
-        final actual = VideoDithering.normalize(
-            await _readGpuNextOption(engine, 'dither-depth'));
-        if (actual != requested) throw StateError('dither-depth not confirmed');
-      }
-      if (mounted && canControl && attempt == _entryAttempt) {
-        _lastDitheringChoice = choice;
-        _showFeedback('输出抖动：${choice.label}');
-      }
-    } catch (_) {
-      if (mounted && canControl && attempt == _entryAttempt) {
-        _showFeedback('未能确认输出抖动切换');
-      }
-    }
-  }
-
-  Future<String?> _readGpuNextChroma(NativePlayer engine) async {
-    if (!nativeSurface || activeItem.isAudio) return null;
-    try {
-      const timeout = Duration(milliseconds: 600);
-      final renderer = await engine.getProperty('current-vo').timeout(timeout);
-      if (renderer.trim() != 'gpu-next') return null;
-      // An empty cscale is a real setting (inherit scale). Check that the
-      // option exists first, as media_kit also returns empty for a missing key.
-      final kind = await engine.getProperty('option-info/cscale/type').timeout(timeout);
-      if (kind.trim().toLowerCase() != 'choice') return null;
-      final value = await engine.getProperty('options/cscale').timeout(timeout);
-      return value.trim();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _chooseChromaScaling() async {
-    final engine = player.platform;
-    final attempt = _entryAttempt;
-    final current = engine is NativePlayer ? await _readGpuNextChroma(engine) : null;
-    if (!mounted || !canControl || attempt != _entryAttempt) return;
-    final baseline = _originalChroma ?? current;
-    final choice = await _sidePanel<VideoChromaScaling>(Builder(builder: (ctx) =>
-        buildPlaybackChromaPanel(ctx, original: baseline, current: current,
-          lastChoice: _lastChromaChoice)));
-    if (choice == null || current == null || baseline == null ||
-        engine is! NativePlayer || !mounted || !canControl || !nativeSurface ||
-        attempt != _entryAttempt) {
-      return;
-    }
-    final requested = choice.resolve(baseline);
-    _originalChroma ??= baseline;
-    try {
-      if (requested != current) {
-        await engine.setProperty('cscale', requested)
-            .timeout(const Duration(seconds: 1));
-        if (await _readGpuNextChroma(engine) != requested) {
-          throw StateError('cscale not confirmed');
-        }
-      }
-      if (mounted && canControl && attempt == _entryAttempt) {
-        _lastChromaChoice = choice;
-        _showFeedback('色度重建：${choice.label}');
-      }
-    } catch (_) {
-      if (mounted && canControl && attempt == _entryAttempt) {
-        _showFeedback('未能确认色度重建切换');
-      }
-    }
-  }
-
-  Future<void> _choosePicturePreset() async {
-    if (_applyingPicturePreset) return;
-    final engine = player.platform;
-    if (engine is! NativePlayer || !nativeSurface || !canControl) return;
-    final attempt = _entryAttempt;
-    bool current() =>
-        mounted && nativeSurface && canControl && attempt == _entryAttempt;
-    final selected = await _sidePanel<VideoPicturePreset>(Builder(
-        builder: buildPlaybackPicturePresets));
-    if (selected == null || !current() || _applyingPicturePreset) return;
-    await _applyPicturePresetToEngine(engine, selected, current);
-  }
-
-  Future<void> _applyStartupPicturePreset(int attempt) async {
-    final engine = player.platform;
-    if (_loadedStartupPicturePreset || !nativeSurface || engine is! NativePlayer) return;
-    _loadedStartupPicturePreset = true;
-    bool current() => _currentEntry(attempt) && nativeSurface;
-    final selected = await _readStartupPicturePreset();
-    if (selected == null || selected == VideoPicturePreset.original || !current()) return;
-    await _applyPicturePresetToEngine(engine, selected, current, announce: false);
-  }
-
-  Future<VideoPicturePreset?> _readStartupPicturePreset() async {
-    try {
-      return await _picturePresetStore.load()
-          .timeout(const Duration(milliseconds: 500));
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _chooseStartupPicturePreset(VideoPicturePreset saved) async {
-    final attempt = _entryAttempt;
-    bool current() => mounted && canControl && attempt == _entryAttempt;
-    if (!current() || _savingStartupPicturePreset) return;
-    final selected = await _sidePanel<VideoPicturePreset>(Builder(builder: (ctx) =>
-        buildPlaybackStartupPicturePreset(ctx, saved: saved)));
-    if (selected == null || selected == saved || !current() ||
-        _savingStartupPicturePreset) {
-      return;
-    }
-    _savingStartupPicturePreset = true;
-    try {
-      await _picturePresetStore.save(selected);
-      if (!current()) return;
-      _showFeedback(selected == VideoPicturePreset.original
-          ? '下次播放不自动应用预设'
-          : '已保存「${selected.label}」，下次播放时应用');
-    } catch (_) {
-      if (current()) _showFeedback('保存画质预设失败');
-    } finally {
-      _savingStartupPicturePreset = false;
-    }
-  }
-
-  Future<void> _applyPicturePresetToEngine(
-    NativePlayer engine,
-    VideoPicturePreset selected,
-    bool Function() current, {
-    bool announce = true,
-  }) async {
-    _applyingPicturePreset = true;
-    try {
-      final scaleRead = _readGpuNextOption(engine, 'scale');
-      final chromaRead = _readGpuNextChroma(engine);
-      final debandRead = _readGpuNextOption(engine, 'deband');
-      final scale = await scaleRead;
-      final chroma = await chromaRead;
-      final deband = VideoDebanding.fromEngine(await debandRead);
-      if (!current()) return;
-      if (scale == null || chroma == null || deband == null) {
-        if (announce) {
-          _showFeedback('当前渲染设置读取不完整，未应用预设');
-        }
-        return;
-      }
-      final previous = (scale: scale, chroma: chroma, deband: deband.mpvValue);
-      final original = (
-        scale: _originalUpscaling ?? scale,
-        chroma: _originalChroma ?? chroma,
-        deband: (_originalDebanding ?? deband).mpvValue,
-      );
-      final target = selected.resolve(original);
-      _originalUpscaling ??= scale;
-      _originalChroma ??= chroma;
-      _originalDebanding ??= deband;
-      final outcome = await applyPicturePreset(
-        previous: previous,
-        target: target,
-        isCurrent: current,
-        write: (option, value) async {
-          await engine.setProperty(option, value)
-              .timeout(const Duration(seconds: 1));
-          final actual = option == 'cscale'
-              ? await _readGpuNextChroma(engine)
-              : await _readGpuNextOption(engine, option);
-          return actual == value;
-        },
-      );
-      if (!current()) return;
-      switch (outcome) {
-        case PicturePresetResult.applied:
-          _lastChromaChoice = switch (selected) {
-            VideoPicturePreset.original => VideoChromaScaling.original,
-            VideoPicturePreset.detail => VideoChromaScaling.ewaLanczos,
-            _ => VideoChromaScaling.bilinear,
-          };
-          if (announce) _showFeedback('画质预设：${selected.label}');
-        case PicturePresetResult.restored:
-          if (announce) _showFeedback('画质预设未应用，已恢复切换前的设置');
-        case PicturePresetResult.recoveryUnconfirmed:
-          _showFeedback('未能完整恢复，请在画质中心核对当前设置');
-        case PicturePresetResult.interrupted:
-          break;
-      }
-    } finally {
-      _applyingPicturePreset = false;
-    }
-  }
-
-  Future<void> _copyPictureDiagnostic(
-      int attempt, Map<VideoPictureControl, String?> settings) async {
-    final engine = player.platform;
-    final entries = engine is NativePlayer
-        ? await Future.wait([
-            'current-vo',
-            'video-target-params/gamma',
-            'frame-drop-count',
-            'decoder-frame-drop-count',
-            ...VideoPictureGeometry.properties,
-          ].map((key) async {
-            try {
-              final value = await engine.getProperty(key)
-                  .timeout(const Duration(milliseconds: 600));
-              return MapEntry(key, value);
-            } catch (_) {
-              return MapEntry(key, '');
-            }
-          }))
-        : const <MapEntry<String, String>>[];
-    if (!_currentEntry(attempt) || !canControl) return;
-    final report = formatVideoPictureDiagnostic(
-      probe: PlaybackProbe(Map.fromEntries(entries)),
-      nativeSurface: nativeSurface,
-      tone: settings[VideoPictureControl.tone],
-      scale: settings[VideoPictureControl.scale],
-      downscale: settings[VideoPictureControl.downscale],
-      chroma: settings[VideoPictureControl.chroma],
-      deband: settings[VideoPictureControl.deband],
-      dither: settings[VideoPictureControl.dither],
-    );
-    try {
-      await Clipboard.setData(ClipboardData(text: report));
-      if (_currentEntry(attempt)) _showFeedback('已复制画质诊断');
-    } catch (_) {
-      if (_currentEntry(attempt)) _showFeedback('无法复制画质诊断');
-    }
-  }
-
-  Future<void> _showPictureCenter() async {
-    if (!canControl || activeItem.isAudio || _applyingPicturePreset) return;
-    final attempt = _entryAttempt;
-    final engine = player.platform;
-    final saved = _readStartupPicturePreset();
-    final current = <VideoPictureControl, String?>{};
-    if (engine is NativePlayer && nativeSurface) {
-      final tone = _currentToneMapping(engine);
-      final scale = _readGpuNextOption(engine, 'scale');
-      final downscale = _readGpuNextOption(engine, 'dscale');
-      final chroma = _readGpuNextChroma(engine);
-      final deband = _readGpuNextOption(engine, 'deband');
-      final dither = _readGpuNextOption(engine, 'dither-depth');
-      current.addAll({
-        VideoPictureControl.tone: (await tone)?.label,
-        VideoPictureControl.scale: await scale,
-        VideoPictureControl.downscale: VideoDownscaling.settingLabel(await downscale),
-        VideoPictureControl.chroma: VideoChromaScaling.settingLabel(await chroma),
-        VideoPictureControl.deband: switch (VideoDebanding.fromEngine(await deband)) {
-          VideoDebanding.on => '开启',
-          VideoDebanding.off => '关闭',
-          null => null,
-        },
-        VideoPictureControl.dither: VideoDithering.settingLabel(await dither),
-      });
-    }
-    const presetInputs = [
-      VideoPictureControl.scale,
-      VideoPictureControl.chroma,
-      VideoPictureControl.deband,
-    ];
-    if (presetInputs.every((key) => current[key] != null)) {
-      current[VideoPictureControl.preset] = '默认、轻量、均衡、细节';
-    }
-    final startupPreset = await saved;
-    if (!mounted || !canControl || attempt != _entryAttempt) return;
-    final option = await _sidePanel<VideoPictureControl>(Builder(builder: (ctx) =>
-        buildPlaybackPictureCenter(ctx, current: current,
-          startup: startupPreset)));
-    if (option == null || !mounted || !canControl || attempt != _entryAttempt) return;
-    switch (option) {
-      case VideoPictureControl.diagnostic:
-        await _copyPictureDiagnostic(attempt, current);
-      case VideoPictureControl.preset:
-        await _choosePicturePreset();
-      case VideoPictureControl.startup:
-        if (startupPreset != null) await _chooseStartupPicturePreset(startupPreset);
-      case VideoPictureControl.tone:
-        await _choosePictureSettings();
-      case VideoPictureControl.scale:
-        await _chooseUpscaling();
-      case VideoPictureControl.downscale:
-        await _chooseDownscaling();
-      case VideoPictureControl.chroma:
-        await _chooseChromaScaling();
-      case VideoPictureControl.deband:
-        await _chooseDebanding();
-      case VideoPictureControl.dither:
-        await _chooseDithering();
-    }
   }
 
   Future<void> _copyAudioDiagnostic(int attempt) async {

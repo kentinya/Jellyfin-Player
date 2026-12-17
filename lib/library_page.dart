@@ -56,6 +56,10 @@ class _LibraryPageState extends State<LibraryPage> {
   final _homeCache = ScreenLibraryHomeCache();
   bool rememberLogin = true;
   bool restoring = true;
+  bool _canRetryRestore = false;
+  bool _deviceIdentityReady = false;
+  bool _endingSession = false;
+  bool get _loginBusy => busy || _endingSession;
   final server = TextEditingController(text: 'http://localhost:8096');
   final username = TextEditingController();
   final password = TextEditingController();
@@ -83,51 +87,109 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
+    api.onSessionExpired = _onSessionExpired;
     unawaited(_restoreLogin());
+  }
+
+  Future<void> _ensureDeviceIdentity() async {
+    if (_deviceIdentityReady) return;
+    final store = sessions;
+    if (widget.api == null && store is SecureSessionStore) {
+      api.useStoredDeviceId(await store.loadOrCreateDeviceId());
+    }
+    _deviceIdentityReady = true;
   }
 
   Future<void> _restoreLogin() async {
     try {
+      await _ensureDeviceIdentity();
       final saved = await sessions.load();
-      if (saved == null) return;
+      if (saved == null || !mounted) return;
+      server.text = saved.serverUrl;
+      username.text = saved.username;
       api.restoreSession(
         serverUrl: saved.serverUrl,
         savedToken: saved.token,
         savedUserId: saved.userId,
         savedUsername: saved.username,
       );
-      server.text = saved.serverUrl;
-      username.text = saved.username;
       final views = await api.fetchLibraries();
-      if (mounted) setState(() => libraries = views);
+      if (!mounted) return;
+      setState(() => libraries = views);
       await _loadDashboard();
     } on JellyfinApiException catch (e) {
-      // A transient network outage is not evidence of an invalid token.
+      api.logout();
       if (e.isAuthenticationFailure) {
-        await sessions.clear();
-        api.logout();
+        final cleared = await _clearRememberedSession();
+        if (mounted) {
+          setState(
+            () =>
+                error = cleared ? '登录已失效，请重新登录。' : '登录已失效，且清除保存的登录信息失败，请重新登录。',
+          );
+        }
       } else if (mounted) {
         setState(() {
-          error = '自动登录暂不可用：$e';
+          _canRetryRestore = true;
+          error = '自动登录暂不可用：$e。已保留登录信息。';
         });
       }
     } catch (e) {
-      if (mounted) setState(() => error = '恢复会话失败：$e');
+      api.logout();
+      if (mounted) {
+        setState(() {
+          _canRetryRestore = true;
+          error = '恢复会话失败：$e';
+        });
+      }
     } finally {
       if (mounted) setState(() => restoring = false);
     }
   }
 
-  Future<void> signOut() async {
+  void _retryRestore() {
+    if (_loginBusy || restoring) return;
+    setState(() {
+      restoring = true;
+      error = null;
+      _canRetryRestore = false;
+    });
+    unawaited(_restoreLogin());
+  }
+
+  Future<bool> _clearRememberedSession() async {
     try {
       await sessions.clear();
-    } catch (e) {
-      if (mounted) setState(() => error = '清除登录信息失败：$e');
-      return;
+      return true;
+    } catch (_) {
+      return false;
     }
-    _clearSearch();
-    await widget.stopMusic();
+  }
+
+  void _onSessionExpired() {
+    // At startup/login the failed request is handled by its initiating flow.
+    if (!mounted || libraries == null || _endingSession) return;
+    unawaited(_finishSession(message: '登录已失效，请重新登录。', returnToLogin: true));
+  }
+
+  Future<void> signOut() =>
+      _finishSession(requestRevocation: true, returnToLogin: false);
+
+  Future<void> _finishSession({
+    String? message,
+    bool requestRevocation = false,
+    required bool returnToLogin,
+  }) async {
+    if (!mounted || _endingSession) return;
+    _endingSession = true;
+    if (requestRevocation) {
+      try {
+        await api.logoutRemote();
+      } catch (_) {
+        message = '已在本机退出，但未能确认服务器登出。可在 Jellyfin 的设备管理中撤销此会话。';
+      }
+    }
     api.logout();
+    _clearSearch();
     if (mounted) {
       setState(() {
         _homeCache.clear();
@@ -136,15 +198,37 @@ class _LibraryPageState extends State<LibraryPage> {
         nextUpItems = [];
         _selectedLibraryId = null;
         search.clear();
+        dashboardWarning = null;
         password.clear();
-        error = null;
+        error = message;
+        _canRetryRestore = false;
       });
+      if (returnToLogin) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    }
+    // Clear persistent credentials even if the player needs time to stop.
+    final cleared = await _clearRememberedSession();
+    try {
+      await widget.stopMusic();
+    } catch (_) {
+      // Engine shutdown failure does not restore an invalid credential.
+    } finally {
+      _endingSession = false;
+      if (mounted) {
+        setState(() {
+          if (!cleared) {
+            error = '${message ?? "已在本机退出。"}清除保存的登录信息失败。';
+          }
+        });
+      }
     }
   }
 
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    api.onSessionExpired = null;
     api.dispose();
     server.dispose();
     username.dispose();
@@ -155,29 +239,32 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> connect() => _signIn(() async {
-        await api.login(username.text.trim(), password.text);
-        return true;
-      });
+    await api.login(username.text.trim(), password.text);
+    return true;
+  });
 
   Future<void> quickConnect() => _signIn(() async {
-        final credentials = await showDialog<QuickConnectCredentials>(
-          context: context,
-          barrierDismissible: false,
-          builder: (_) => QuickConnectDialog(api: api),
-        );
-        if (!mounted || credentials == null) return false;
-        api.acceptQuickConnect(credentials);
-        return true;
-      });
+    final credentials = await showDialog<QuickConnectCredentials>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => QuickConnectDialog(api: api),
+    );
+    if (!mounted || credentials == null) return false;
+    api.acceptQuickConnect(credentials);
+    return true;
+  });
 
   Future<void> _signIn(Future<bool> Function() authenticate) async {
-    if (busy) return;
+    if (_loginBusy || restoring) return;
     final shouldRemember = rememberLogin;
     setState(() {
       busy = true;
       error = null;
     });
     try {
+      await _ensureDeviceIdentity();
+      if (!mounted) return;
+      api.logout();
       api.setServer(server.text);
       if (!await authenticate() || !mounted) return;
       final views = await api.fetchLibraries();
@@ -201,9 +288,13 @@ class _LibraryPageState extends State<LibraryPage> {
         if (mounted) setState(() => error = '登录成功，但保存偏好失败：$storageError');
       }
       if (!mounted) return;
-      setState(() => libraries = views);
+      setState(() {
+        libraries = views;
+        _canRetryRestore = false;
+      });
       await _loadDashboard();
     } catch (e) {
+      api.logout();
       if (mounted) setState(() => error = e.toString());
     } finally {
       if (mounted) setState(() => busy = false);
@@ -217,7 +308,7 @@ class _LibraryPageState extends State<LibraryPage> {
     });
     try {
       final views = await api.fetchLibraries();
-      if (!mounted) return;
+      if (!mounted || _endingSession) return;
       setState(() {
         libraries = views;
         if (_selectedLibraryId != null && _currentLibrary == null) {
@@ -228,7 +319,7 @@ class _LibraryPageState extends State<LibraryPage> {
       });
       await _loadDashboard();
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted && libraries != null) setState(() => error = e.toString());
     } finally {
       if (mounted) {
         setState(() {
@@ -389,7 +480,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     const SizedBox(height: 35),
                     TextField(
                       controller: server,
-                      enabled: !busy,
+                      enabled: !_loginBusy,
                       decoration: const InputDecoration(
                         prefixIcon: Icon(Icons.dns_outlined),
                         labelText: '服务器地址',
@@ -398,7 +489,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     const SizedBox(height: 13),
                     TextField(
                       controller: username,
-                      enabled: !busy,
+                      enabled: !_loginBusy,
                       decoration: const InputDecoration(
                         prefixIcon: Icon(Icons.person_outline),
                         labelText: '用户名',
@@ -407,10 +498,10 @@ class _LibraryPageState extends State<LibraryPage> {
                     const SizedBox(height: 13),
                     TextField(
                       controller: password,
-                      enabled: !busy,
+                      enabled: !_loginBusy,
                       obscureText: true,
                       onSubmitted: (_) {
-                        if (!busy) connect();
+                        if (!_loginBusy) connect();
                       },
                       decoration: const InputDecoration(
                         prefixIcon: Icon(Icons.lock_outline),
@@ -421,29 +512,35 @@ class _LibraryPageState extends State<LibraryPage> {
                       contentPadding: EdgeInsets.zero,
                       title: const Text('记住登录状态（Windows 安全存储）'),
                       value: rememberLogin,
-                      onChanged: busy
+                      onChanged: _loginBusy
                           ? null
                           : (value) =>
                               setState(() => rememberLogin = value ?? false),
                     ),
                     const SizedBox(height: 12),
                     FilledButton.icon(
-                      onPressed: busy ? null : connect,
+                      onPressed: _loginBusy ? null : connect,
                       icon: const Icon(Icons.login_rounded),
                       label: Padding(
                         padding: const EdgeInsets.all(12),
-                        child: Text(busy ? '正在连接…' : '连接 Jellyfin'),
+                        child: Text(_loginBusy ? '正在连接…' : '连接 Jellyfin'),
                       ),
                     ),
                     const SizedBox(height: 9),
                     OutlinedButton.icon(
-                      onPressed: busy ? null : quickConnect,
+                      onPressed: _loginBusy ? null : quickConnect,
                       icon: const Icon(Icons.phonelink_lock_rounded),
                       label: const Padding(
                         padding: EdgeInsets.all(10),
                         child: Text('快速连接'),
                       ),
                     ),
+                    if (_canRetryRestore)
+                      TextButton.icon(
+                        onPressed: _loginBusy ? null : _retryRestore,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('重试自动登录'),
+                      ),
                     if (error != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 16),

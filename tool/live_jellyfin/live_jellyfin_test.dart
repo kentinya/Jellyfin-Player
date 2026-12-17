@@ -10,7 +10,8 @@ import 'package:jellyfin_universal_player/video_picture_preset_store.dart';
 import 'package:jellyfin_universal_player/video_playback_session.dart';
 
 void main() {
-  test('real Jellyfin accepts rehydrated auth and supplies the resume point',
+  test(
+      'real Jellyfin validates restore, resume, track selection and token revocation',
       () async {
     final url = Uri.parse(Platform.environment['CINEMA_TEST_URL']!);
     expect(url.scheme, 'http');
@@ -101,5 +102,51 @@ void main() {
     });
     expect(media.statusCode, HttpStatus.partialContent);
     expect(media.bodyBytes.length, 64);
+
+    final audio = plan.tracks
+        .where((track) => track.type == 'Audio')
+        .map((track) => track.index!)
+        .toList();
+    expect(audio, hasLength(2));
+    final subtitle =
+        plan.tracks.firstWhere((track) => track.type == 'Subtitle');
+    final selected = (await restarted.negotiateSources(
+      resume.single,
+      mediaSourceId: plan.mediaSourceId,
+      audioStreamIndex: audio.last,
+      subtitleStreamIndex: subtitle.index,
+      startAt: savedPosition,
+      serverPathOnly: true,
+    ))
+        .single;
+    expect(
+        selected.honorsServerTracks(
+            audio: audio.last, subtitle: subtitle.index),
+        isTrue);
+    final external = selected.externalSubtitles
+        .where((track) => track.index == subtitle.index);
+    if (external.isNotEmpty) {
+      expect(await restarted.downloadSubtitle(external.single),
+          contains('Cinema CI subtitle'));
+    }
+    final disabled = (await restarted.negotiateSources(
+      resume.single,
+      mediaSourceId: plan.mediaSourceId,
+      audioStreamIndex: audio.last,
+      subtitleStreamIndex: -1,
+      startAt: savedPosition,
+      serverPathOnly: true,
+    ))
+        .single;
+    expect(
+        disabled.honorsServerTracks(audio: audio.last, subtitle: -1), isTrue);
+
+    await restarted.logoutRemote();
+    restarted.logout();
+    await expectLater(
+      original.fetchLibraries(),
+      throwsA(isA<JellyfinApiException>().having(
+          (error) => error.statusCode, 'status', HttpStatus.unauthorized)),
+    );
   }, timeout: const Timeout(Duration(seconds: 75)));
 }

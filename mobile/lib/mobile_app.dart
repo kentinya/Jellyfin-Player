@@ -8,6 +8,7 @@ import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_catalog.dart';
 import 'mobile_home.dart';
+import 'mobile_hdr_surface_page.dart';
 import 'mobile_music_page.dart';
 import 'mobile_playback_exit.dart';
 import 'mobile_playback_preferences.dart';
@@ -16,6 +17,8 @@ import 'mobile_search.dart';
 import 'mobile_video.dart';
 
 const mobileSplitWidth = 720.0;
+
+enum _HdrTrialPath { flutterTexture, nativeSurface }
 
 Uri mobileServer(String input) {
   final uri = Uri.tryParse(input.trim());
@@ -485,23 +488,39 @@ class _LibraryState extends State<_Library> {
   }
 
   Future<void> _offerHdr10Trial(JellyfinItem item) async {
-    final tryOnce = await showDialog<bool>(
+    final choice = await showDialog<_HdrTrialPath>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('HDR10 原片试播'),
         content: const Text(
-            '仅试播这一个视频，不更改默认策略，也不写观看进度。播放器可能仍以 SDR 显示；屏幕实际 HDR 输出需另行确认。'),
+          '这次试播不写观看进度。用同一段视频分别试原有纹理和原生显示路径；两者都不代表屏幕 HDR 输出已验证。'
+          '原生显示仅保留基础控件，不验证字幕与画质选项。',
+        ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(dialog, false),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, _HdrTrialPath.nativeSurface),
+            child: const Text('原生显示试播'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(dialog, true),
-              child: const Text('开始试播')),
+            onPressed: () =>
+                Navigator.pop(dialog, _HdrTrialPath.flutterTexture),
+            child: const Text('开始试播'),
+          ),
         ],
       ),
     );
-    if (mounted && tryOnce == true) await _play(item, hdr10Trial: true);
+    if (!mounted || choice == null) return;
+    if (choice == _HdrTrialPath.nativeSurface) {
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => MobileHdrSurfacePage(api: widget.api, item: item),
+      ));
+    } else {
+      await _play(item, hdr10Trial: true);
+    }
   }
 
   Future<void> _play(JellyfinItem item, {bool hdr10Trial = false}) async {

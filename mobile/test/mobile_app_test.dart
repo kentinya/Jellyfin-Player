@@ -211,6 +211,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('HDR10 原片试播'), findsOneWidget);
     expect(find.text('开始试播'), findsOneWidget);
+    expect(find.text('原生显示试播'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(find.text('HDR10 原片试播'), findsNothing);

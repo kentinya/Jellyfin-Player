@@ -30,3 +30,11 @@
 「播放诊断 → 查看详情 → 色彩」区分 mpv 的解码出口、滤镜出口与渲染目标。若滤镜出口仍报 PQ/HLG 而渲染目标是已知 SDR 曲线，只能定位到播放器渲染目标边界；如果渲染目标也是 PQ，也不能推断 Flutter 合成后的实体屏幕输出。色彩诊断的复制固定列出送流方式与色彩字段，不含片名、服务器、路径、账号或设备标识。
 
 Android 上 MediaKit 此版本的 `SurfaceProducer` 交给 Flutter 纹理合成，而非独立的视频 `SurfaceView`；生产者选择 ImageReader 或其他实现不等于面板呈现证据。参考 [Flutter SurfaceProducer](https://api.flutter.dev/javadoc/io/flutter/view/TextureRegistry.SurfaceProducer.html)、[Android HDR 播放](https://developer.android.com/media/grow/hdr-playback)和 [mpv 属性](https://mpv.io/manual/stable/#properties)。不把渲染目标、系统截图或屏幕支持列表作为实际输出。
+
+## 原生显示对照试播
+
+影片详情 → HDR10 试播 → 原生显示试播。在原片、屏幕和实际尺寸/帧率/编码能力通过与纹理试播相同的检查后，建立独立实验播放器。仍使用现有 libmpv，明确选择 `mediacodec_embed` + `mediacodec`，目标是 Android 原生 `SurfaceView`（Flutter hybrid composition），不注册 Flutter 视频纹理、不请求服务端转码、不更新观看进度。常规播放和「开始试播」仍使用原有纹理路径。
+
+实验页等 mpv 回报原生输出、MediaCodec 硬解与已知帧尺寸，同时确认表面绑定后才恢复音频。表面丢失、切到后台、读回不符或超时会停止，不暗中回退至纹理或软件解码。保留基础播放/暂停和诊断；字幕、进度拖动与画质选项不在这次对照试播。关闭时先停止、清空 libmpv 的 `wid` 并结束播放器，再延后释放 JNI Surface 句柄。
+
+用同一设备、同一 HDR10 样片分别从两个入口播放。记下两边「播放诊断」中输出后端、硬解、色彩读数，以及显示设备独立报告的状态。原生输出绑定和 MediaCodec 硬解不是面板 HDR 证明；没有外部结果仍标未确认。参考 [mpv Android 嵌入输出](https://mpv.io/manual/stable/#options)和 [Android HDR 播放](https://developer.android.com/media/grow/hdr-playback)。

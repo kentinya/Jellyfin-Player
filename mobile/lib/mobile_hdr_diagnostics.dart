@@ -54,6 +54,14 @@ class AndroidHdrDisplayCapabilities {
   }
 }
 
+enum MobileHdrSurfacePath {
+  flutterTexture('MediaKit → Flutter 纹理（非屏幕回读）'),
+  nativeDirect('MediaCodec → Android SurfaceView（非屏幕回读）');
+
+  const MobileHdrSurfacePath(this.label);
+  final String label;
+}
+
 class MobileHdrDiagnostics {
   const MobileHdrDiagnostics(
       {this.source,
@@ -63,12 +71,14 @@ class MobileHdrDiagnostics {
       this.filterPrimaries,
       this.targetGamma,
       this.targetPrimaries,
-      this.display});
+      this.display,
+      this.surface = MobileHdrSurfacePath.flutterTexture});
 
   final MediaTrackInfo? source;
   final String? decoderGamma, decoderPrimaries, filterGamma, filterPrimaries;
   final String? targetGamma, targetPrimaries;
   final AndroidHdrDisplayCapabilities? display;
+  final MobileHdrSurfacePath surface;
 
   static const unknown = '未报告';
 
@@ -82,6 +92,7 @@ class MobileHdrDiagnostics {
   static Future<MobileHdrDiagnostics> read({
     required PlaybackPlan? plan,
     required Future<String?> Function(String) property,
+    MobileHdrSurfacePath surface = MobileHdrSurfacePath.flutterTexture,
     Future<AndroidHdrDisplayCapabilities?> Function() displayRead =
         AndroidHdrDisplayCapabilities.read,
   }) async {
@@ -106,6 +117,7 @@ class MobileHdrDiagnostics {
       targetGamma: target,
       targetPrimaries: targetPrim,
       display: caps,
+      surface: surface,
     );
   }
 
@@ -184,7 +196,7 @@ class MobileHdrDiagnostics {
         '滤镜后色彩（mpv）': _colour(filterGamma, filterPrimaries),
         '渲染目标色彩（mpv）': _colour(targetGamma, targetPrimaries),
         '链路观察': chainObservation,
-        '安卓视频表面': 'MediaKit → Flutter 纹理（非屏幕回读）',
+        '安卓视频表面': surface.label,
         '当前屏幕支持的 HDR 格式': display?.label ?? unknown,
         // These are mpv internal parameters and Android capability declarations,
         // not proof of compositor/display signalling or an HDMI output mode.

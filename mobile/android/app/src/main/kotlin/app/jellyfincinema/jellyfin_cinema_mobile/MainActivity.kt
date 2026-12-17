@@ -108,6 +108,10 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "app.jellyfincinema/hdr_native_surface",
+            HdrTrialSurfaceFactory(flutterEngine.dartExecutor.binaryMessenger)
+        )
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "app.jellyfincinema/android_video_capabilities"

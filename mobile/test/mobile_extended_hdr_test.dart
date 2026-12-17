@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_cinema_mobile/mobile_device_video.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
+import 'package:jellyfin_cinema_mobile/mobile_hdr10_trial.dart';
 import 'package:jellyfin_cinema_mobile/mobile_native_hdr.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
@@ -21,6 +22,14 @@ class _Hevc implements MobileVideoCapabilities {
   Future<Set<String>> hevcProfiles() async => {'main 10'};
   @override
   Future<bool> supportsHevc(MediaTrackInfo video) async => true;
+}
+
+class _Hdr10Display implements MobileHdr10Capabilities {
+  const _Hdr10Display();
+  @override
+  Future<bool> displaySupportsHdr10() async => true;
+  @override
+  Future<bool> supportsHdr10Video(MediaTrackInfo video) async => true;
 }
 
 class _Extra implements MobileExtraVideoCapabilities {
@@ -132,6 +141,48 @@ JellyfinApi _api(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final (label, displayTypes, metadata, decoders, expected) in [
+    ('Flip4 HDR10', {2, 3, 4}, _fixture('HDR10'),
+      {MobileHdrFormat.hdr10}, MobileHdrFormat.hdr10),
+    ('Flip4 HDR10+', {2, 3, 4}, _fixture('HDR10Plus'),
+      {MobileHdrFormat.hdr10Plus}, MobileHdrFormat.hdr10Plus),
+    ('Flip4 HLG', {2, 3, 4}, _fixture('HLG'),
+      {MobileHdrFormat.hlg}, MobileHdrFormat.hlg),
+    ('Flip4 Dolby P8.1 HDR10 base', {2, 3, 4},
+      _fixture('DOVIWithHDR10', dv: 8, compatibility: 1),
+      {MobileHdrFormat.hdr10}, MobileHdrFormat.hdr10),
+    ('Pad 7 Ultra HDR10+', {1, 2, 4}, _fixture('HDR10Plus'),
+      {MobileHdrFormat.hdr10Plus}, MobileHdrFormat.hdr10Plus),
+    ('Pad 7 Ultra Dolby P5 with exact codec capability injected', {1, 2, 4},
+      _fixture('DOVI', dv: 5, compatibility: 0),
+      {MobileHdrFormat.dolby5}, MobileHdrFormat.dolby5),
+  ]) {
+    test('$label mocked playback negotiation', () async {
+      final requests = <Map<String, dynamic>>[];
+      final api = _api(metadata, requests);
+      addTearDown(api.dispose);
+      final source = await negotiateMobileSource(
+        api, movie,
+        capabilities: _Hevc(),
+        hdr10: const _Hdr10Display(),
+        extendedHdr: _Formats(displayTypes, decoders: decoders),
+      );
+      expect(source.hdrRoute?.output, expected);
+      expect(source.delivery, VideoDelivery.directPlay);
+      expect(requests.single['EnableTranscoding'], isFalse);
+    });
+  }
+
+  test('Pad 7 Ultra display flag alone does not admit Dolby P5', () async {
+    final api = _api(_fixture('DOVI', dv: 5, compatibility: 0), []);
+    addTearDown(api.dispose);
+    await expectLater(
+      negotiateMobileSource(api, movie, capabilities: _Hevc(),
+          hdr10: const _Hdr10Display(), extendedHdr: _Formats({1, 2, 4})),
+      throwsA(isA<JellyfinApiException>()),
+    );
+  });
+
   test('SDR display can use the original HDR base without requesting transcode',
       () async {
     for (final (metadata, expected) in [

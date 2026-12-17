@@ -33,7 +33,8 @@ void viewport(WidgetTester t, Size size) {
 }
 
 Widget chrome(Player player,
-        {bool fullscreen = false, bool small = false, VoidCallback? enter}) =>
+        {bool fullscreen = false, bool small = false, VoidCallback? enter,
+          VoidCallback? back, VoidCallback? toggle}) =>
     MaterialApp(
       home: Scaffold(
         body: MobileVideoChrome(
@@ -44,8 +45,8 @@ Widget chrome(Player player,
           fullscreen: fullscreen,
           pictureInPicture: small,
           enterPictureInPicture: enter,
-          back: () {},
-          toggleFullscreen: () {},
+          back: back ?? () {},
+          toggleFullscreen: toggle ?? () {},
           tools: [
             for (final (label, icon) in const [
               ('选集', Icons.playlist_play),
@@ -61,6 +62,48 @@ Widget chrome(Player player,
     );
 
 void main() {
+  // The panel resolutions are the published values. Density is simulated,
+  // not a claim about either device's current display-zoom setting.
+  for (final (name, panel, density) in [
+    ('Galaxy Z Flip4 inner screen', const Size(1080, 2640), 3.0),
+    ('Xiaomi Pad 7 Ultra', const Size(2136, 3200), 2.5),
+  ]) {
+    for (final landscape in [false, true]) {
+      testWidgets('$name ${landscape ? 'landscape' : 'portrait'} video controls',
+          (t) async {
+        t.view.devicePixelRatio = density;
+        t.view.physicalSize =
+            landscape ? Size(panel.height, panel.width) : panel;
+        addTearDown(t.view.resetDevicePixelRatio);
+        addTearDown(t.view.resetPhysicalSize);
+        final engine = _Engine();
+        var returns = 0;
+        var fullscreenToggles = 0;
+        await t.pumpWidget(chrome(Player(platformPlayer: engine),
+            fullscreen: landscape,
+            back: () => returns++,
+            toggle: () => fullscreenToggles++));
+        final seek = t.getRect(find.byKey(timeline));
+        final screen = t.view.physicalSize / density;
+        expect(seek.left, greaterThanOrEqualTo(0));
+        expect(seek.right, lessThanOrEqualTo(screen.width));
+        expect(seek.bottom, lessThan(screen.height));
+        for (final item in ['音轨', '字幕', '播放设置', '返回']) {
+          expect(find.byTooltip(item).hitTestable(), findsOneWidget);
+        }
+        await t.tap(find.byTooltip('返回'));
+        expect(returns, 1);
+        expect(fullscreenToggles, 0);
+        await t.tap(find.byTooltip(landscape ? '退出全屏' : '全屏'));
+        expect(fullscreenToggles, 1);
+        expect(returns, 1);
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox.shrink());
+        await engine.dispose();
+      });
+    }
+  }
+
   testWidgets('PiP entry is explicit and small window hides player controls',
       (t) async {
     viewport(t, const Size(390, 844));

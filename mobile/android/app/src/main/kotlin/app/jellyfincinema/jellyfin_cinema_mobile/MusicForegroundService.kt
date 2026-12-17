@@ -311,7 +311,7 @@ class MusicForegroundService : Service() {
         MusicSystemBridge.emit(command, activeOwner)
     }
 
-    fun refresh(token: Long, data: MusicSystemState) {
+    internal fun refresh(token: Long, data: MusicSystemState) {
         if (!primed || token != activeOwner) return
         val state = when {
             data.loading -> PlaybackState.STATE_BUFFERING

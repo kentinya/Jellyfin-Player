@@ -62,6 +62,8 @@ class MobileDolbyEngine extends PlatformPlayer {
   final _startup = Completer<DolbyStartup>();
   bool _closed = false;
   bool dolbyDecoderConfirmed = false;
+  bool hdr10BaseConfirmed = false;
+  bool _expectHdr10Base = false;
   bool recovering = false;
   DolbyStartup? terminalFailure;
   Set<String> secondarySubtitleIds = const {};
@@ -183,7 +185,9 @@ class MobileDolbyEngine extends PlatformPlayer {
     trackController.add(selected);
 
     dolbyDecoderConfirmed = data['dolby'] == true;
-    if (dolbyDecoderConfirmed && data['audioReady'] == true && !recovering) {
+    hdr10BaseConfirmed = data['hdr10Base'] == true;
+    if ((_expectHdr10Base ? hdr10BaseConfirmed : dolbyDecoderConfirmed) &&
+        data['audioReady'] == true && !recovering) {
       _settle(DolbyStartup.ready);
     }
   }
@@ -204,12 +208,14 @@ class MobileDolbyEngine extends PlatformPlayer {
     if (playable is! Media) {
       throw UnsupportedError('Expected one Dolby Vision source.');
     }
+    _expectHdr10Base = playable.extras?['hdr10Base'] == true;
     return _invoke('open', {
       'uri': playable.uri,
       'headers': playable.httpHeaders ?? const <String, String>{},
       'start': playable.start?.inMilliseconds ?? 0,
       'play': play,
       'dvProfile': playable.extras?['dvProfile'],
+      if (_expectHdr10Base) 'hdr10Base': true,
       if (playable.extras?['lanRelay'] == true) 'lanRelay': true,
       if (hdmiAudio) 'hdmiAudio': true,
     });

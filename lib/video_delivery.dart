@@ -79,13 +79,19 @@ class ServerVideoDelivery {
   List<String> get reasons =>
       describeReasons(_query['transcodereasons'] ?? const <String>[]);
 
-  static List<String> describeReasons(Iterable<String> codes) {
+  List<String> get knownReasons =>
+      describeReasons(_query['transcodereasons'] ?? const <String>[],
+          knownOnly: true);
+
+  static List<String> describeReasons(Iterable<String> codes,
+      {bool knownOnly = false}) {
     return {
       for (final entry in codes)
         for (final code in entry.split(',').map((s) => s.trim()))
           if (_safeReason.hasMatch(code) &&
               code.toLowerCase() != 'none' &&
-              code != '0')
+              code != '0' &&
+              (!knownOnly || _labels.containsKey(code.toLowerCase())))
             _labels[code.toLowerCase()] ?? code,
     }.toList(growable: false);
   }

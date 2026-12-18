@@ -381,6 +381,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   MobileHdrFormatCapabilities extendedHdr =
       const AndroidHdrFormatCapabilities(),
   bool allowNativeDolby = true,
+  bool allowMedia3TrueHd = false,
   bool allowLocalHdrToneMap = false,
   bool sdrCompatibilityOnly = false,
   MobileSoftwareVideo software = const MobileSoftwareVideo.disabled(),
@@ -479,6 +480,12 @@ Future<MobileVideoSource> negotiateMobileSource(
     return false;
   }
 
+  final media3TrueHd = allowMedia3TrueHd && canProbeHdr10 &&
+      displays.contains(MobileHdrFormat.hdr10.displayType);
+  final advertisedAudio = media3TrueHd
+      ? MobileAudioCapabilities.fromDecoders({...audio.codecs, 'truehd'})
+      : audio;
+
   Map<String, Object?> originalProfile({bool scopedDolby81 = false}) =>
       androidSourceProfile(
         mode,
@@ -489,7 +496,7 @@ Future<MobileVideoSource> negotiateMobileSource(
           if (av1HdrRanges.isNotEmpty) 'av1-10',
           if (vp9HdrRanges.isNotEmpty) 'vp9-10',
         },
-        audio: audio,
+        audio: advertisedAudio,
         legacyCodecs: {
           ...local.legacy,
           ...extraModes.intersection(const {'mpeg2video', 'mpeg4'})
@@ -577,8 +584,16 @@ Future<MobileVideoSource> negotiateMobileSource(
       final kind = hdrSourceKind(video);
       if (kind == null) continue;
       pathsForLocalToneMap[plan.mediaSourceId] = (kind, video, codec);
+      final needsMedia3TrueHd = media3TrueHd &&
+          kind == MobileHdrSourceKind.dv81 &&
+          container == 'mkv' &&
+          audio.selectedCodec(plan) == 'truehd' &&
+          audio.hasKnownIncompatibleAudio(plan) &&
+          (plan.directUrl?.scheme == 'https' ||
+              mobileLanSessions[api]?.permits(plan.directUrl!) == true);
       for (final output in hdrOutputOrder(kind, codec: codec)) {
         final usesDolby = output.dolbyProfile != null;
+        if (needsMedia3TrueHd && output != MobileHdrFormat.hdr10) continue;
         if (usesDolby &&
             (!allowNativeDolby ||
                 !const {'mkv', 'mp4', 'm4v'}.contains(container) ||
@@ -593,7 +608,8 @@ Future<MobileVideoSource> negotiateMobileSource(
                     displays.contains(output.displayType)) &&
                 await extendedHdr.supports(output, video);
         if (allowed) {
-          hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(kind, output);
+          hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(kind, output,
+              media3Hdr10Base: needsMedia3TrueHd);
           if (codec == 'hevc' && kind == MobileHdrSourceKind.hdr10) {
             staticHevc.add(plan.mediaSourceId);
           }
@@ -649,7 +665,8 @@ Future<MobileVideoSource> negotiateMobileSource(
   final unsupported = <String>{};
   final audioUnsupported = <String>{};
   for (final plan in plans) {
-    if (audio.hasKnownIncompatibleAudio(plan)) {
+    if (audio.hasKnownIncompatibleAudio(plan) &&
+        hdrRoutes[plan.mediaSourceId]?.media3Hdr10Base != true) {
       audioUnsupported.add(plan.mediaSourceId);
     }
     if (await unsupportedVideo(plan, rememberSoftware: true)) {
@@ -862,11 +879,18 @@ MobileVideoSource selectMobileSource(
         : '杜比视界 P5 没有兼容底层，Jellyfin 没有返回可用的转换流。请检查服务器色调映射和转码权限。');
   }
 
-  throw JellyfinApiException(switch (mode) {
+  final reasons = {
+    for (final plan in candidates)
+      if (!plan.supportsDirectPlay) ...plan.knownServerDeliveryReasons,
+  };
+  final detail =
+      reasons.isEmpty ? '' : ' Jellyfin 原因：${reasons.take(3).join('、')}。';
+  final message = switch (mode) {
     MobileSourceMode.originalOnly => '强制原画：服务器没有返回可在当前安卓设备上直放的版本。',
     MobileSourceMode.originalPreferred => '服务器没有返回适合安卓的直放或兼容流，请检查片源及账号的转码权限。',
     MobileSourceMode.smooth => '服务器没有返回符合 12 Mbps 目标的安卓播放链接，可改用原画优先重试。',
-  });
+  };
+  throw JellyfinApiException('$message$detail');
 }
 
 // Copy permission or a target codec alone isn't enough to know that audio

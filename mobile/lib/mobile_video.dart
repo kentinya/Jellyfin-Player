@@ -28,6 +28,7 @@ import 'mobile_lan_http.dart';
 import 'mobile_playback_session.dart';
 import 'mobile_picture_quality.dart';
 import 'mobile_playback_visibility.dart';
+import 'mobile_playback_presentation.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
 import 'mobile_hdr_sdr.dart';
@@ -68,7 +69,8 @@ class MobileVideoPage extends StatefulWidget {
     this.audioOutput = MobileAudioOutput.pcm,
     this.hdr10Trial = false,
     this.episodeTracks = const MobileEpisodeTracks(),
-    this.startFullscreen = false,
+    this.startFullscreen = true,
+    this.presentation,
   });
   final JellyfinApi api;
   final JellyfinItem item;
@@ -78,6 +80,7 @@ class MobileVideoPage extends StatefulWidget {
   final bool hdr10Trial;
   final MobileEpisodeTracks episodeTracks;
   final bool startFullscreen;
+  final MobilePlaybackPresentation? presentation;
 
   @override
   State<MobileVideoPage> createState() => _MobileVideoPageState();
@@ -160,7 +163,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     late final MobileDolbyEngine engine;
     engine = MobileDolbyEngine(channel,
-        hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi,
+        hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi &&
+            source.hdrRoute?.media3Hdr10Base != true,
         onRecoveryChanged: (_) {
       if (mounted && !_leaving && identical(engine, _dolby)) setState(() {});
     });
@@ -617,30 +621,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
-  Future<void> _displayChromeWork = Future<void>.value();
+  late final _presentation =
+      widget.presentation ?? MobilePlaybackPresentation();
 
   Future<void> _setVideoFullscreen(bool enabled) {
     if (!mounted || _leaving) return Future<void>.value();
     setState(() => _videoFullscreen = enabled);
-    return _syncDisplayChrome();
+    return _presentation.setLandscape(enabled);
   }
-
-  Future<void> _syncDisplayChrome() => _displayChromeWork =
-          _displayChromeWork.catchError((Object _) {}).then((_) async {
-        if (_videoFullscreen && mounted && !_leaving && !_disposeStarted) {
-          await SystemChrome.setEnabledSystemUIMode(
-              SystemUiMode.immersiveSticky);
-          await SystemChrome.setPreferredOrientations(
-            const [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight
-            ],
-          );
-        } else {
-          await SystemChrome.setPreferredOrientations(const []);
-          await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-        }
-      });
 
   // Keep both engines on the playback route. Back leaves playback; the
   // dedicated fullscreen control only toggles presentation.
@@ -714,7 +702,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   JellyfinItem? _nextEpisode;
   Timer? _nextTimer;
   int _nextSeconds = MobileEpisodeAutoplay.countdown, _nextEpoch = 0;
-  bool _advancing = false, _handledEof = false, _restoredFullscreen = false;
+  bool _advancing = false, _handledEof = false;
 
   late StreamSubscription<bool> _networkBuffering, _networkCompleted;
   late StreamSubscription<Duration> _networkPosition;
@@ -778,7 +766,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         ready: _canUseTools && !widget.hdr10Trial,
         textureDecoded: _sdrVerified || _startupRecovery.decoded,
         nativeVerified: _nativeActive && !_nativeFailed,
-        media3Verified: _dolbyReady && _dolby?.dolbyDecoderConfirmed == true,
+        media3Verified: _dolbyReady && (_dolby?.dolbyDecoderConfirmed == true ||
+            _dolby?.hdr10BaseConfirmed == true),
         recovering: _retrying ||
             _sdrPending ||
             _startupRecovery.pending ||
@@ -829,6 +818,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (!widget.hdr10Trial) {
+      _videoFullscreen = widget.startFullscreen;
+      if (_videoFullscreen) unawaited(_presentation.setLandscape(true));
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         _gestureLevels =
             AndroidVideoGestureLevels(current: () => _gesturesCurrent);
@@ -1182,6 +1173,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       start: resumeAt ?? source.engineStart,
       headers: media.headers,
       dolbyProfile: source.hdrRoute?.output.dolbyProfile,
+      hdr10Base: source.hdrRoute?.media3Hdr10Base == true,
       lanRelay: media.relay,
       play: !_background && !startPaused,
     );
@@ -1348,11 +1340,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
     });
     try {
-      final (audio, software) = await (
+      final (audio, software, media3TrueHd) = await (
         MobileAudioCapabilities.probe(_playback.primary),
         widget.hdr10Trial
             ? Future.value(const MobileSoftwareVideo.disabled())
             : MobileSoftwareVideo.probe(_playback.primary),
+        widget.hdr10Trial ? Future.value(false) : MobileAudioCapabilities.media3HasTrueHd(),
       ).wait;
       _softwareCaps = software;
       if (!mounted || _leaving) return;
@@ -1366,6 +1359,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               audio: audio,
               software: software,
               allowLocalHdrToneMap: _allowSdrToneMap,
+              allowMedia3TrueHd: media3TrueHd,
             );
       if (!mounted || _leaving) return;
       _source = source;
@@ -1382,7 +1376,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           // Recreate this native surface once on the same original.
           await _useMpvAfterDolby();
           if (!await _visibility.whenVisible() || !mounted || _leaving) return;
-          _dolbyOpening = _tryDolby(source, startPaused: true);
+          _dolbyOpening = _tryDolby(source,
+              startPaused: source.hdrRoute?.media3Hdr10Base != true);
           result = await _dolbyOpening!;
           if (!mounted || _leaving) return;
         }
@@ -1524,7 +1519,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _mpvAudioWatch = Timer.periodic(
             const Duration(seconds: 2), (_) => unawaited(_refreshMpvAudio()));
       }
-      _restoreJointFullscreen();
       if (_originalTimeline &&
           source.sourceCount == 1 &&
           VideoSegment.sameItem(widget.item.id, plan.mediaSourceId)) {
@@ -1630,9 +1624,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (dolbyPending != null && !dolbyPending.isCompleted) {
       dolbyPending.complete(null);
     }
-    if (_videoFullscreen) {
-      unawaited(_syncDisplayChrome().catchError((Object _) {}));
-    }
+    if (widget.presentation == null) unawaited(_presentation.release());
     WidgetsBinding.instance.removeObserver(this);
     _pip?.dispose();
     unawaited(_cancelPlayerObservers());
@@ -1693,7 +1685,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       plan: plan,
       property: property,
       surface: _dolbyReady
-          ? MobileHdrSurfacePath.media3Dolby
+          ? (_dolby?.hdr10BaseConfirmed == true
+              ? MobileHdrSurfacePath.media3Hdr10Base
+              : MobileHdrSurfacePath.media3Dolby)
           : _nativeActive && !_nativeFailed
               ? MobileHdrSurfacePath.nativeDirect
               : MobileHdrSurfacePath.flutterTexture,
@@ -1909,25 +1903,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     await _advanceEpisode(surface, next);
   }
 
-  void _restoreJointFullscreen() {
-    if (!widget.startFullscreen || widget.hdr10Trial || _restoredFullscreen) {
-      return;
-    }
-    _restoredFullscreen = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final surface = _playbackSurface;
-      if (!_canUseTools ||
-          _background ||
-          surface == null ||
-          !surface.mounted ||
-          ModalRoute.of(surface)?.isCurrent != true ||
-          _videoFullscreen) {
-        return;
-      }
-      unawaited(_setVideoFullscreen(true).catchError((Object _) {}));
-    });
-  }
-
   Future<void> _advanceEpisode(BuildContext surface, JellyfinItem next) async {
     if (_advancing ||
         !surface.mounted ||
@@ -1938,12 +1913,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _advancing = true;
     final keepFullscreen = _videoFullscreen;
     _cancelAutoplay();
-    try {
-      if (keepFullscreen) await _setVideoFullscreen(false);
-    } catch (_) {
-      _advancing = false;
-      return;
-    }
     if (!_canUseTools || _background) {
       _advancing = false;
       return;

@@ -982,6 +982,32 @@ class JellyfinApi {
       throw JellyfinApiException(
         'Jellyfin 的 PlaybackInfo 返回了空媒体源列表（itemId=${item.id}）。请检查服务端媒体源是否可读取；资源详情里的轨道元数据不代表当前文件路径仍可访问。');
     }
+    final directDeclines = <String>{};
+    for (final source in sources) {
+      if (source['SupportsDirectPlay'] == true ||
+          (mediaSourceId != null && source['Id'] != mediaSourceId)) {
+        continue;
+      }
+      final metadata = source['TranscodeReasons'];
+      directDeclines.addAll(ServerVideoDelivery.describeReasons(
+          metadata is List ? metadata.whereType<String>() :
+              (metadata is String ? [metadata] : const <String>[]),
+          knownOnly: true));
+      final path = source['TranscodingUrl'];
+      // Under strict-original only inspect allowlisted labels, never use the
+      // URL or expose its server, token, identifiers, or arbitrary values.
+      final uri = path is String ? Uri.tryParse(path) : null;
+      if (uri != null) {
+        try {
+          directDeclines.addAll(ServerVideoDelivery(uri).knownReasons);
+        } on FormatException {
+          // A malformed diagnostic field must not change playback.
+        }
+      }
+    }
+    final directDetail = directDeclines.isEmpty
+        ? ''
+        : ' Jellyfin 原因：${directDeclines.take(3).join('、')}。';
     final results = <PlaybackPlan>[];
     for (var i = 0; i < sources.length; i++) {
       final source = sources[i];
@@ -1087,8 +1113,11 @@ class JellyfinApi {
               // the original's precise codec, audio, or display capabilities.
               return [...retry, ...results];
             }
-          } on JellyfinNoPlaybackPath {
-            if (results.isEmpty) rethrow;
+          } on JellyfinNoPlaybackPath catch (error) {
+            if (results.isEmpty) {
+              if (directDetail.isEmpty || error.message.contains('Jellyfin 原因：')) rethrow;
+              throw JellyfinNoPlaybackPath('${error.message}$directDetail');
+            }
             // Keep the previously authorized stream; never construct an
             // original URL for a server-rejected edition.
           }
@@ -1110,17 +1139,24 @@ class JellyfinApi {
                 (track['IsDefault'] == true || track['IsForced'] == true));
         if (id != null && id.isNotEmpty && (mediaSourceId == null || id == mediaSourceId) &&
             hasDefaultSubtitle) {
-          return negotiateSources(item, forceVideoTranscode: forceVideoTranscode,
-              directPlayOnly: directPlayOnly, allowAudioStreamCopy: allowAudioStreamCopy,
-              startAt: startAt, maxStreamingBitrate: maxStreamingBitrate,
-              deviceProfile: deviceProfile, mediaSourceId: id, subtitleStreamIndex: -1,
-              serverPathOnly: serverPathOnly);
+          try {
+            return await negotiateSources(item, forceVideoTranscode: forceVideoTranscode,
+                directPlayOnly: directPlayOnly, allowAudioStreamCopy: allowAudioStreamCopy,
+                startAt: startAt, maxStreamingBitrate: maxStreamingBitrate,
+                deviceProfile: deviceProfile, mediaSourceId: id, subtitleStreamIndex: -1,
+                serverPathOnly: serverPathOnly);
+          } on JellyfinNoPlaybackPath catch (error) {
+            if (directDetail.isEmpty || error.message.contains('Jellyfin 原因：')) rethrow;
+            throw JellyfinNoPlaybackPath('${error.message}$directDetail');
+          }
         }
       }
-      if (directPlayOnly) throw const JellyfinNoPlaybackPath(noDirectSource);
+      if (directPlayOnly) {
+        throw JellyfinNoPlaybackPath('$noDirectSource$directDetail');
+      }
       if (noSmoothSource != null) throw JellyfinApiException(noSmoothSource);
       throw JellyfinNoPlaybackPath(
-        'Jellyfin 找到了 ${sources.length} 个媒体源，但没有提供可播放的直放或转码链接。');
+        'Jellyfin 找到了 ${sources.length} 个媒体源，但没有提供可播放的直放或转码链接。$directDetail');
     }
     return results;
   }
@@ -1462,6 +1498,11 @@ class PlaybackPlan {
     return ServerVideoDelivery(url).classify(
       requestedVideoEncode: videoTranscodeRequested,
     );
+  }
+
+  List<String> get knownServerDeliveryReasons {
+    final url = transcodeUrl;
+    return url == null ? const [] : ServerVideoDelivery(url).knownReasons;
   }
 
   List<String> get serverDeliveryReasons {

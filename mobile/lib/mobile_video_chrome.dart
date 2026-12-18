@@ -404,7 +404,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           _roundButton(
-            tooltip: widget.fullscreen ? '退出全屏' : '返回',
+            tooltip: '返回',
             icon: Icons.arrow_back_rounded,
             action: widget.back,
             size: 44,

@@ -21,6 +21,7 @@ import 'mobile_playback_exit.dart';
 import 'mobile_playback_preferences.dart';
 import 'mobile_source_policy.dart';
 import 'mobile_search.dart';
+import 'mobile_playback_presentation.dart';
 import 'mobile_video.dart';
 
 const mobileSplitWidth = 720.0;
@@ -829,39 +830,48 @@ class _LibraryState extends State<_Library> {
     if (!mounted) return;
     final navigator = Navigator.of(context);
     await _withVideoAudio(() async {
-      var target = item;
-      var episodeTracks = const MobileEpisodeTracks();
-      var continueFullscreen = false;
-      while (mounted && navigator.mounted) {
-        final playing = target;
-        final inheritedTracks = episodeTracks;
-        final resumeFullscreen = continueFullscreen;
-        final exit = await navigator.push<MobilePlaybackExitResult>(
-          MaterialPageRoute(
-            builder: (context) =>
-                custom?.call(widget.api, playing) ??
-                MobileVideoPage(
-                  api: widget.api,
-                  item: playing,
-                  sourceMode: mode,
-                  highBitrateCache: highCache,
-                  audioOutput: audioOutput,
-                  hdr10Trial: hdr10Trial,
-                  episodeTracks: inheritedTracks,
-                  startFullscreen: resumeFullscreen,
-                ),
-          ),
-        );
-        final next = exit?.next;
-        if (!hdr10Trial && next != null && next.id != playing.id) {
-          episodeTracks = exit?.episodeTracks ?? const MobileEpisodeTracks();
-          continueFullscreen = exit?.continueFullscreen == true;
-          target = next;
-          continue;
+      final presentation = custom == null && !hdr10Trial
+          ? MobilePlaybackPresentation()
+          : null;
+      try {
+        var target = item;
+        var episodeTracks = const MobileEpisodeTracks();
+        var continueFullscreen = !hdr10Trial;
+        while (mounted && navigator.mounted) {
+          final playing = target;
+          final inheritedTracks = episodeTracks;
+          final resumeFullscreen = continueFullscreen;
+          final exit = await navigator.push<MobilePlaybackExitResult>(
+            MaterialPageRoute(
+              builder: (context) =>
+                  custom?.call(widget.api, playing) ??
+                  MobileVideoPage(
+                    api: widget.api,
+                    item: playing,
+                    sourceMode: mode,
+                    highBitrateCache: highCache,
+                    audioOutput: audioOutput,
+                    hdr10Trial: hdr10Trial,
+                    episodeTracks: inheritedTracks,
+                    startFullscreen: resumeFullscreen,
+                    presentation: presentation,
+                  ),
+            ),
+          );
+          final next = exit?.next;
+          if (!hdr10Trial && next != null && next.id != playing.id) {
+            episodeTracks = exit?.episodeTracks ?? const MobileEpisodeTracks();
+            continueFullscreen = exit?.continueFullscreen == true;
+            target = next;
+            continue;
+          }
+          await presentation?.release();
+          if (exit != null) await exit.synchronized;
+          if (mounted) setState(() => _resume = null);
+          return;
         }
-        if (exit != null) await exit.synchronized;
-        if (mounted) setState(() => _resume = null);
-        return;
+      } finally {
+        await presentation?.release();
       }
     });
   }

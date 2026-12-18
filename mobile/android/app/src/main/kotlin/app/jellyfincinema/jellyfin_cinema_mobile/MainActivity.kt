@@ -14,6 +14,8 @@ import android.media.MediaFormat
 import android.os.Build
 import android.provider.OpenableColumns
 import android.view.Display
+import androidx.media3.common.MimeTypes
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -227,6 +229,12 @@ class MainActivity : FlutterActivity() {
             "app.jellyfincinema/android_video_capabilities"
         ).setMethodCallHandler { call, result ->
             val method = call.method
+            if (method == "media3TrueHdDecoder") {
+                result.success(runCatching {
+                    FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_TRUEHD)
+                }.getOrDefault(false))
+                return@setMethodCallHandler
+            }
             if (method == "hdmiBitstreamEligible") {
                 val codec = call.argument<String>("codec")
                 val rate = call.argument<Int>("rate") ?: 0

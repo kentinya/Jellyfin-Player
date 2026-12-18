@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -75,6 +76,19 @@ class MobileAudioCapabilities {
 
   final Set<String> codecs;
 
+  // Only Media3 may use this inventory entry. The pinned libmpv can demux
+  // TrueHD but does not compile its software decoder.
+  static Future<bool> media3HasTrueHd() async {
+    try {
+      return await const MethodChannel(
+              'app.jellyfincinema/android_video_capabilities')
+          .invokeMethod<bool>('media3TrueHdDecoder')
+          .timeout(const Duration(milliseconds: 900)) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static MobileAudioCapabilities? _known;
 
   static Future<MobileAudioCapabilities> probe(Player player) async {
@@ -113,7 +127,7 @@ class MobileAudioCapabilities {
   /// Missing metadata is not evidence that the audio is unsupported. Jellyfin
   /// normally supplies the selected audio index; retain its decision if
   /// there is no usable audio metadata.
-  bool hasKnownIncompatibleAudio(PlaybackPlan plan) {
+  String? selectedCodec(PlaybackPlan plan) {
     final tracks =
         plan.tracks.where((t) => t.type == 'Audio' && t.isExternal != true);
     final index = plan.defaultAudioStreamIndex;
@@ -122,7 +136,11 @@ class MobileAudioCapabilities {
             : tracks.where((t) => t.index == index).firstOrNull) ??
         tracks.where((t) => t.isDefault == true).firstOrNull ??
         tracks.firstOrNull;
-    final codec = canonicalMobileAudioCodec(picked?.codec);
+    return canonicalMobileAudioCodec(picked?.codec);
+  }
+
+  bool hasKnownIncompatibleAudio(PlaybackPlan plan) {
+    final codec = selectedCodec(plan);
     return codec != null && !forContainer(plan.container).contains(codec);
   }
 }

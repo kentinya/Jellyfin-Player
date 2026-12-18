@@ -148,6 +148,7 @@ class MobilePlaybackSession extends PlatformPlayer {
     required Duration start,
     required bool play,
     int? dolbyProfile,
+    bool hdr10Base = false,
     bool lanRelay = false,
   }) =>
       open(
@@ -155,6 +156,7 @@ class MobilePlaybackSession extends PlatformPlayer {
             start: start,
             extras: {
               if (dolbyProfile != null) 'dvProfile': dolbyProfile,
+              if (hdr10Base) 'hdr10Base': true,
               if (lanRelay) 'lanRelay': true,
             },
             httpHeaders: headers),

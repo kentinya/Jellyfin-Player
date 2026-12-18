@@ -57,7 +57,8 @@ class AndroidHdrDisplayCapabilities {
 enum MobileHdrSurfacePath {
   flutterTexture('MediaKit → Flutter 纹理（非屏幕回读）'),
   nativeDirect('MediaCodec → Android SurfaceView（非屏幕回读）'),
-  media3Dolby('Media3 → Dolby Vision 解码器 → Android SurfaceView（非屏幕回读）');
+  media3Dolby('Media3 → Dolby Vision 解码器 → Android SurfaceView（非屏幕回读）'),
+  media3Hdr10Base('Media3 → HEVC Main 10 → Android SurfaceView（非屏幕回读）');
 
   const MobileHdrSurfacePath(this.label);
   final String label;

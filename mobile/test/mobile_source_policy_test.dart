@@ -255,6 +255,64 @@ void main() {
     ],
   };
 
+  test('installed Media3 TrueHD plays only the verified P8.1 HDR10 base original',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final video = {
+      ...(rejectedMkv['MediaStreams'] as List).first as Map,
+      'DvProfile': 8,
+      'DvBlSignalCompatibilityId': 1,
+      'BlPresentFlag': 1,
+      'ColorTransfer': 'smpte2084',
+      'ColorPrimaries': 'bt2020',
+      'BitDepth': 10,
+    };
+    final api = _negotiator(requests, (body) {
+      final profiles = (body['DeviceProfile'] as Map)['DirectPlayProfiles'] as List;
+      final mkv = profiles.firstWhere((profile) => profile['Container'] == 'mkv') as Map;
+      return [{
+        ...rejectedMkv,
+        'SupportsDirectPlay': (mkv['AudioCodec'] as String).split(',').contains('truehd'),
+        'MediaStreams': [video, ...(rejectedMkv['MediaStreams'] as List).skip(1)],
+      }];
+    });
+    final source = await negotiateMobileSource(api, _movie,
+        allowMedia3TrueHd: true,
+        capabilities: _Caps({'main 10'}, maxWidth: 3840),
+        extendedHdr: const _Hdr10Output());
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.hdrRoute?.usesMedia3, true);
+    expect(source.hdrRoute?.media3Hdr10Base, true);
+    expect(source.hdrRoute?.baseLayer, true);
+    expect(requests.single['EnableTranscoding'], false);
+    requests.clear();
+    await expectLater(
+        negotiateMobileSource(api, _movie,
+            capabilities: _Caps({'main 10'}, maxWidth: 3840),
+            extendedHdr: const _Hdr10Output()),
+        throwsA(isA<JellyfinNoPlaybackPath>()));
+    expect(requests.every((body) => body['EnableTranscoding'] == false), true);
+  });
+
+  test('strict decline only exposes known server reason labels and never a URL',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (body) => [{
+      ...rejectedMkv,
+      if (body['SubtitleStreamIndex'] == null)
+        'TranscodingUrl': '/Videos/movie/master.m3u8?api_key=Secret'
+            '&TranscodeReasons=AudioCodecNotSupported,HiddenID111,SubtitleCodecNotSupported',
+    }]);
+    await expectLater(
+      negotiateMobileSource(api, _movie, capabilities: _Caps({'main 10'})),
+      throwsA(isA<JellyfinNoPlaybackPath>()
+        .having((error) => error.message, 'safe reasons',
+            allOf(contains('音频编码不受支持'), contains('字幕格式不受支持'),
+                isNot(contains('Secret')), isNot(contains('HiddenID111')),
+                isNot(contains('master.m3u8'))))),
+    );
+  });
+
   test('original preferred negotiates H264/AAC if an HDR MKV has no path',
       () async {
     final requests = <Map<String, dynamic>>[];

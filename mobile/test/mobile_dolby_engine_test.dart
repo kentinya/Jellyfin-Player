@@ -61,6 +61,30 @@ void main() {
     expect(calls.last.method, 'unmute');
   });
 
+  test('HDR10 base waits for the distinct frame and PCM-ready events', () async {
+    await engine.open(Media('https://example.test/original.mkv',
+        extras: {'hdr10Base': true}));
+    expect(calls.single.arguments['hdr10Base'], true);
+    expect(calls.single.arguments['dvProfile'], isNull);
+    var settled = false;
+    final result = engine.waitForStartup().then((value) {
+      settled = true;
+      return value;
+    });
+    await event('state', {'dolby': true, 'audioReady': true});
+    expect(settled, false);
+    await event('state', {'hdr10Base': true, 'audioReady': false});
+    expect(settled, false);
+    await event('state', {
+      'hdr10Base': true, 'audioReady': true, 'audioOutput': 'pcm',
+      'width': 3840, 'height': 2160, 'position': 250,
+    });
+    expect(await result, DolbyStartup.ready);
+    expect(engine.hdr10BaseConfirmed, true);
+    expect(engine.dolbyDecoderConfirmed, false);
+    expect(engine.audioOutputMode, 'PCM');
+  });
+
   test('network failure is separate from selecting an incompatible decoder',
       () async {
     await event('failure', 'network');

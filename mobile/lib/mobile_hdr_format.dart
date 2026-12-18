@@ -30,15 +30,17 @@ String? mobileHdrCodec(MediaTrackInfo track) =>
     isHevcTrack(track) ? 'hevc' : extraVideoCodec(track);
 
 class MobileHdrRoute {
-  const MobileHdrRoute(this.source, this.output, {this.toneMapToSdr = false});
+  const MobileHdrRoute(this.source, this.output,
+      {this.toneMapToSdr = false, this.media3Hdr10Base = false});
   final MobileHdrSourceKind source;
-  final bool toneMapToSdr;
+  final bool toneMapToSdr, media3Hdr10Base;
 
   /// A requested native path, not physical display readback.
   final MobileHdrFormat output;
-  bool get usesMedia3 => !toneMapToSdr && output.dolbyProfile != null;
+  bool get usesMedia3 =>
+      !toneMapToSdr && (output.dolbyProfile != null || media3Hdr10Base);
   bool get baseLayer =>
-      !usesMedia3 &&
+      output.dolbyProfile == null &&
       (source == MobileHdrSourceKind.dv7 ||
           source == MobileHdrSourceKind.dv81 ||
           source == MobileHdrSourceKind.dv82 ||

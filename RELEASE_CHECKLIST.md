@@ -7,13 +7,6 @@
 - [x] [Build 149](https://github.com/kentinya/Jellyfin-Player/actions/runs/49282892715): build 98 overlay install and isolated Jellyfin 12.4 session/resume protocol smoke passed on the 1.0 candidate, not re-tested by build 166. The fixture did not exercise a live Windows credential migration or actual video output.
 - Existing tags v1.0.0–v1.0.2 are historical publications. Their existence is not stable-gate evidence or an approval for new uploads. This change does not edit or remove those tags or assets.
 
-## v1.1.0 candidate engineering evidence (not stable sign-off)
-
-- [Windows build 183](https://github.com/kentinya/Jellyfin-Player/actions/runs/50044134981), commit `11634822aabbd0e207a1de14324b936f0fe60b8a` on the isolated validation branch: packaged and installed the pinned replacement DLL and its original license files; clean install/uninstall checked all 124 files.
-- The actual Windows portable ZIP played synthetic 8/10-bit Flutter texture and 10-bit D3D11/WARP fixtures. The OS compiler was loaded from System32; it was not redistributed. This does not validate HDR or Dolby Vision output on a physical display.
-- The same installer upgraded the published v1.0.2 installer in place and opened successfully with no stale files; it preserved synthetic profile data, not a saved live Jellyfin login.
-- The corresponding-source archive was downloaded and verified against its pinned SHA-256. No test package or new release was published.
-
 ## Next candidate
 
 Target release: v1.1.0

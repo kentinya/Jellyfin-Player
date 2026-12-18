@@ -3,6 +3,7 @@ import 'dart:io';
 // Keep Material API consistent with the rest of the current Flutter app.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:cinema_window/cinema_window.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_hdr/media_kit_hdr.dart';
 import 'jellyfin_api.dart';
@@ -35,6 +36,7 @@ class PlaybackInfoPanel extends StatefulWidget {
   final String? hdmiAudioRequest;
   final Future<String> Function(String)? readProperty;
   final int Function()? playbackGeneration;
+  final Future<Map<String, Object?>?> Function()? readPerformance;
   const PlaybackInfoPanel(
       {super.key,
       required this.player,
@@ -47,7 +49,8 @@ class PlaybackInfoPanel extends StatefulWidget {
       this.windowsAudioRequest,
       this.hdmiAudioRequest,
       this.readProperty,
-      this.playbackGeneration});
+      this.playbackGeneration,
+      this.readPerformance});
 
   @override
   State<PlaybackInfoPanel> createState() => _PlaybackInfoPanelState();
@@ -97,6 +100,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'demuxer-cache-duration',
     VideoBufferProfile.property,
     'cache-speed',
+    'demuxer-via-network',
     'file-format',
     'mpv-version',
   ];
@@ -110,6 +114,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
   LiveVideoDelivery? liveDelivery;
   bool readingDelivery = false;
   bool reading = false;
+  Map<String, Object?>? performance;
 
   @override
   void initState() {
@@ -135,7 +140,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
       final native = widget.player.platform;
       final read = widget.readProperty ??
           (native is NativePlayer ? native.getProperty : null);
-      if (read == null) return;
+      final systemReadings = _readPlatformPerformance();
       final keys = [
         ...properties,
         if (widget.nativeSurface) ...VideoPictureGeometry.properties,
@@ -143,24 +148,44 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
       final entries = await Future.wait(keys.map((key) async {
         String value;
         try {
-          value = (await read(key)
-                  .timeout(const Duration(seconds: 1)))
-              .trim();
+          value = read == null
+              ? ''
+              : (await read(key).timeout(const Duration(seconds: 1))).trim();
         } catch (_) {
           value = '';
         }
         return MapEntry(key, value);
       }));
+      final system = await systemReadings;
       if (mounted && generation == widget.playbackGeneration?.call()) {
         setState(() {
           previousProbe = lastGeneration == generation ? probe : null;
           lastGeneration = generation;
           probe = PlaybackProbe(Map.fromEntries(entries));
+          performance = system;
         });
       }
     } finally {
       reading = false;
     }
+  }
+
+  Future<Map<String, Object?>?> _readPlatformPerformance() async {
+    final read = widget.readPerformance ??
+        (Platform.isWindows ? CinemaWindow.readPlaybackMetrics : null);
+    if (read == null) return null;
+    try {
+      return await read().timeout(const Duration(milliseconds: 750));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _utilization(String key) {
+    final value = performance?[key];
+    return value is num && value.isFinite && value >= 0 && value <= 100
+        ? '${value.toStringAsFixed(1)}%'
+        : null;
   }
 
   Future<void> _refreshDelivery() async {
@@ -472,6 +497,12 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
             _line('接收端解码', '未验证；以功放或回音壁显示为准'),
         ]),
         _section('PERFORMANCE · 播放性能', [
+          if (Platform.isWindows || widget.readPerformance != null) ...[
+            _line('CPU 占用（系统）', _utilization('cpuPercent')),
+            _line('GPU 占用（最忙引擎）', _utilization('gpuPercent')),
+          ],
+          _line('媒体下载速度', probe.networkCacheThroughput ??
+              (probe.isNetworkDemuxer == false ? '不适用（非网络片源）' : null)),
           _line('内核音画偏差（非设备测量）',
               avsync == null ? '未确认' : VideoAudioTiming.signed(avsync)),
           _line('手动音画校准',
@@ -482,7 +513,8 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           Wrap(spacing: 8, runSpacing: 8, children: [
             _metric('累计渲染丢帧', _read('frame-drop-count')),
             _metric('缓存时长', _number('demuxer-cache-duration', '秒')),
-            _metric('缓存读取速率', probe.cacheThroughput),
+            if (probe.isNetworkDemuxer != true)
+              _metric('缓存读取速率', probe.cacheThroughput),
           ]),
           _line('累计解码丢帧', _read('decoder-frame-drop-count')),
           _line('内核预读缓存上限',

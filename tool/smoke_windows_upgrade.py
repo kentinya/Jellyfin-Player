@@ -18,14 +18,14 @@ AOT = "data/app.so"
 BASELINE = "Jellyfin-Cinema-1.0.0-rc.9-Windows-x64-Setup.exe"
 
 
-def checked_baseline(directory, name=BASELINE):
-    setup = directory / name
+def checked_baseline(directory):
+    setup = directory / BASELINE
     entries = (directory / "SHA256SUMS.txt").read_text(encoding="utf-8-sig").splitlines()
-    pattern = r"([a-fA-F0-9]{64})[ \t]+" + re.escape(name)
+    pattern = r"([a-fA-F0-9]{64})[ \t]+" + re.escape(BASELINE)
     hashes = [match[1].lower() for line in entries if (match := re.fullmatch(pattern, line))]
     with setup.open("rb") as stream:
         if hashes != [sha256(stream)]:
-            raise ValueError("Baseline setup checksum is missing, duplicated or wrong")
+            raise ValueError("Archived build 98 setup checksum is missing, duplicated or wrong")
     return setup.resolve()
 
 
@@ -55,8 +55,8 @@ def player_probe(exe, identity_only=False):
     return None
 
 
-def smoke(baseline, dist, release, runner_temp, appdata, baseline_name=BASELINE):
-    old_setup = checked_baseline(baseline, baseline_name)
+def smoke(baseline, dist, release, runner_temp, appdata):
+    old_setup = checked_baseline(baseline)
     candidates = sorted(dist.glob("*-Setup.exe"))
     if len(candidates) != 1:
         raise ValueError(f"Expected one candidate setup EXE, found: {candidates}")
@@ -82,7 +82,7 @@ def smoke(baseline, dist, release, runner_temp, appdata, baseline_name=BASELINE)
                 run(candidates[0].resolve(), new_log, *setup_flags)
                 count, uninstaller = verify_install(release, installed)
                 if old_aot == digest(installed / AOT):
-                    raise ValueError("Candidate did not replace the baseline Dart program")
+                    raise ValueError("Candidate did not replace build 98's Dart program")
                 if old_identity != player_probe(exe, identity_only=True):
                     raise ValueError("Windows app identity changed across the upgrade")
                 if marker.read_bytes() != contents:
@@ -104,14 +104,13 @@ def smoke(baseline, dist, release, runner_temp, appdata, baseline_name=BASELINE)
                     pass
             raise
         remove_temp_tree(root)
-    print(f"Overwrote {baseline_name} in its registered directory; {count} installed files match, "
+    print(f"Overwrote build 98 in its registered directory; {count} installed files match, "
           "the candidate opened its window, and the synthetic profile fixture stayed intact.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
-    parser.add_argument("--baseline-name", choices=[BASELINE, "Jellyfin-Cinema-1.0.2-Windows-x64-Setup.exe"], default=BASELINE)
     parser.add_argument("--dist", type=Path, default=Path("dist"))
     parser.add_argument("--release", type=Path,
                         default=Path("build/windows/x64/runner/Release"))
@@ -119,4 +118,4 @@ if __name__ == "__main__":
     runner_temp, appdata = os.environ.get("RUNNER_TEMP"), os.environ.get("APPDATA")
     if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or not runner_temp or not appdata:
         parser.error("Use a disposable Windows GitHub Actions runner")
-    smoke(options.baseline, options.dist, options.release, runner_temp, Path(appdata), options.baseline_name)
+    smoke(options.baseline, options.dist, options.release, runner_temp, Path(appdata))

@@ -208,6 +208,7 @@ class MainActivity : FlutterActivity() {
         videoLevels = VideoGestureLevels(this, flutterEngine.dartExecutor.binaryMessenger)
         MusicSystemBridge.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         LanNetworkProbe.bind(this, flutterEngine.dartExecutor.binaryMessenger)
+        PlaybackMetrics.bind(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger, "app.jellyfincinema/subtitle_picker",
         ).setMethodCallHandler { call, result ->

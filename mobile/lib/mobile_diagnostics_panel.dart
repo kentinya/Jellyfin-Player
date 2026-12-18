@@ -1,8 +1,13 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_player_panel.dart';
+import 'mobile_playback_metrics.dart';
 
 Future<void> showMobileDiagnostics(
   BuildContext context, {
@@ -12,13 +17,23 @@ Future<void> showMobileDiagnostics(
   return showMobilePlayerOverlay<void>(
     context,
     heightFactor: .83,
-    builder: (_) => MobileDiagnosticsPanel(reading: reading),
+    builder: (_) => MobileDiagnosticsPanel(
+      reading: reading,
+      readCounters: !kIsWeb && Platform.isAndroid
+          ? MobilePlaybackCounters.read
+          : null,
+    ),
   );
 }
 
 class MobileDiagnosticsPanel extends StatefulWidget {
-  const MobileDiagnosticsPanel({super.key, required this.reading});
+  const MobileDiagnosticsPanel({
+    super.key,
+    required this.reading,
+    this.readCounters,
+  });
   final Future<Map<String, String>> reading;
+  final Future<MobilePlaybackCounters?> Function()? readCounters;
 
   @override
   State<MobileDiagnosticsPanel> createState() => _MobileDiagnosticsPanelState();
@@ -27,6 +42,64 @@ class MobileDiagnosticsPanel extends StatefulWidget {
 class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
   int? _section;
   String? _copyFeedback;
+  Timer? _metricsTimer;
+  AppLifecycleListener? _lifecycle;
+  MobilePlaybackCounters? _previous;
+  Map<String, String> _metrics = const {};
+  int _samplingEpoch = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.readCounters == null) return;
+    _lifecycle = AppLifecycleListener(
+      onResume: _startMetrics,
+      onStateChange: (state) {
+        if (state != AppLifecycleState.resumed) _stopMetrics();
+      },
+    );
+    _startMetrics();
+  }
+
+  void _startMetrics() {
+    if (_metricsTimer != null) return;
+    unawaited(_sample(_samplingEpoch));
+  }
+
+  void _stopMetrics() {
+    _samplingEpoch++;
+    _metricsTimer?.cancel();
+    _metricsTimer = null;
+    _previous = null;
+  }
+
+  @override
+  void dispose() {
+    _stopMetrics();
+    _lifecycle?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sample(int epoch) async {
+    MobilePlaybackCounters? sample;
+    try {
+      sample = await widget.readCounters?.call();
+    } catch (_) {
+      // A diagnostics counter must not interfere with playback.
+    }
+    if (!mounted || epoch != _samplingEpoch) return;
+    setState(() {
+      _metrics = sample?.rows(_previous) ?? const {
+        'CPU（播放器进程）': '未报告',
+        'GPU（整机）': '设备未开放',
+        '接收网速（本应用）': '未报告',
+      };
+      _previous = sample;
+    });
+    _metricsTimer = Timer(const Duration(seconds: 1), () {
+      unawaited(_sample(epoch));
+    });
+  }
 
   static const _sections = <String, List<String>>{
     '视频': [
@@ -69,6 +142,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
       '屏幕实际输出',
     ],
     '缓存': ['视频缓存策略', '播放器前向缓存上限', '前向缓存'],
+    '性能': ['CPU（播放器进程）', 'GPU（整机）', '接收网速（本应用）'],
   };
   static const _muted = Color(0xffc7cfda);
   static const _accent = Color(0xff9adcf0);
@@ -85,7 +159,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
         child: FutureBuilder<Map<String, String>>(
           future: widget.reading,
           builder: (context, snapshot) {
-            final data = snapshot.data ?? const <String, String>{};
+            final data = {...?snapshot.data, ..._metrics};
             final sections = _groups(data);
             final detail = _section;
             return Column(
@@ -240,6 +314,11 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
               _metric('渲染掉帧', _value(data, '渲染丢帧')),
             ],
           ),
+          if (_metrics.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final metric in _metrics.entries)
+              _line(metric.key, metric.value),
+          ],
         ],
       );
 

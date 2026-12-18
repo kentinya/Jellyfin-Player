@@ -316,6 +316,41 @@ void main() {
         '空输出（无设备）');
   });
 
+  testWidgets('Windows performance shows measured percentages and network speed',
+      (tester) async {
+    final api = JellyfinApi(client: MockClient((_) async {
+      throw StateError('The offline panel should not request data');
+    }));
+    addTearDown(api.dispose);
+    final player = Player(platformPlayer: _OfflinePlayer());
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: PlaybackInfoPanel(
+          player: player,
+          api: api,
+          plan: null,
+          transcoding: false,
+          mode: VideoPlaybackMode.originalPreferred,
+          readPerformance: () async => {'cpuPercent': 12.5, 'gpuPercent': 0},
+          readProperty: (key) async => switch (key) {
+            'demuxer-via-network' => 'yes',
+            'cache-speed' => '10750000',
+            _ => '',
+          },
+        ),
+      ),
+    ));
+    final list = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(find.text('媒体下载速度'), 240,
+        scrollable: list, maxScrolls: 50);
+    expect(find.text('CPU 占用（系统）'), findsOneWidget);
+    expect(find.text('GPU 占用（最忙引擎）'), findsOneWidget);
+    expect(find.text('12.5%'), findsOneWidget);
+    expect(find.text('0.0%'), findsOneWidget);
+    expect(find.text('86.0 Mbps'), findsOneWidget);
+    expect(find.text('缓存读取速率'), findsNothing);
+  });
+
   test('rates use bits per second; zero remains a valid performance sample',
       () {
     const sample = PlaybackProbe({
@@ -324,6 +359,15 @@ void main() {
       'demuxer-cache-duration': '32.41',
     });
     expect(sample.cacheThroughput, '86.0 Mbps');
+    expect(sample.networkCacheThroughput, isNull);
+    expect(const PlaybackProbe({
+      'cache-speed': '10750000',
+      'demuxer-via-network': 'no',
+    }).networkCacheThroughput, isNull);
+    expect(const PlaybackProbe({
+      'cache-speed': '0',
+      'demuxer-via-network': 'yes',
+    }).networkCacheThroughput, '0.0 Mbps');
     expect(sample.read('frame-drop-count'), '0');
     expect(sample.number('demuxer-cache-duration', '秒'), '32.4 秒');
     expect(const PlaybackProbe({'cache-speed': 'NaN'}).cacheThroughput, isNull);

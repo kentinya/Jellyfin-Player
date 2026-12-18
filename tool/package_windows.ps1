@@ -8,10 +8,6 @@ $exe = Join-Path $release 'jellyfin_universal_player.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Release executable missing: $exe" }
 $data = Join-Path $release 'data'
 if (-not (Test-Path -LiteralPath $data -PathType Container)) { throw 'Flutter data directory missing from Release bundle' }
-$sevenZipDir = 'C:\Program Files\7-Zip'
-if (Test-Path -LiteralPath $sevenZipDir -PathType Container) { $env:Path += ";$sevenZipDir" }
-python tool/prepare_windows_runtime.py $release
-if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the source-backed Windows runtime' }
 $dlls = @(Get-ChildItem -LiteralPath $release -Filter '*.dll' -File)
 if ($dlls.Count -eq 0) { throw 'No runtime DLLs found: incomplete release directory' }
 $out = Join-Path (Get-Location) 'dist'
@@ -22,7 +18,8 @@ $version = $Matches[1]
 # Keep the notice tied to the exact native DLLs actually being shipped.
 $runtimeDir = Join-Path (Get-Location) 'third_party/windows'
 $runtimePins = Join-Path $runtimeDir 'runtime-sha256.txt'
-$expectedNames = @('libEGL.dll', 'libGLESv2.dll', 'libmpv-2.dll')
+$expectedNames = @('d3dcompiler_47.dll', 'libEGL.dll', 'libGLESv2.dll', 'libmpv-2.dll',
+                   'vk_swiftshader.dll', 'vulkan-1.dll', 'zlib.dll')
 $seen = @{}
 foreach ($line in Get-Content -LiteralPath $runtimePins -Encoding ascii) {
   if ($line -notmatch '^([a-f0-9]{64})  ([a-zA-Z0-9_.-]+[.]dll)$') {
@@ -45,7 +42,7 @@ foreach ($line in Get-Content -LiteralPath $runtimePins -Encoding ascii) {
 if ($seen.Count -ne $expectedNames.Count) { throw 'Native DLL checksum list is incomplete' }
 $bundledNotices = Join-Path $release 'third_party/windows'
 New-Item -ItemType Directory -Path $bundledNotices -Force | Out-Null
-foreach ($name in @('GPL-3.0.txt', 'ANGLE-BSD-3-Clause.txt',
+foreach ($name in @('GPL-3.0.txt', 'ANGLE-BSD-3-Clause.txt', 'zlib-1.2.12.txt',
                     'media_kit_hdr-MIT.txt',
                     'media_kit_hdr_libs_windows-MIT.txt', 'runtime-sha256.txt')) {
   Copy-Item -LiteralPath (Join-Path $runtimeDir $name) -Destination $bundledNotices -Force

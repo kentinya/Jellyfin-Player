@@ -17,6 +17,10 @@ class CinemaWindow {
 
   static Future<void> hideToTray() => _channel.invokeMethod<void>('hideToTray');
 
+  /// OS-wide CPU and busiest GPU engine percentages, when available.
+  static Future<Map<String, Object?>?> readPlaybackMetrics() =>
+      _channel.invokeMapMethod<String, Object?>('readPlaybackMetrics');
+
   /// A snapshot of the visible window's monitor, not a mode-change request.
   static Future<Map<String, Object?>?> readDisplayModes() =>
       _channel.invokeMapMethod<String, Object?>('readDisplayModes');

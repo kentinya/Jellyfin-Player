@@ -34,6 +34,16 @@ class PlaybackProbe {
 
   String? get cacheThroughput => number('cache-speed', 'Mbps', scale: 125000);
 
+  bool? get isNetworkDemuxer => switch (read('demuxer-via-network')) {
+        'yes' || 'true' => true,
+        'no' || 'false' => false,
+        _ => null,
+      };
+
+  /// mpv's measured main demuxer read speed, not the content bitrate.
+  String? get networkCacheThroughput =>
+      isNetworkDemuxer == true ? cacheThroughput : null;
+
   // mpv audio/format.c names the formats written to the audio API.
   // Neither a source codec nor the configured passthrough options prove output.
   static const _pcmFormats = {

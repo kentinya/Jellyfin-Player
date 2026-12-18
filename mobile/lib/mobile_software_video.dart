@@ -102,9 +102,15 @@ class MobileSoftwareVideo {
       };
   Set<String> get legacy => codecs.intersection(const {'mpeg2video', 'mpeg4'});
 
-  bool allows(MediaTrackInfo track) {
-    final name = codec(track);
-    if (!ordinarySdr(track) || !codecs.contains(name)) return false;
+  // P5 is handled only by the opt-in gpu-next route, never as ordinary SDR.
+  bool allowsDolby5Sdr(MediaTrackInfo track) =>
+      codecs.contains('hevc') &&
+      codec(track) == 'hevc' &&
+      hevcProfile(track) == 'main 10' &&
+      track.dolbyVisionProfile == 5 &&
+      _bounded(track, 'hevc');
+
+  bool _bounded(MediaTrackInfo track, String? name) {
     final width = track.width, height = track.height, fps = track.frameRate;
     final maxPixels = name == 'av1' ? 1280 * 720 : 1920 * 1080;
     if (width == null ||
@@ -119,6 +125,16 @@ class MobileSoftwareVideo {
         fps <= 0 ||
         fps > 30.1 ||
         (track.bitRate ?? 0) > 16000000) {
+      return false;
+    }
+    return true;
+  }
+
+  bool allows(MediaTrackInfo track) {
+    final name = codec(track);
+    if (!ordinarySdr(track) ||
+        !codecs.contains(name) ||
+        !_bounded(track, name)) {
       return false;
     }
     return switch (name) {

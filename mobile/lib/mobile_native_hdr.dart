@@ -101,6 +101,7 @@ class MobileNativeHdrSession {
     required this.onLost,
     this.codec = 'hevc',
     this.dolby5ToSdr = false,
+    this.allowDolby5Software = false,
     this.acquireLimit = const Duration(milliseconds: 2200),
     this.verifyLimit = const Duration(seconds: 6),
     this.poll = const Duration(milliseconds: 90),
@@ -113,7 +114,7 @@ class MobileNativeHdrSession {
   final bool Function() current, decodedFrame;
   final VoidCallback onLost;
   final String codec;
-  final bool dolby5ToSdr;
+  final bool dolby5ToSdr, allowDolby5Software;
   final Duration acquireLimit, verifyLimit, poll;
 
   bool _leased = false, _lost = false, _closing = false, _ready = false;
@@ -166,7 +167,9 @@ class MobileNativeHdrSession {
 
       _lastSize = (surface.width, surface.height);
       for (final (key, value) in nativeHdrOptions(surface,
-          codec: codec, dolby5ToSdr: dolby5ToSdr)) {
+          codec: codec,
+          dolby5ToSdr: dolby5ToSdr,
+          allowDolby5Software: allowDolby5Software)) {
         if (!_live) return false;
         await write(key, value);
       }
@@ -222,6 +225,7 @@ class MobileNativeHdrSession {
         profile: profile,
         targetGamma: gamma,
         targetPrimaries: primaries,
+        allowSoftware: allowDolby5Software,
       );
     } catch (_) {
       // As the first decoded frame reaches the renderer, some properties can

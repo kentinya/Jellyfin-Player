@@ -31,9 +31,11 @@ String? mobileHdrCodec(MediaTrackInfo track) =>
 
 class MobileHdrRoute {
   const MobileHdrRoute(this.source, this.output,
-      {this.toneMapToSdr = false, this.media3Hdr10Base = false});
+      {this.toneMapToSdr = false,
+      this.media3Hdr10Base = false,
+      this.allowDolby5Software = false});
   final MobileHdrSourceKind source;
-  final bool toneMapToSdr, media3Hdr10Base;
+  final bool toneMapToSdr, media3Hdr10Base, allowDolby5Software;
 
   /// A requested native path, not physical display readback.
   final MobileHdrFormat output;

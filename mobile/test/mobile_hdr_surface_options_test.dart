@@ -3,6 +3,26 @@ import 'package:jellyfin_cinema_mobile/mobile_hdr_diagnostics.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_surface_options.dart';
 
 void main() {
+  test('P5 SDR software is opt-in and still needs a Dolby frame', () {
+    final options = nativeHdrOptions(
+      const MobileHdrSurfaceHandle(1, 1280, 720),
+      dolby5ToSdr: true,
+      allowDolby5Software: true,
+    );
+    expect(options, contains(('hwdec-software-fallback', 'yes')));
+    bool validate(String matrix) => isDolby5SdrOutput(
+          renderer: 'gpu-next',
+          decoder: 'no',
+          matrix: matrix,
+          profile: '5',
+          targetGamma: 'srgb',
+          targetPrimaries: 'bt.709',
+          allowSoftware: true,
+        );
+    expect(validate('dolbyvision'), true);
+    expect(validate('bt.2020-ncl'), false);
+  });
+
   test('P5 requires frame RPU and SDR output on the GPU surface', () {
     final options = nativeHdrOptions(
         const MobileHdrSurfaceHandle(12, 1920, 1080),

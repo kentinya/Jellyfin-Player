@@ -523,6 +523,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       bridge: channel,
       codec: mobileHdrCodec(source.plan.videoTrack!) ?? 'hevc',
       dolby5ToSdr: dolby5ToSdr,
+      allowDolby5Software: source.hdrRoute?.allowDolby5Software == true,
       read: (key) => engine
           .getProperty(key, waitForInitialization: false)
           .timeout(const Duration(milliseconds: 450)),

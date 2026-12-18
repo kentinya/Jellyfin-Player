@@ -8,6 +8,7 @@ import 'package:jellyfin_cinema_mobile/mobile_hdr10_trial.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 import 'package:jellyfin_cinema_mobile/mobile_native_hdr.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
+import 'package:jellyfin_cinema_mobile/mobile_software_video.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_delivery.dart';
 
@@ -320,6 +321,43 @@ void main() {
       );
       expect(requests.single['EnableTranscoding'], isFalse);
     }
+  });
+
+  test('P5 on SDR device can use bounded local software without HDR hardware',
+      () async {
+    final software = MobileSoftwareVideo.fromInventory(
+      '[{"codec":"hevc","driver":"hevc"}]',
+      cores: 8,
+      totalBytes: 6 << 30,
+      lowRam: false,
+    );
+    final p5 = _fixture('DOVI', dv: 5, compatibility: 0);
+    final requests = <Map<String, dynamic>>[];
+    final result = await negotiateMobileSource(
+      _api({...p5, 'Width': 1920, 'Height': 1080}, requests),
+      movie,
+      capabilities: const _NoHevc(),
+      extendedHdr: _Formats({}),
+      software: software,
+      allowLocalHdrToneMap: true,
+      allowLocalDolby5: true,
+    );
+    expect(result.delivery, VideoDelivery.directPlay);
+    expect(result.hdrRoute?.allowDolby5Software, true);
+    expect(result.hdrRoute?.output, MobileHdrFormat.sdrBase);
+    expect(requests.single['EnableTranscoding'], false);
+    await expectLater(
+      negotiateMobileSource(
+        _api(p5, []),
+        movie,
+        capabilities: const _NoHevc(),
+        extendedHdr: _Formats({}),
+        software: software,
+        allowLocalHdrToneMap: true,
+        allowLocalDolby5: true,
+      ),
+      throwsA(isA<JellyfinApiException>()),
+    );
   });
 
   final paths = [

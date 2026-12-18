@@ -425,14 +425,17 @@ Future<MobileVideoSource> negotiateMobileSource(
   final localToneMap = allowLocalHdrToneMap &&
       !sdrCompatibilityOnly &&
       mode != MobileSourceMode.smooth;
-  final localDolby5 = localToneMap && canProbeHdr10 && allowLocalDolby5;
+  final localDolby5 = localToneMap &&
+      allowLocalDolby5 &&
+      (canProbeHdr10 || local.codecs.contains('hevc'));
   Future<bool> canMapDolby5(MediaTrackInfo video) async =>
       localDolby5 &&
       hdrSourceKind(video) == MobileHdrSourceKind.dv5 &&
       video.blPresentFlag == 1 &&
       video.rpuPresentFlag == 1 &&
       hevcProfile(video) == 'main 10' &&
-      await capabilities.supportsHevc(video);
+      (local.allowsDolby5Sdr(video) ||
+          (canProbeHdr10 && await capabilities.supportsHevc(video)));
 
   final advertisedTypes = {
     ...displays,
@@ -570,7 +573,7 @@ Future<MobileVideoSource> negotiateMobileSource(
     );
   }
 
-  if (canProbeHevc || canProbeAv1 || canProbeVp9) {
+  if (canProbeHevc || canProbeAv1 || canProbeVp9 || localDolby5) {
     final staticHevc = <String>{};
     for (final plan in plans) {
       final videos =
@@ -585,7 +588,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       final video = videos.single;
       final codec = mobileHdrCodec(video);
       final allowedContainer = switch (codec) {
-        'hevc' => canProbeHevc &&
+        'hevc' => (canProbeHevc || localDolby5) &&
             const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container),
         'av1' => canProbeAv1 &&
             const {'mkv', 'webm', 'mp4', 'm4v'}.contains(container),
@@ -594,7 +597,10 @@ Future<MobileVideoSource> negotiateMobileSource(
       };
       if (!allowedContainer) continue;
       final kind = hdrSourceKind(video);
-      if (kind == null) continue;
+      if (kind == null ||
+          (codec == 'hevc' && !canProbeHevc && kind != MobileHdrSourceKind.dv5)) {
+        continue;
+      }
       pathsForLocalToneMap[plan.mediaSourceId] = (kind, video, codec);
       final needsMedia3TrueHd = media3TrueHd &&
           kind == MobileHdrSourceKind.dv81 &&
@@ -650,10 +656,11 @@ Future<MobileVideoSource> negotiateMobileSource(
       if (hdrRoutes.containsKey(entry.key)) continue;
       final (kind, video, codec) = entry.value;
       if (await canMapDolby5(video)) {
-        hdrRoutes[entry.key] = const MobileHdrRoute(
+        hdrRoutes[entry.key] = MobileHdrRoute(
           MobileHdrSourceKind.dv5,
           MobileHdrFormat.sdrBase,
           toneMapToSdr: true,
+          allowDolby5Software: local.allowsDolby5Sdr(video),
         );
         continue;
       }

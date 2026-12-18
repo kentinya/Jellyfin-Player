@@ -25,6 +25,7 @@ List<(String, String)> nativeHdrOptions(
   MobileHdrSurfaceHandle surface, {
   String codec = 'hevc',
   bool dolby5ToSdr = false,
+  bool allowDolby5Software = false,
 }) =>
     [
       // mpv's Android wid is a global reference to android.view.Surface.
@@ -37,7 +38,7 @@ List<(String, String)> nativeHdrOptions(
       if (dolby5ToSdr) ...[
         ('gpu-context', 'android'),
         ('gpu-api', 'opengl'),
-        ('hwdec-software-fallback', 'no'),
+        ('hwdec-software-fallback', allowDolby5Software ? 'yes' : 'no'),
         ('target-colorspace-hint', 'no'),
         ('target-prim', 'bt.709'),
         ('target-trc', 'srgb'),
@@ -60,10 +61,12 @@ bool isDolby5SdrOutput({
   required String profile,
   required String targetGamma,
   required String targetPrimaries,
+  bool allowSoftware = false,
 }) {
   String norm(String v) => v.trim().toLowerCase();
   return norm(renderer) == 'gpu-next' &&
-      norm(decoder) == 'mediacodec-copy' &&
+      (norm(decoder) == 'mediacodec-copy' ||
+          (allowSoftware && norm(decoder) == 'no')) &&
       norm(matrix) == 'dolbyvision' &&
       // The route already checked this exact Jellyfin edition for P5.
       // Some containers have no track-level profile; a contradictory

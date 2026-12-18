@@ -69,6 +69,7 @@ android {
             resValue("string", "cinema_app_label", "Jellyfin Cinema 预览")
         }
         release {
+            proguardFile("proguard-rules.pro")
             // Keep the installed preview intact. The separate stable package
             // upgrades only with this same release key.
             applicationIdSuffix = ".stable"

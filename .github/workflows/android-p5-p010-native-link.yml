@@ -1,0 +1,30 @@
+name: Android P5 P010 native link check
+on:
+  push:
+    branches: [verify/android-p5-p010-link]
+permissions:
+  contents: read
+jobs:
+  link:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends autoconf automake autopoint libtool gettext ninja-build pkg-config python3-venv
+          python3 -m venv "$RUNNER_TEMP/p5-build-tools"
+          "$RUNNER_TEMP/p5-build-tools/bin/pip" install 'meson==1.9.1' 'Jinja2==3.1.6' 'MarkupSafe==3.0.3'
+          echo "$RUNNER_TEMP/p5-build-tools/bin" >> "$GITHUB_PATH"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -x "$sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            "$manager" --sdk_root="$sdk" "ndk;28.2.13676358"
+          fi
+      - name: Link and inspect the patched full ARM64 libmpv
+        run: bash mobile/tool/verify-p5-p010-native-link.sh

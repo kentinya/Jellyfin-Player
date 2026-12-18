@@ -1,7 +1,7 @@
 name: Compare Windows native HTTPS playback
 on:
   push:
-    branches: [verify/windows-https-stream]
+    branches: [verify/windows-official-042]
 permissions:
   contents: read
 jobs:

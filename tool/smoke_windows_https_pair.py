@@ -12,26 +12,35 @@ import tempfile
 from threading import Thread
 import time
 import urllib.request
+from zipfile import ZipFile
 
-from smoke_windows_candidate import ARCHIVE, ARCHIVE_HASH, BASE, DLL, DLL_HASH, Event
+from smoke_windows_candidate import DLL, Event
 from smoke_windows_network_pair import MEDIA, OLD_HASH
 
 OLD_URL = ("https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/"
            "20261204/mpv-dev-x86_64-20261204-git-97f1d50712.7z")
 OLD_ARCHIVE = "eab23d8f7ccdc68e09c12372338a23fee8e279e6f74ddccc5b449cf2919ad201"
+NEW_URL = ("https://github.com/mpv-player/mpv/releases/download/v0.42.0/"
+           "libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip")
+NEW_ARCHIVE = "8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce"
+NEW_HASH = "94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4"
 PUBLIC_SAMPLE = ("https://storage.googleapis.com/exoplayer-test-media-1/mkv/"
                  "android-screens-lavf-56.36.100-aac-avc-main-1280x720.mkv")
 
 
 def stage(url, archive_hash, dll_hash, root):
     root.mkdir()
-    archive = root / "runtime.7z"
+    archive = root / ("runtime.zip" if url.endswith(".zip") else "runtime.7z")
     with urllib.request.urlopen(url, timeout=80) as response:
         archive.write_bytes(response.read(80 * 1024 * 1024))
     if hashlib.sha256(archive.read_bytes()).hexdigest() != archive_hash:
         raise RuntimeError("Unexpected archive SHA-256")
-    seven = shutil.which("7z.exe") or r"C:\Program Files\7-Zip\7z.exe"
-    data = subprocess.run([seven, "e", "-so", str(archive), DLL],
+    if archive.suffix == ".zip":
+        with ZipFile(archive) as bundle:
+            data = bundle.read(DLL)
+    else:
+        seven = shutil.which("7z.exe") or r"C:\Program Files\7-Zip\7z.exe"
+        data = subprocess.run([seven, "e", "-so", str(archive), DLL],
                           timeout=45, check=True, capture_output=True).stdout
     if hashlib.sha256(data).hexdigest() != dll_hash:
         raise RuntimeError("Unexpected DLL SHA-256")
@@ -106,7 +115,7 @@ def decode(dll, url, *, ca=None, marker=False):
 
 def run(root):
     old = stage(OLD_URL, OLD_ARCHIVE, OLD_HASH, root / "old")
-    new = stage(BASE + ARCHIVE, ARCHIVE_HASH, DLL_HASH, root / "new")
+    new = stage(NEW_URL, NEW_ARCHIVE, NEW_HASH, root / "official")
     openssl = shutil.which("openssl.exe") or r"C:\Program Files\Git\usr\bin\openssl.exe"
     cert, key = root / "test.pem", root / "test.key"
     subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-days","1",
@@ -158,7 +167,7 @@ def run(root):
             server.socket = tls.wrap_socket(server.socket, server_side=True)
             Thread(target=server.serve_forever, daemon=True).start()
         try:
-            for label, dll in (("old", old), ("new", new)):
+            for label, dll in (("v1.0.2-native", old), ("official-v0.42.0", new)):
                 for target, path in (("fixture-direct", "/clip.y4m"),
                                      ("fixture-cross-origin-302", "/redirect"),
                                      ("public-https", None)):

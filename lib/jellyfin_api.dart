@@ -846,7 +846,8 @@ class JellyfinApi {
       bool allowAudioStreamCopy = true, Duration? startAt, int? maxStreamingBitrate,
       Map<String, Object?>? deviceProfile, String? mediaSourceId,
       int? audioStreamIndex, int? subtitleStreamIndex,
-      bool serverPathOnly = false}) async {
+      bool serverPathOnly = false, bool preferDirectWithEmbeddedPgs = false,
+      Future<Map<String, Object?>?> Function(List<MediaTrackInfo>)? scopedOriginalProfile}) async {
     if ((audioStreamIndex != null || subtitleStreamIndex != null) &&
         (mediaSourceId == null || mediaSourceId.isEmpty)) {
       throw ArgumentError('轨道编号必须与具体媒体源一起请求');
@@ -960,8 +961,10 @@ class JellyfinApi {
     );
     final errorCode = result['ErrorCode']?.toString();
     if (errorCode != null && errorCode.isNotEmpty) {
+      if (directPlayOnly && errorCode == 'NoCompatibleStream') {
+        throw const JellyfinNoPlaybackPath(noDirectSource);
+      }
       final message = switch (errorCode) {
-        'NoCompatibleStream' when directPlayOnly => noDirectSource,
         'NoCompatibleStream' when noSmoothSource != null => noSmoothSource,
         'NoCompatibleStream' =>
           'Jellyfin 返回 NoCompatibleStream：服务器没有为该项目返回可读取的媒体源。这不是播放器解码失败；请检查该项目的文件版本/路径是否在线，以及当前账号是否有播放权限。',
@@ -974,7 +977,7 @@ class JellyfinApi {
     final sources = (result['MediaSources'] as List<dynamic>? ?? [])
         .whereType<Map<String, dynamic>>().toList();
     if (sources.isEmpty) {
-      if (directPlayOnly) throw const JellyfinApiException(noDirectSource);
+      if (directPlayOnly) throw const JellyfinNoPlaybackPath(noDirectSource);
       if (noSmoothSource != null) throw JellyfinApiException(noSmoothSource);
       throw JellyfinApiException(
         'Jellyfin 的 PlaybackInfo 返回了空媒体源列表（itemId=${item.id}）。请检查服务端媒体源是否可读取；资源详情里的轨道元数据不代表当前文件路径仍可访问。');
@@ -1045,6 +1048,53 @@ class JellyfinApi {
         videoTranscodeRequested: forceVideoTranscode,
         externalSubtitles: subtitles, tracks: trackInfo));
     }
+    // A PGS burn-in offer is not evidence that the original cannot play.
+    // In an original-preferring Android profile, ask once for this exact
+    // edition without server-side subtitles. Static still carries all
+    // embedded tracks, including PGS, for local selection/composition.
+    if ((preferDirectWithEmbeddedPgs || scopedOriginalProfile != null) &&
+        !forceVideoTranscode && !serverPathOnly &&
+        !item.isAudio && audioStreamIndex == null && subtitleStreamIndex == null &&
+        sources.length == 1 &&
+        results.every((plan) => !plan.supportsDirectPlay)) {
+      final only = sources.single;
+      final id = only['Id']?.toString();
+      final defaultIndex = _asInt(only['DefaultSubtitleStreamIndex']);
+      final tracks = (only['MediaStreams'] as List<dynamic>? ?? const [])
+          .whereType<Map>();
+      final hasEmbeddedPgs = tracks.any((track) =>
+          track['Type'] == 'Subtitle' && track['IsExternal'] != true &&
+          const {'pgs', 'pgssub', 'hdmv_pgs_subtitle'}
+              .contains(track['Codec']?.toString().trim().toLowerCase()) &&
+          (track['IsDefault'] == true || track['IsForced'] == true ||
+              (defaultIndex != null && defaultIndex >= 0 &&
+                  _asInt(track['Index']) == defaultIndex)));
+      if (id != null && id.isNotEmpty &&
+          (mediaSourceId == null || mediaSourceId == id)) {
+        final scoped = await scopedOriginalProfile?.call(
+            tracks.whereType<Map<String, dynamic>>()
+                .map(MediaTrackInfo.fromJson).toList());
+        if (scoped != null ||
+            (preferDirectWithEmbeddedPgs && hasEmbeddedPgs && results.isNotEmpty)) {
+          try {
+            final retry = await negotiateSources(item,
+                directPlayOnly: true, allowAudioStreamCopy: allowAudioStreamCopy,
+                startAt: startAt, maxStreamingBitrate: maxStreamingBitrate,
+                deviceProfile: scoped ?? deviceProfile, mediaSourceId: id,
+                subtitleStreamIndex: hasEmbeddedPgs ? -1 : null);
+            if (retry.any((plan) => plan.supportsDirectPlay)) {
+              // Keep the original session/URL available if the device rejects
+              // the original's precise codec, audio, or display capabilities.
+              return [...retry, ...results];
+            }
+          } on JellyfinNoPlaybackPath {
+            if (results.isEmpty) rethrow;
+            // Keep the previously authorized stream; never construct an
+            // original URL for a server-rejected edition.
+          }
+        }
+      }
+    }
     if (results.isEmpty) {
       // A default image subtitle can make the server insist on burning it
       // even though the client can play the original. Ask once for the
@@ -1067,7 +1117,7 @@ class JellyfinApi {
               serverPathOnly: serverPathOnly);
         }
       }
-      if (directPlayOnly) throw const JellyfinApiException(noDirectSource);
+      if (directPlayOnly) throw const JellyfinNoPlaybackPath(noDirectSource);
       if (noSmoothSource != null) throw JellyfinApiException(noSmoothSource);
       throw JellyfinNoPlaybackPath(
         'Jellyfin 找到了 ${sources.length} 个媒体源，但没有提供可播放的直放或转码链接。');

@@ -479,13 +479,8 @@ Future<MobileVideoSource> negotiateMobileSource(
     return false;
   }
 
-  late final List<PlaybackPlan> plans;
-  try {
-    plans = await api.negotiateSources(
-      item,
-      directPlayOnly: mode.directPlayOnly,
-      maxStreamingBitrate: mode.maxStreamingBitrate,
-      deviceProfile: androidSourceProfile(
+  Map<String, Object?> originalProfile({bool scopedDolby81 = false}) =>
+      androidSourceProfile(
         mode,
         hevcProfiles: {...profiles, ...local.hevcProfiles},
         extraVideoModes: {
@@ -500,13 +495,40 @@ Future<MobileVideoSource> negotiateMobileSource(
           ...extraModes.intersection(const {'mpeg2video', 'mpeg4'})
         },
         allowHdr10: advertiseHdr10 || (localToneMap && canProbeHdr10),
-        extendedHdrRanges: canProbeHevc
-            ? jellyfinExtendedHdrRanges(advertisedTypes,
-                allowNativeDolby: allowNativeDolby, allowSdrBase: true)
-            : const {},
+        extendedHdrRanges: {
+          if (canProbeHevc)
+            ...jellyfinExtendedHdrRanges(advertisedTypes,
+                allowNativeDolby: allowNativeDolby, allowSdrBase: true),
+          if (scopedDolby81) 'DOVI',
+        },
         av1HdrRanges: av1HdrRanges,
         vp9HdrRanges: vp9HdrRanges,
-      ),
+      );
+
+  late final List<PlaybackPlan> plans;
+  try {
+    plans = await api.negotiateSources(
+      item,
+      directPlayOnly: mode.directPlayOnly,
+      maxStreamingBitrate: mode.maxStreamingBitrate,
+      preferDirectWithEmbeddedPgs: mode == MobileSourceMode.originalPreferred,
+      deviceProfile: originalProfile(),
+      scopedOriginalProfile: canProbeHdr10 &&
+              displays.contains(MobileHdrFormat.hdr10.displayType)
+          ? (tracks) async {
+              final videos = tracks.where((track) => track.type == 'Video');
+              if (videos.length != 1) return null;
+              final video = videos.single;
+              // Only this exact edition with explicit Profile 8 + BL1 is
+              // allowed to negotiate the server's coarse DOVI enum.
+              if (video.videoRangeType?.trim().toLowerCase() != 'dovi' ||
+                  hdrSourceKind(video) != MobileHdrSourceKind.dv81 ||
+                  !await extendedHdr.supports(MobileHdrFormat.hdr10, video)) {
+                return null;
+              }
+              return originalProfile(scopedDolby81: true);
+            }
+          : null,
     );
   } on JellyfinNoPlaybackPath {
     if (mode != MobileSourceMode.originalPreferred) rethrow;
@@ -742,6 +764,7 @@ MobileVideoSource selectMobileSource(
   MobileVideoSource? best;
   var bestRank = 99;
   final candidates = plans.toList(growable: false);
+  final editions = candidates.map((plan) => plan.mediaSourceId).toSet().length;
   for (final plan in candidates) {
     final requested = resumeAt ?? plan.item.resumeAt;
     final resume = requested < Duration.zero ? Duration.zero : requested;
@@ -771,7 +794,7 @@ MobileVideoSource selectMobileSource(
         reportMethod: 'DirectPlay',
         serverPath: false,
         deliveryReasons: const [],
-        sourceCount: candidates.length,
+        sourceCount: editions,
         hdrRoute: hdrRoutes[plan.mediaSourceId],
         softwareDecode: softwareSources.contains(plan.mediaSourceId),
       );
@@ -823,7 +846,7 @@ MobileVideoSource selectMobileSource(
       reportMethod: 'Transcode',
       serverPath: true,
       deliveryReasons: plan.serverDeliveryReasons,
-      sourceCount: candidates.length,
+      sourceCount: editions,
       softwareDecode: (delivery == VideoDelivery.remux ||
               delivery == VideoDelivery.audioTranscode) &&
           softwareSources.contains(plan.mediaSourceId),

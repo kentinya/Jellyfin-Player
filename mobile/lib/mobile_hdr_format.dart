@@ -144,7 +144,8 @@ MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
           // base. The raw compatibility ID can be absent in proxy responses;
           // never accept an explicit, conflicting ID or a missing base layer.
           when (bc == null || bc == 1) &&
-              const {'doviwithhdr10', 'doviwithhdr10plus'}.contains(range) &&
+              (const {'doviwithhdr10', 'doviwithhdr10plus'}.contains(range) ||
+                  (range == 'dovi' && bc == 1 && track.blPresentFlag == 1)) &&
               (track.elPresentFlag ?? 0) <= 0 &&
               (transfer.isEmpty || _pq(transfer)):
         return MobileHdrSourceKind.dv81;

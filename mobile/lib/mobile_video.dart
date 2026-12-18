@@ -31,6 +31,7 @@ import 'mobile_playback_visibility.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
 import 'mobile_hdr_sdr.dart';
+import 'mobile_home.dart' show CinemaArtwork;
 import 'mobile_network_recovery.dart';
 import 'mobile_software_video.dart';
 import 'mobile_native_hdr.dart';
@@ -40,6 +41,7 @@ import 'mobile_playback_exit.dart';
 import 'mobile_playback_smoothness.dart';
 import 'mobile_source_policy.dart';
 import 'mobile_startup_recovery.dart';
+import 'mobile_startup_backdrop.dart';
 import 'mobile_secondary_subtitle.dart';
 import 'mobile_subtitle_selection.dart';
 import 'mobile_trickplay.dart';
@@ -185,7 +187,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       await engine.unmute();
       if (!mounted || _leaving) return DolbyStartup.unsupported;
       if (engine.terminalFailure case final failed?) return failed;
-      setState(() => _dolbyReady = true);
+      setState(() {
+        _dolbyReady = true;
+        _hasShownInitialPicture = true;
+      });
       return DolbyStartup.ready;
     } catch (_) {
       return DolbyStartup.unsupported;
@@ -314,7 +319,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             )) {
           if (!_episodeTracks.empty) await _restoreEpisodeTracks();
           if (!current()) return false;
-          setState(() => _sdrVerified = true);
+          setState(() {
+            _sdrVerified = true;
+            _hasShownInitialPicture = true;
+          });
           if (!_background && revision == _visibility.revision) {
             await _player.play();
           }
@@ -526,7 +534,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     });
     if (!_nativeCurrent || !ready) return false;
-    setState(() => _nativeActive = true);
+    setState(() {
+      _nativeActive = true;
+      _hasShownInitialPicture = true;
+    });
     return true;
   }
 
@@ -725,6 +736,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Timer? _heartbeat;
   bool _opened = false, _background = false;
   bool _firstTextureFrame = false;
+  bool _hasShownInitialPicture = false;
   Timer? _initialPlaybackDeadline;
   static const _noFirstFrame = '播放器未收到视频画面。请返回后重试，或切换播放策略。';
 
@@ -1486,6 +1498,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             if (!mounted || _leaving || !identical(_video, video)) return;
             setState(() {
               _firstTextureFrame = true;
+              _hasShownInitialPicture = true;
               if (_opened && _error == _noFirstFrame) _error = null;
             });
             if (!_startingPlayback) _initialPlaybackDeadline?.cancel();
@@ -2072,6 +2085,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _playbackSurface = surface;
     Widget controls(bool compact) => Stack(fit: StackFit.expand, children: [
           if (_sdrPending) const ColoredBox(color: Colors.black),
+          if (!compact && !_hasShownInitialPicture)
+            MobileStartupBackdrop(
+              artwork: CinemaArtwork(
+                api: widget.api,
+                item: widget.item,
+                wide: true,
+                width: 720,
+                showFallbackIcon: false,
+              ),
+            ),
           MobileVideoChrome(
             player: _player,
             title: widget.item.name,
@@ -2138,6 +2161,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _player.state.buffering;
     if (_error == null && !loading && !recovering && !reconnecting) return null;
     return MobileVideoStatus(
+      onStartupBackdrop: !_hasShownInitialPicture,
       error: _error,
       loading: loading,
       hasSource: _source != null,

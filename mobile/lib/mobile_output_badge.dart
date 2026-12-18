@@ -77,44 +77,59 @@ class MobileOutputBadge extends StatelessWidget {
         child: ValueListenableBuilder<MobileOutputSignal?>(
           valueListenable: controller,
           builder: (context, signal, _) {
-            if (signal == null || signal == MobileOutputSignal.sdr) {
-              return const SizedBox.shrink();
-            }
-            final dolby = signal == MobileOutputSignal.dolbyVision;
-            return TweenAnimationBuilder<double>(
-              key: ValueKey(signal),
-              tween: Tween(begin: 0, end: 1),
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 160),
-              builder: (context, opacity, child) =>
-                  Opacity(opacity: opacity, child: child),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: const Color(0xd612161d),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: const Color(0x42ffffff)),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 4,
-                  ),
-                  child: Text(
-                    dolby ? '杜比视界' : 'HDR',
-                    style: TextStyle(
-                      color: dolby
-                          ? const Color(0xffe2d8ff)
-                          : const Color(0xffffe0a5),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: dolby ? .2 : 1,
-                    ),
-                  ),
-                ),
+            final show = signal != null && signal != MobileOutputSignal.sdr;
+            final reduceMotion = MediaQuery.disableAnimationsOf(context);
+            final child = show
+                ? _OutputLabel(key: ValueKey(signal), signal: signal)
+                : const SizedBox.shrink();
+            if (reduceMotion) return child;
+            return AnimatedSwitcher(
+              duration: const Duration(milliseconds: 380),
+              reverseDuration: const Duration(milliseconds: 520),
+              switchInCurve: Curves.easeInOutCubic,
+              switchOutCurve: Curves.easeInOutCubic,
+              layoutBuilder: (current, previous) => Stack(
+                alignment: Alignment.topLeft,
+                children: [
+                  // Fade the outgoing label when clearing. On HDR/Dolby
+                  // handoffs, never lay the two badges over each other.
+                  if (!show && previous.isNotEmpty) previous.last,
+                  if (current != null) current,
+                ],
               ),
+              child: child,
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _OutputLabel extends StatelessWidget {
+  const _OutputLabel({super.key, required this.signal});
+
+  final MobileOutputSignal signal;
+
+  @override
+  Widget build(BuildContext context) {
+    final dolby = signal == MobileOutputSignal.dolbyVision;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0xb812161d),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0x26ffffff)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        child: Text(
+          dolby ? '杜比视界' : 'HDR',
+          style: TextStyle(
+            color: dolby ? const Color(0xffe2d8ff) : const Color(0xffffe0a5),
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: dolby ? .2 : 1,
+          ),
         ),
       ),
     );

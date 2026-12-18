@@ -3,7 +3,6 @@ import 'dart:io';
 // Keep Material API consistent with the rest of the current Flutter app.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:cinema_window/cinema_window.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_hdr/media_kit_hdr.dart';
 import 'jellyfin_api.dart';
@@ -171,8 +170,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
   }
 
   Future<Map<String, Object?>?> _readPlatformPerformance() async {
-    final read = widget.readPerformance ??
-        (Platform.isWindows ? CinemaWindow.readPlaybackMetrics : null);
+    final read = widget.readPerformance;
     if (read == null) return null;
     try {
       return await read().timeout(const Duration(milliseconds: 750));
@@ -497,7 +495,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
             _line('接收端解码', '未验证；以功放或回音壁显示为准'),
         ]),
         _section('PERFORMANCE · 播放性能', [
-          if (Platform.isWindows || widget.readPerformance != null) ...[
+          if (widget.readPerformance != null) ...[
             _line('CPU 占用（系统）', _utilization('cpuPercent')),
             _line('GPU 占用（最忙引擎）', _utilization('gpuPercent')),
           ],

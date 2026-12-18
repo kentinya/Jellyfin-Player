@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:cinema_window/cinema_window.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/services.dart';
@@ -438,7 +439,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await _sidePanel<void>(PlaybackInfoPanel(player: player, api: widget.api, plan: plan,
       transcoding: usingTranscode, mode: _videoMode, hdrController: hdrController,
       nativeSurface: nativeSurface, windowsAudioRequest: _windowsAudioRequest,
-      hdmiAudioRequest: _hdmiAudioRequest, playbackGeneration: () => _entryAttempt));
+      hdmiAudioRequest: _hdmiAudioRequest, playbackGeneration: () => _entryAttempt,
+      readPerformance: Platform.isWindows ? CinemaWindow.readPlaybackMetrics : null));
     if (mounted) _revealControls();
   }
 

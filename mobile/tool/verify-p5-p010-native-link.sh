@@ -52,6 +52,13 @@ grep -F 'Cinema P5: requesting HEVC P010 output' strings.txt
 if [[ -n "$output" ]]; then
   "$tc/llvm-strip" --strip-all -o "$output/libmpv.so" "$lib"
   LC_ALL=C grep -aFq 'Cinema P5: requesting HEVC P010 output' "$output/libmpv.so"
+  # A shallow pinned upstream checkout may name this build 0.42.0-UNKNOWN.
+  # Read the exact string used by mpv-version from the very binary we stage.
+  strings "$output/libmpv.so" > "$work/runtime-strings.txt"
+  grep -Ex 'mpv v?0[.]42[.]0[-.[:alnum:]]*' "$work/runtime-strings.txt" |
+    LC_ALL=C sort -u > "$output/mpv-version.txt"
+  test "$(wc -l < "$output/mpv-version.txt")" -eq 1
+  cat "$output/mpv-version.txt"
   (cd "$output" && sha256sum libmpv.so > libmpv.sha256)
 fi
 sha256sum "$lib"

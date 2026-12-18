@@ -1455,7 +1455,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           final version = await p5Runtime
               .getProperty('mpv-version', waitForInitialization: false)
               .timeout(const Duration(milliseconds: 450));
-          localDolby5 = version.trim() == 'mpv v0.42.0-dev-g35efcf53d-dirty';
+          const expected = String.fromEnvironment(
+            'CINEMA_P5_EXPECTED_MPV_VERSION',
+            defaultValue: 'mpv v0.42.0-dev-g35efcf53d-dirty',
+          );
+          localDolby5 = expected.isNotEmpty && version.trim() == expected;
         } catch (_) {
           // No proven experimental runtime, keep the existing playback policy.
         }

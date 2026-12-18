@@ -31,7 +31,7 @@ if [[ -n "$linked" ]]; then
   tar -xf "$linked/linked-sources.tar.gz" -C native-sources
   cp "$linked/producer-recipe.tar.gz" native-sources/vidzer-build.tar.gz
   cp "$linked/linked-revisions.txt" revisions.txt
-  cp "$linked/libmpv.sha256" .
+  cp "$linked/libmpv.sha256" "$linked/mpv-version.txt" .
   cp "$root/tool/patches/mediacodec-hevc-p010-request.patch" .
   cp "$root/tool/verify-p5-p010-native-link.sh" .
   fetch_commit media-kit-android-helper media-kit/media-kit-android-helper 42054e5d479f39ccbb0ae604862e2bcaf59b74c2

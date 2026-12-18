@@ -89,13 +89,13 @@ jobs:
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
             unset ANDROID_KEYSTORE_BASE64
           fi
-          flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=APP_VERSION="$version (P5 Preview 3)" --dart-define=CINEMA_P5_GPU_NEXT=true
+          flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=APP_VERSION="$version (P5 Preview 4)" --dart-define=CINEMA_P5_GPU_NEXT=true
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           apk=build/app/outputs/flutter-apk/app-release.apk
           python3 tool/verify-release-apk.py --sdk "$sdk" --apk "$apk" \
             --expected-sha256 "$expected" --version "$version" --version-code "$version_code" --package app.jellyfincinema.jellyfin_cinema_mobile.p5preview
           mkdir -p build/android-release
-          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-P5-Preview-3.apk"
+          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-P5-Preview-4.apk"
           (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
       - name: Verify APK and native libraries
         env:
@@ -133,7 +133,7 @@ jobs:
           sha256sum -- *.apk *-Native-Source.tar.gz > SHA256SUMS-Android.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-P5-Preview-3
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-P5-Preview-4
           path: mobile/build/android-release/
           if-no-files-found: error
           retention-days: 7

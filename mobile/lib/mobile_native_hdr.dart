@@ -90,6 +90,20 @@ class MobileNativeHdrView extends StatelessWidget {
       );
 }
 
+enum MobileDolby5Failure {
+  surface('显示窗口未就绪'),
+  open('原片未能打开'),
+  decoder('未取得有效解码帧'),
+  renderer('GPU 渲染未就绪'),
+  metadata('解码帧缺少杜比色彩数据'),
+  profile('实际片源不是 P5'),
+  target('未取得 SDR 输出'),
+  none('');
+
+  const MobileDolby5Failure(this.label);
+  final String label;
+}
+
 class MobileNativeHdrSession {
   MobileNativeHdrSession({
     required this.bridge,
@@ -121,6 +135,8 @@ class MobileNativeHdrSession {
   (int, int)? _pendingSize, _lastSize;
   Future<void>? _resize;
   Future<bool>? _detachFuture;
+
+  MobileDolby5Failure dolby5Failure = MobileDolby5Failure.surface;
 
   bool get _live => !_lost && !_closing && current();
 
@@ -185,10 +201,14 @@ class MobileNativeHdrSession {
       }
       await write('mute', 'yes');
       if (!_live || (await read('mute')).trim() != 'yes') return false;
+      if (dolby5ToSdr) dolby5Failure = MobileDolby5Failure.open;
       await open();
+      if (dolby5ToSdr) dolby5Failure = MobileDolby5Failure.decoder;
       final verifying = Stopwatch()..start();
       while (_live && verifying.elapsed < verifyLimit) {
-        if (decodedFrame() && await _verifiedOutput()) {
+        // P5 can use mpv's frame/target properties directly; don't depend
+        // on Media Kit's independent asynchronous video-params observer.
+        if ((dolby5ToSdr || decodedFrame()) && await _verifiedOutput()) {
           if (!_live) return false;
           await write('mute', 'no');
           _ready = _live;
@@ -204,21 +224,35 @@ class MobileNativeHdrSession {
   }
 
   Future<bool> _verifiedOutput() async {
-    final renderer = await read('current-vo');
-    final decoder = await read('hwdec-current');
-    if (!dolby5ToSdr) return isNativeHdrPath(renderer, decoder);
-    try {
-      final (matrix, profile, gamma, primaries) = await (
-        read('video-out-params/colormatrix'),
-        // The profile belongs to the demuxed track, not mpv's frame
-        // property map. The frame matrix below independently proves that
-        // decoded Dolby metadata actually reached the renderer.
-        read('current-tracks/video/dolby-vision-profile')
-            .catchError((Object _) => ''),
-        read('video-target-params/gamma'),
-        read('video-target-params/primaries'),
-      ).wait;
-      return isDolby5SdrOutput(
+    if (!dolby5ToSdr) {
+      return isNativeHdrPath(
+          await read('current-vo'), await read('hwdec-current'));
+    }
+    Future<String> property(String key) =>
+        read(key).catchError((Object _) => '');
+    final (renderer, decoder, width, matrix, profile, gamma, primaries) =
+        await (
+      property('current-vo'),
+      property('hwdec-current'),
+      property('video-out-params/w'),
+      property('video-out-params/colormatrix'),
+      // Track profile and decoded frame matrix are independent signals.
+      property('current-tracks/video/dolby-vision-profile'),
+      property('video-target-params/gamma'),
+      property('video-target-params/primaries'),
+    ).wait;
+    if ((int.tryParse(width.trim()) ?? 0) <= 0) return false;
+    if (renderer.trim() != 'gpu-next') {
+      dolby5Failure = MobileDolby5Failure.renderer;
+    } else if (decoder.trim() != 'mediacodec-copy' &&
+        !(allowDolby5Software && decoder.trim() == 'no')) {
+      dolby5Failure = MobileDolby5Failure.decoder;
+    } else if (matrix.trim() != 'dolbyvision') {
+      dolby5Failure = MobileDolby5Failure.metadata;
+    } else if (profile.trim().isNotEmpty && profile.trim() != '5') {
+      dolby5Failure = MobileDolby5Failure.profile;
+    } else {
+      final verified = isDolby5SdrOutput(
         renderer: renderer,
         decoder: decoder,
         matrix: matrix,
@@ -227,11 +261,11 @@ class MobileNativeHdrSession {
         targetPrimaries: primaries,
         allowSoftware: allowDolby5Software,
       );
-    } catch (_) {
-      // As the first decoded frame reaches the renderer, some properties can
-      // still be unavailable. The bounded startup poll will try again.
-      return false;
+      dolby5Failure =
+          verified ? MobileDolby5Failure.none : MobileDolby5Failure.target;
+      return verified;
     }
+    return false;
   }
 
   Future<bool> hasLiveSurface() async {

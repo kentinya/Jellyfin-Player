@@ -1584,8 +1584,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         }
       }
       if (!nativeReady && source.hdrRoute?.dolby5ToSdr == true) {
-        throw const JellyfinApiException(
-            '本机未能正确还原 P5 色彩，未切到可能偏色的播放路径。可换 HDR10 版本。');
+        final reason = _nativeHdr?.dolby5Failure ?? MobileDolby5Failure.surface;
+        throw JellyfinApiException(
+            '未能还原 P5 色彩：${reason.label}。可换 HDR10 版本。');
       }
       if (!nativeReady) {
         await _prepareTexture();

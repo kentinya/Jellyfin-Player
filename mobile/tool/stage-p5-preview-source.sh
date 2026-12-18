@@ -50,10 +50,18 @@ else
   download https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2 native-sources/mbedtls-3.6.8.tar.bz2
 fi
 mkdir license-scan
-for name in mpv media-kit-android-helper mbedtls-3.6.8; do
-  [[ -d "native-sources/$name" ]] && continue
+if [[ -n "$linked" ]]; then
+  # The linked snapshot already contains unpacked mpv and mbedtls, and
+  # the mbedtls source directory is named mbedtls (not mbedtls-3.6.8).
+  license_archives=(media-kit-android-helper)
+else
+  license_archives=(mpv media-kit-android-helper mbedtls-3.6.8)
+fi
+for name in "${license_archives[@]}"; do
+  archive="$(find native-sources -maxdepth 1 -name "$name.tar.*" -print -quit)"
+  test -s "$archive" || { echo "Missing corresponding archive for $name" >&2; exit 1; }
   mkdir "license-scan/$name"
-  tar -xf "$(find native-sources -maxdepth 1 -name "$name.tar.*" -print -quit)" \
+  tar -xf "$archive" \
       -C "license-scan/$name" --strip-components=1
 done
 mkdir -p "$assets/P5"

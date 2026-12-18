@@ -65,7 +65,11 @@ bool isDolby5SdrOutput({
   return norm(renderer) == 'gpu-next' &&
       norm(decoder) == 'mediacodec-copy' &&
       norm(matrix) == 'dolbyvision' &&
-      norm(profile) == '5' &&
+      // The route already checked this exact Jellyfin edition for P5.
+      // Some containers have no track-level profile; a contradictory
+      // reported profile is never allowed. Frame-side evidence is required
+      // regardless of whether the track reports a profile.
+      const {'', '5'}.contains(norm(profile)) &&
       const {'srgb', 'gamma2.2', 'bt.1886', 'bt1886'}
           .contains(norm(targetGamma)) &&
       const {'bt.709', 'bt709'}.contains(norm(targetPrimaries));

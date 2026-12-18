@@ -27,7 +27,8 @@ void main() {
             targetPrimaries: primary);
     expect(ready(), true);
     expect(ready(matrix: 'bt.2020-ncl'), false);
-    expect(ready(profile: ''), false);
+    expect(ready(profile: ''), true);
+    expect(ready(profile: '8'), false);
     expect(ready(gamma: 'pq'), false);
     expect(ready(renderer: 'gpu'), false);
     expect(ready(decoder: 'no'), false);

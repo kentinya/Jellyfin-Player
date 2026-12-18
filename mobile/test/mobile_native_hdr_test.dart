@@ -77,9 +77,17 @@ void main() {
     _channel.setMethodCallHandler(null);
   });
 
-  MobileNativeHdrSession session() => MobileNativeHdrSession(
+  MobileNativeHdrSession session({bool dolby5ToSdr = false}) =>
+      MobileNativeHdrSession(
         bridge: _channel,
-        read: (key) async => properties[key.replaceFirst('options/', '')] ?? '',
+        dolby5ToSdr: dolby5ToSdr,
+        read: (key) async {
+          operations.add('read:$key');
+          if (key == 'video-out-params/dolby-vision-profile') {
+            throw StateError('mpv has no frame-level DV profile property');
+          }
+          return properties[key.replaceFirst('options/', '')] ?? '';
+        },
         write: (key, value) async {
           operations.add('$key=$value');
           if (key == 'wid' && value == '0' && ignoreWidReset) return;
@@ -130,6 +138,41 @@ void main() {
         ]));
     expect(await hdr.detach(), isTrue);
     expect(operations.where((item) => item == 'release'), hasLength(1));
+  });
+
+  test('P5 reads the track profile and separately requires Dolby frame output',
+      () async {
+    properties.addAll({
+      'current-vo': 'gpu-next',
+      'hwdec-current': 'mediacodec-copy',
+      'current-tracks/video/dolby-vision-profile': '5',
+      'video-out-params/colormatrix': 'dolbyvision',
+      'video-target-params/gamma': 'srgb',
+      'video-target-params/primaries': 'bt.709',
+    });
+    final p5 = session(dolby5ToSdr: true);
+    expect(await p5.start(() async {}), isTrue);
+    expect(
+        operations, contains('read:current-tracks/video/dolby-vision-profile'));
+    expect(operations,
+        isNot(contains('read:video-out-params/dolby-vision-profile')));
+    expect(await p5.detach(), isTrue);
+  });
+
+  test('P5 track metadata alone does not unmute a wrongly decoded frame',
+      () async {
+    properties.addAll({
+      'current-vo': 'gpu-next',
+      'hwdec-current': 'mediacodec-copy',
+      'current-tracks/video/dolby-vision-profile': '5',
+      'video-out-params/colormatrix': 'bt.2020-ncl',
+      'video-target-params/gamma': 'srgb',
+      'video-target-params/primaries': 'bt.709',
+    });
+    final p5 = session(dolby5ToSdr: true);
+    expect(await p5.start(() async {}), isFalse);
+    expect(properties['mute'], 'yes');
+    expect(await p5.detach(), isTrue);
   });
 
   test('redimensions a live native HDR surface without opening or releasing it',

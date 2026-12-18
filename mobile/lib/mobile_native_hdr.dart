@@ -207,7 +207,11 @@ class MobileNativeHdrSession {
     try {
       final (matrix, profile, gamma, primaries) = await (
         read('video-out-params/colormatrix'),
-        read('video-out-params/dolby-vision-profile'),
+        // The profile belongs to the demuxed track, not mpv's frame
+        // property map. The frame matrix below independently proves that
+        // decoded Dolby metadata actually reached the renderer.
+        read('current-tracks/video/dolby-vision-profile')
+            .catchError((Object _) => ''),
         read('video-target-params/gamma'),
         read('video-target-params/primaries'),
       ).wait;

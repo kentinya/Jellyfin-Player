@@ -2,6 +2,7 @@ package app.jellyfincinema.jellyfin_cinema_mobile
 
 import android.content.Context
 import android.media.MediaCodecInfo.CodecProfileLevel
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -189,6 +190,8 @@ private class DolbyMediaSurface(
     private var prepared = false
     private var disposed = false
     private var firstFrame = false
+    // Frame metadata arrives on Media3's playback thread, not the UI thread.
+    @Volatile private var frameOutputTransfer: Int? = null
     private var inputMime: String? = null
     private var nativeDolbyDecoder = false
     private var audio = emptyList<Choice>()
@@ -243,6 +246,15 @@ private class DolbyMediaSurface(
     init {
         player.setAudioAttributes(AudioAttributes.DEFAULT, true)
         player.setHandleAudioBecomingNoisy(true)
+        player.setVideoFrameMetadataListener { _, _, _, output ->
+            // Use the actual MediaCodec frame format, not the Media3 input
+            // Format, device capability list or Jellyfin's media tags.
+            frameOutputTransfer = output?.let {
+                if (it.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                    runCatching { it.getInteger(MediaFormat.KEY_COLOR_TRANSFER) }.getOrNull()
+                } else null
+            }
+        }
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onVideoInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
@@ -414,6 +426,7 @@ private class DolbyMediaSurface(
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                             .build()
                         firstFrame = false
+                        frameOutputTransfer = null
                         inputMime = null
                         nativeDolbyDecoder = false
                         nativeMain10Decoder = false
@@ -538,6 +551,7 @@ private class DolbyMediaSurface(
         recoverPosition = player.currentPosition.coerceAtLeast(0L)
         repreparePending = true
         firstFrame = false
+        frameOutputTransfer = null
         player.volume = 0f
         scheduleReprepare()
         publish()
@@ -778,6 +792,12 @@ private class DolbyMediaSurface(
             "rate" to player.playbackParameters.speed.toDouble(),
             "dolby" to shownDolby,
             "hdr10Base" to shownHdr10Base,
+            "outputTransfer" to if (firstFrame) when (frameOutputTransfer) {
+                MediaFormat.COLOR_TRANSFER_ST2084 -> "pq"
+                MediaFormat.COLOR_TRANSFER_HLG -> "hlg"
+                MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> "sdr"
+                else -> null
+            } else null,
             "audioReady" to audioReady,
             "audio" to audio.map { it.serialize() },
             "audioOutput" to audioOutputSink?.writtenMode,

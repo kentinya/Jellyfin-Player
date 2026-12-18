@@ -34,6 +34,7 @@ import 'mobile_hdr_format.dart';
 import 'mobile_hdr_sdr.dart';
 import 'mobile_home.dart' show CinemaArtwork;
 import 'mobile_network_recovery.dart';
+import 'mobile_output_badge.dart';
 import 'mobile_software_video.dart';
 import 'mobile_native_hdr.dart';
 import 'mobile_episode_picker.dart';
@@ -722,6 +723,70 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   bool get _originalTimeline => _source?.canUseOriginalTimelineFeatures == true;
   String get _deliveryLabel => _source?.delivery.label ?? '未确认';
   Timer? _heartbeat;
+  final _outputBadge = MobileOutputBadgeController();
+  final _outputPoll = Stopwatch()..start();
+  bool _readingOutput = false;
+
+  bool get _outputCanBeObserved =>
+      mounted &&
+      !_disposeStarted &&
+      !_leaving &&
+      !_background &&
+      _opened &&
+      !_awaitingFirstFrame &&
+      !_retrying &&
+      _error == null;
+
+  void _observePlaybackOutput() {
+    if (_sdrVerified && _outputCanBeObserved) {
+      _outputBadge.observe(MobileOutputSignal.sdr);
+      return;
+    }
+    if (!_outputCanBeObserved || _readingOutput) return;
+    final alternate = _dolby;
+    if (_dolbyReady && alternate != null) {
+      _outputBadge.observe(MobileOutputSignal.fromTransfer(
+        alternate.outputTransfer,
+        nativeDolby: alternate.dolbyDecoderConfirmed &&
+            !alternate.hdr10BaseConfirmed,
+      ));
+      return;
+    }
+    if (_outputPoll.elapsed < const Duration(milliseconds: 900)) return;
+    _outputPoll.reset();
+    unawaited(_readMpvPlaybackOutput());
+  }
+
+  Future<void> _readMpvPlaybackOutput() async {
+    final player = _playback.native;
+    final source = _source;
+    final directSurface = _nativeActive && !_nativeFailed;
+    if (player == null) return;
+    _readingOutput = true;
+    try {
+      // Only the proven hardware-direct surface bypasses mpv's renderer.
+      // For the texture path, its post-filter input is NOT its output.
+      final key = directSurface
+          ? 'video-out-params/gamma'
+          : 'video-target-params/gamma';
+      final transfer = await player
+          .getProperty(key, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 400));
+      if (!_outputCanBeObserved ||
+          !identical(source, _source) ||
+          _dolbyReady ||
+          _sdrPending ||
+          _sdrVerified ||
+          directSurface != (_nativeActive && !_nativeFailed)) {
+        return;
+      }
+      _outputBadge.observe(MobileOutputSignal.fromTransfer(transfer));
+    } catch (_) {
+      // Older or unreporting renderers should not imply HDR or stall playback.
+    } finally {
+      _readingOutput = false;
+    }
+  }
   bool _opened = false, _background = false;
   bool _firstTextureFrame = false;
   bool _hasShownInitialPicture = false;
@@ -855,6 +920,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     });
     _networkPosition = _player.stream.position.listen((position) {
+      _observePlaybackOutput();
       if (mounted &&
           !_leaving &&
           _waitingForConnection &&
@@ -1514,6 +1580,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         if (!_awaitingFirstFrame && _error == _noFirstFrame) _error = null;
       });
       if (!_startingPlayback) _initialPlaybackDeadline?.cancel();
+      _observePlaybackOutput();
       if (_watchHdmi && _playback.native != null) {
         unawaited(_refreshMpvAudio());
         _mpvAudioWatch = Timer.periodic(
@@ -1616,8 +1683,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   @override
   void dispose() {
-    _initialPlaybackDeadline?.cancel();
     _disposeStarted = true;
+    _outputBadge.dispose();
+    _initialPlaybackDeadline?.cancel();
     final pending = _nativeSurface;
     if (pending != null && !pending.isCompleted) pending.complete(null);
     final dolbyPending = _dolbySurface;
@@ -2106,6 +2174,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               _optionsButton(),
             ],
           ),
+          if (!compact && _outputCanBeObserved)
+            MobileOutputBadge(controller: _outputBadge),
           if (_nextEpisode case final next? when !compact)
             MobileNextEpisodeOverlay(
               next: next,

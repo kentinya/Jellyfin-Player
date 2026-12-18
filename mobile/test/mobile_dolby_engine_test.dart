@@ -77,12 +77,14 @@ void main() {
     expect(settled, false);
     await event('state', {
       'hdr10Base': true, 'audioReady': true, 'audioOutput': 'pcm',
+      'outputTransfer': 'pq',
       'width': 3840, 'height': 2160, 'position': 250,
     });
     expect(await result, DolbyStartup.ready);
     expect(engine.hdr10BaseConfirmed, true);
     expect(engine.dolbyDecoderConfirmed, false);
     expect(engine.audioOutputMode, 'PCM');
+    expect(engine.outputTransfer, 'pq');
   });
 
   test('network failure is separate from selecting an incompatible decoder',

@@ -59,6 +59,7 @@ class MobileDolbyEngine extends PlatformPlayer {
   final ValueChanged<bool>? onRecoveryChanged;
   final bool hdmiAudio;
   String? audioOutputMode;
+  String? outputTransfer;
   final _startup = Completer<DolbyStartup>();
   bool _closed = false;
   bool dolbyDecoderConfirmed = false;
@@ -175,6 +176,9 @@ class MobileDolbyEngine extends PlatformPlayer {
     if (before.videoParams.w != params.w || before.videoParams.h != params.h) {
       videoParamsController.add(params);
     }
+    dolbyDecoderConfirmed = data['dolby'] == true;
+    hdr10BaseConfirmed = data['hdr10Base'] == true;
+    outputTransfer = data['outputTransfer'] as String?;
     playingController.add(state.playing);
     completedController.add(state.completed);
     bufferingController.add(state.buffering);
@@ -184,8 +188,6 @@ class MobileDolbyEngine extends PlatformPlayer {
     tracksController.add(tracks);
     trackController.add(selected);
 
-    dolbyDecoderConfirmed = data['dolby'] == true;
-    hdr10BaseConfirmed = data['hdr10Base'] == true;
     if ((_expectHdr10Base ? hdr10BaseConfirmed : dolbyDecoderConfirmed) &&
         data['audioReady'] == true && !recovering) {
       _settle(DolbyStartup.ready);

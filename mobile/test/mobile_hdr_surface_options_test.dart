@@ -3,6 +3,37 @@ import 'package:jellyfin_cinema_mobile/mobile_hdr_diagnostics.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_surface_options.dart';
 
 void main() {
+  test('P5 requires frame RPU and SDR output on the GPU surface', () {
+    final options = nativeHdrOptions(
+        const MobileHdrSurfaceHandle(12, 1920, 1080),
+        dolby5ToSdr: true);
+    expect(options.last, ('vo', 'gpu-next'));
+    expect(options, contains(('hwdec', 'mediacodec-copy')));
+    expect(options, contains(('target-trc', 'srgb')));
+    expect(options, isNot(contains(('vo', 'mediacodec_embed'))));
+    bool ready(
+            {String matrix = 'dolbyvision',
+            String profile = '5',
+            String gamma = 'srgb',
+            String renderer = 'gpu-next',
+            String decoder = 'mediacodec-copy',
+            String primary = 'bt.709'}) =>
+        isDolby5SdrOutput(
+            renderer: renderer,
+            decoder: decoder,
+            matrix: matrix,
+            profile: profile,
+            targetGamma: gamma,
+            targetPrimaries: primary);
+    expect(ready(), true);
+    expect(ready(matrix: 'bt.2020-ncl'), false);
+    expect(ready(profile: ''), false);
+    expect(ready(gamma: 'pq'), false);
+    expect(ready(renderer: 'gpu'), false);
+    expect(ready(decoder: 'no'), false);
+    expect(ready(primary: 'bt.2020'), false);
+  });
+
   test('native AV1 and VP9 use their own hardware codec selectors', () {
     const handle = MobileHdrSurfaceHandle(1, 1280, 720);
     expect(nativeHdrOptions(handle, codec: 'av1'),

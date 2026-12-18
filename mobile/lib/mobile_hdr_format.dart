@@ -37,6 +37,7 @@ class MobileHdrRoute {
 
   /// A requested native path, not physical display readback.
   final MobileHdrFormat output;
+  bool get dolby5ToSdr => toneMapToSdr && source == MobileHdrSourceKind.dv5;
   bool get usesMedia3 =>
       !toneMapToSdr && (output.dolbyProfile != null || media3Hdr10Base);
   bool get baseLayer =>
@@ -47,11 +48,13 @@ class MobileHdrRoute {
           source == MobileHdrSourceKind.dv84 ||
           (source == MobileHdrSourceKind.hdr10Plus &&
               output == MobileHdrFormat.hdr10));
-  String get label => toneMapToSdr
-      ? '${output.label}${baseLayer ? '兼容底层' : '原片'} → 本机 SDR 色调映射'
-      : baseLayer
-          ? '${output.label} 兼容底层（不含增强信息）'
-          : '${output.label} 原片路径';
+  String get label => dolby5ToSdr
+      ? '杜比视界 P5 原片 → 本机 SDR 色彩转换'
+      : toneMapToSdr
+          ? '${output.label}${baseLayer ? '兼容底层' : '原片'} → 本机 SDR 色调映射'
+          : baseLayer
+              ? '${output.label} 兼容底层（不含增强信息）'
+              : '${output.label} 原片路径';
 }
 
 abstract interface class MobileHdrFormatCapabilities {

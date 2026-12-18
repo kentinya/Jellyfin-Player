@@ -129,7 +129,10 @@ JellyfinApi _api(
                 },
                 'MediaStreams': [
                   metadata,
-                  ...(extraTracks ?? const [{'Type': 'Audio', 'Codec': 'aac', 'Index': 1}]),
+                  ...(extraTracks ??
+                      const [
+                        {'Type': 'Audio', 'Codec': 'aac', 'Index': 1}
+                      ]),
                 ],
               }
             ]
@@ -264,6 +267,59 @@ void main() {
             .toString()
             .contains('SDR|HDR10|DOVI|'),
         isFalse);
+  });
+
+  test('P5 maps the exact original to SDR with a verified runtime', () async {
+    final requests = <Map<String, dynamic>>[];
+    final source = await negotiateMobileSource(
+      _api(_fixture('DOVI', dv: 5, compatibility: 0), requests,
+          extraTracks: const [
+            {'Type': 'Audio', 'Codec': 'aac', 'Index': 1},
+            {'Type': 'Subtitle', 'Codec': 'pgs', 'Index': 2},
+          ]),
+      movie,
+      capabilities: _Hevc(),
+      extendedHdr: _Formats({2, 3, 4}),
+      allowLocalHdrToneMap: true,
+      allowLocalDolby5: true,
+    );
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.hdrRoute?.dolby5ToSdr, isTrue);
+    expect(source.hdrRoute?.output, MobileHdrFormat.sdrBase);
+    expect(source.hdrRoute?.usesMedia3, isFalse);
+    expect(source.hdrRoute?.baseLayer, isFalse);
+    expect(source.engineStart, const Duration(seconds: 21));
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(
+        canTryNativeHdr(
+          delivery: source.delivery,
+          tracks: source.plan.tracks,
+          route: source.hdrRoute,
+        ),
+        isTrue);
+  });
+
+  test(
+      'P5 with contradictory or unverified RPU metadata cannot use the GPU path',
+      () async {
+    for (final rpu in [0, null]) {
+      final requests = <Map<String, dynamic>>[];
+      await expectLater(
+        negotiateMobileSource(
+          _api({
+            ..._fixture('DOVI', dv: 5, compatibility: 0),
+            'RpuPresentFlag': rpu
+          }, requests),
+          movie,
+          capabilities: _Hevc(),
+          extendedHdr: _Formats({2}),
+          allowLocalHdrToneMap: true,
+          allowLocalDolby5: true,
+        ),
+        throwsA(isA<JellyfinApiException>()),
+      );
+      expect(requests.single['EnableTranscoding'], isFalse);
+    }
   });
 
   final paths = [
@@ -604,7 +660,9 @@ void main() {
         isNull);
   });
 
-  test('HDR10 MP4 uses verified HEVC Main10 without duplicate depth or average fps', () async {
+  test(
+      'HDR10 MP4 uses verified HEVC Main10 without duplicate depth or average fps',
+      () async {
     final metadata = _fixture('HDR10', transfer: 'smpte2084')
       ..remove('BitDepth')
       ..['AverageFrameRate'] = 0
@@ -614,7 +672,8 @@ void main() {
     expect(isHdr10TrialTrack(track, inferMain10Depth: true), isTrue);
     final requests = <Map<String, dynamic>>[];
     final result = await negotiateMobileSource(
-      _api(metadata, requests, container: 'mp4'), movie,
+      _api(metadata, requests, container: 'mp4'),
+      movie,
       hdr10: _Hdr10WithMain10(),
       capabilities: _Hevc(),
       extendedHdr: _Formats({2}),
@@ -625,7 +684,8 @@ void main() {
     expect(requests.single['EnableTranscoding'], isFalse);
   });
 
-  test('typed P8.1 without redundant fields keeps HDR10 base with TrueHD and PGS',
+  test(
+      'typed P8.1 without redundant fields keeps HDR10 base with TrueHD and PGS',
       () async {
     final metadata = _fixture('DOVIWithHDR10', dv: 8, transfer: 'smpte2084')
       ..remove('BitDepth')
@@ -652,7 +712,8 @@ void main() {
       {'BitDepth': 8},
       {'ColorTransfer': 'arib-std-b67'},
     ]) {
-      expect(hdrSourceKind(MediaTrackInfo.fromJson({...metadata, ...conflict})), isNull);
+      expect(hdrSourceKind(MediaTrackInfo.fromJson({...metadata, ...conflict})),
+          isNull);
     }
   });
 

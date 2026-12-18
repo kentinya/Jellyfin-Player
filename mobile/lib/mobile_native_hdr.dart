@@ -22,15 +22,20 @@ bool canTryNativeHdr({
   MobileHdrRoute? route,
 }) {
   if (delivery != VideoDelivery.directPlay) return false;
-  final video = tracks.where((item) => item.type == 'Video').toList();
-  return video.length == 1 &&
-      (route == null
-          ? isHdr10TrialTrack(video.single)
+  final videos = tracks.where((item) => item.type == 'Video').toList();
+  if (videos.length != 1) return false;
+  final video = videos.single;
+  if (route?.dolby5ToSdr == true) {
+    // The GPU renderer blends subtitles; the direct decoder below does not.
+    return hdrSourceKind(video) == MobileHdrSourceKind.dv5;
+  }
+  return (route == null
+          ? isHdr10TrialTrack(video)
           : !route.usesMedia3 &&
               !route.toneMapToSdr &&
               route.output != MobileHdrFormat.sdrBase &&
-              hdrSourceKind(video.single) == route.source &&
-              hdrOutputOrder(route.source, codec: mobileHdrCodec(video.single))
+              hdrSourceKind(video) == route.source &&
+              hdrOutputOrder(route.source, codec: mobileHdrCodec(video))
                   .contains(route.output)) &&
       tracks.where((item) => item.type == 'Subtitle').every((track) {
         return const {
@@ -95,6 +100,7 @@ class MobileNativeHdrSession {
     required this.decodedFrame,
     required this.onLost,
     this.codec = 'hevc',
+    this.dolby5ToSdr = false,
     this.acquireLimit = const Duration(milliseconds: 2200),
     this.verifyLimit = const Duration(seconds: 6),
     this.poll = const Duration(milliseconds: 90),
@@ -107,6 +113,7 @@ class MobileNativeHdrSession {
   final bool Function() current, decodedFrame;
   final VoidCallback onLost;
   final String codec;
+  final bool dolby5ToSdr;
   final Duration acquireLimit, verifyLimit, poll;
 
   bool _leased = false, _lost = false, _closing = false, _ready = false;
@@ -158,13 +165,15 @@ class MobileNativeHdrSession {
       }
 
       _lastSize = (surface.width, surface.height);
-      for (final (key, value) in nativeHdrOptions(surface, codec: codec)) {
+      for (final (key, value) in nativeHdrOptions(surface,
+          codec: codec, dolby5ToSdr: dolby5ToSdr)) {
         if (!_live) return false;
         await write(key, value);
       }
       if (!_live ||
           int.tryParse((await read('options/wid')).trim()) != surface.window ||
-          (await read('options/vo')).trim() != 'mediacodec_embed' ||
+          (await read('options/vo')).trim() !=
+              (dolby5ToSdr ? 'gpu-next' : 'mediacodec_embed') ||
           await bridge
                   .invokeMethod<bool>('valid')
                   .timeout(const Duration(milliseconds: 450)) !=
@@ -176,9 +185,7 @@ class MobileNativeHdrSession {
       await open();
       final verifying = Stopwatch()..start();
       while (_live && verifying.elapsed < verifyLimit) {
-        if (decodedFrame() &&
-            isNativeHdrPath(
-                await read('current-vo'), await read('hwdec-current'))) {
+        if (decodedFrame() && await _verifiedOutput()) {
           if (!_live) return false;
           await write('mute', 'no');
           _ready = _live;
@@ -191,6 +198,32 @@ class MobileNativeHdrSession {
       // The route owns fallback and only makes it after a verified detach.
     }
     return false;
+  }
+
+  Future<bool> _verifiedOutput() async {
+    final renderer = await read('current-vo');
+    final decoder = await read('hwdec-current');
+    if (!dolby5ToSdr) return isNativeHdrPath(renderer, decoder);
+    try {
+      final (matrix, profile, gamma, primaries) = await (
+        read('video-out-params/colormatrix'),
+        read('video-out-params/dolby-vision-profile'),
+        read('video-target-params/gamma'),
+        read('video-target-params/primaries'),
+      ).wait;
+      return isDolby5SdrOutput(
+        renderer: renderer,
+        decoder: decoder,
+        matrix: matrix,
+        profile: profile,
+        targetGamma: gamma,
+        targetPrimaries: primaries,
+      );
+    } catch (_) {
+      // As the first decoded frame reaches the renderer, some properties can
+      // still be unavailable. The bounded startup poll will try again.
+      return false;
+    }
   }
 
   Future<bool> hasLiveSurface() async {

@@ -509,6 +509,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<bool> _tryNative(
       MobileVideoSource source, NativePlayer engine, bool restoreTracks) async {
+    final dolby5ToSdr = source.hdrRoute?.dolby5ToSdr == true;
+    _nativeFailed = false;
+    _nativeNetworkFailure = false;
     _nativeSurface = Completer<MethodChannel?>();
     setState(() => _nativeVisible = true);
     final channel = await _nativeSurface!.future.timeout(
@@ -519,6 +522,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final session = MobileNativeHdrSession(
       bridge: channel,
       codec: mobileHdrCodec(source.plan.videoTrack!) ?? 'hevc',
+      dolby5ToSdr: dolby5ToSdr,
       read: (key) => engine
           .getProperty(key, waitForInitialization: false)
           .timeout(const Duration(milliseconds: 450)),
@@ -531,14 +535,19 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     );
     _nativeHdr = session;
     final ready = await session.start(() async {
-      _openingFile = _openCurrentFile(source, startPaused: restoreTracks);
+      _openingFile =
+          _openCurrentFile(source, startPaused: restoreTracks || dolby5ToSdr);
       await _openingFile;
       if (restoreTracks && _nativeCurrent) {
         await _restoreEpisodeTracks();
-        if (_nativeCurrent && !_background) await _player.play();
+        if (_nativeCurrent && !_background && !dolby5ToSdr) {
+          await _player.play();
+        }
       }
     });
     if (!_nativeCurrent || !ready) return false;
+    if (dolby5ToSdr && !_background) await _player.play();
+    if (!_nativeCurrent) return false;
     setState(() {
       _nativeActive = true;
       _hasShownInitialPicture = true;
@@ -576,6 +585,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         throw StateError('Surface did not detach');
       }
       if (!mounted || _leaving) return;
+      if (source.hdrRoute?.dolby5ToSdr == true) {
+        throw StateError('Do not display P5 without its color renderer');
+      }
       await _prepareTexture();
       if (!mounted || _leaving) return;
       // The exact same Jellyfin source/URL is reused; no server conversion.
@@ -738,7 +750,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _error == null;
 
   void _observePlaybackOutput() {
-    if (_sdrVerified && _outputCanBeObserved) {
+    if ((_sdrVerified || (_source?.hdrRoute?.dolby5ToSdr == true &&
+            _nativeActive && !_nativeFailed)) &&
+        _outputCanBeObserved) {
       _outputBadge.observe(MobileOutputSignal.sdr);
       return;
     }
@@ -1414,6 +1428,20 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         widget.hdr10Trial ? Future.value(false) : MobileAudioCapabilities.media3HasTrueHd(),
       ).wait;
       _softwareCaps = software;
+      var localDolby5 = false;
+      final p5Runtime = _playback.native;
+      if (_allowSdrToneMap &&
+          const bool.fromEnvironment('CINEMA_P5_GPU_NEXT') &&
+          p5Runtime != null) {
+        try {
+          final version = await p5Runtime
+              .getProperty('mpv-version', waitForInitialization: false)
+              .timeout(const Duration(milliseconds: 450));
+          localDolby5 = version.trim() == 'mpv v0.42.0-dev-g35efcf53d-dirty';
+        } catch (_) {
+          // No proven experimental runtime, keep the existing playback policy.
+        }
+      }
       if (!mounted || _leaving) return;
       var source = widget.hdr10Trial
           ? await negotiateMobileHdr10Trial(widget.api, widget.item,
@@ -1426,6 +1454,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               software: software,
               allowLocalHdrToneMap: _allowSdrToneMap,
               allowMedia3TrueHd: media3TrueHd,
+              allowLocalDolby5: localDolby5,
             );
       if (!mounted || _leaving) return;
       _source = source;
@@ -1466,13 +1495,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             audio: audio,
             software: software,
             allowNativeDolby: false,
+            allowLocalDolby5: localDolby5,
             allowLocalHdrToneMap: _allowSdrToneMap,
           );
           if (!mounted || _leaving) return;
           _source = source;
         }
       }
-      if (!dolbyPlaying && source.hdrRoute?.toneMapToSdr == true) {
+      if (!dolbyPlaying &&
+          source.hdrRoute?.toneMapToSdr == true &&
+          source.hdrRoute?.dolby5ToSdr != true) {
         final mapped = await _tryLocalSdr(source);
         if (!mounted || _leaving) return;
         if (!mapped) {
@@ -1549,6 +1581,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             throw const JellyfinApiException('无法读取视频，请检查服务器连接或登录状态。');
           }
         }
+      }
+      if (!nativeReady && source.hdrRoute?.dolby5ToSdr == true) {
+        throw const JellyfinApiException(
+            '本机未能正确还原 P5 色彩，未切到可能偏色的播放路径。可换 HDR10 版本。');
       }
       if (!nativeReady) {
         await _prepareTexture();

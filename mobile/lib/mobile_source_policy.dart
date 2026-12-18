@@ -383,6 +383,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   bool allowNativeDolby = true,
   bool allowMedia3TrueHd = false,
   bool allowLocalHdrToneMap = false,
+  bool allowLocalDolby5 = false,
   bool sdrCompatibilityOnly = false,
   MobileSoftwareVideo software = const MobileSoftwareVideo.disabled(),
   MobileVideoCapabilities capabilities = const AndroidVideoCapabilities(),
@@ -424,6 +425,15 @@ Future<MobileVideoSource> negotiateMobileSource(
   final localToneMap = allowLocalHdrToneMap &&
       !sdrCompatibilityOnly &&
       mode != MobileSourceMode.smooth;
+  final localDolby5 = localToneMap && canProbeHdr10 && allowLocalDolby5;
+  Future<bool> canMapDolby5(MediaTrackInfo video) async =>
+      localDolby5 &&
+      hdrSourceKind(video) == MobileHdrSourceKind.dv5 &&
+      video.blPresentFlag == 1 &&
+      video.rpuPresentFlag == 1 &&
+      hevcProfile(video) == 'main 10' &&
+      await capabilities.supportsHevc(video);
+
   final advertisedTypes = {
     ...displays,
     // These are eligible HDR inputs, not claims about the screen. Each
@@ -486,7 +496,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       ? MobileAudioCapabilities.fromDecoders({...audio.codecs, 'truehd'})
       : audio;
 
-  Map<String, Object?> originalProfile({bool scopedDolby81 = false}) =>
+  Map<String, Object?> originalProfile({bool scopedDolby = false}) =>
       androidSourceProfile(
         mode,
         hevcProfiles: {...profiles, ...local.hevcProfiles},
@@ -506,7 +516,7 @@ Future<MobileVideoSource> negotiateMobileSource(
           if (canProbeHevc)
             ...jellyfinExtendedHdrRanges(advertisedTypes,
                 allowNativeDolby: allowNativeDolby, allowSdrBase: true),
-          if (scopedDolby81) 'DOVI',
+          if (scopedDolby) 'DOVI',
         },
         av1HdrRanges: av1HdrRanges,
         vp9HdrRanges: vp9HdrRanges,
@@ -520,20 +530,22 @@ Future<MobileVideoSource> negotiateMobileSource(
       maxStreamingBitrate: mode.maxStreamingBitrate,
       preferDirectWithEmbeddedPgs: mode == MobileSourceMode.originalPreferred,
       deviceProfile: originalProfile(),
-      scopedOriginalProfile: canProbeHdr10 &&
-              displays.contains(MobileHdrFormat.hdr10.displayType)
+      scopedOriginalProfile: localDolby5 || (canProbeHdr10 &&
+              displays.contains(MobileHdrFormat.hdr10.displayType))
           ? (tracks) async {
               final videos = tracks.where((track) => track.type == 'Video');
               if (videos.length != 1) return null;
               final video = videos.single;
-              // Only this exact edition with explicit Profile 8 + BL1 is
-              // allowed to negotiate the server's coarse DOVI enum.
-              if (video.videoRangeType?.trim().toLowerCase() != 'dovi' ||
-                  hdrSourceKind(video) != MobileHdrSourceKind.dv81 ||
-                  !await extendedHdr.supports(MobileHdrFormat.hdr10, video)) {
+              if (video.videoRangeType?.trim().toLowerCase() != 'dovi') {
                 return null;
               }
-              return originalProfile(scopedDolby81: true);
+              // The coarse DOVI range is only opened for this exact edition.
+              final compatible81 =
+                  displays.contains(MobileHdrFormat.hdr10.displayType) &&
+                  hdrSourceKind(video) == MobileHdrSourceKind.dv81 &&
+                  await extendedHdr.supports(MobileHdrFormat.hdr10, video);
+              if (!compatible81 && !await canMapDolby5(video)) return null;
+              return originalProfile(scopedDolby: true);
             }
           : null,
     );
@@ -637,6 +649,14 @@ Future<MobileVideoSource> negotiateMobileSource(
     for (final entry in pathsForLocalToneMap.entries) {
       if (hdrRoutes.containsKey(entry.key)) continue;
       final (kind, video, codec) = entry.value;
+      if (await canMapDolby5(video)) {
+        hdrRoutes[entry.key] = const MobileHdrRoute(
+          MobileHdrSourceKind.dv5,
+          MobileHdrFormat.sdrBase,
+          toneMapToSdr: true,
+        );
+        continue;
+      }
       final base = mobileSdrToneMapBase(kind);
       if (base == null) continue;
       // Do not infer a 10-bit decode from SDR support or from a display's

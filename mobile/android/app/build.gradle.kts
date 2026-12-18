@@ -8,6 +8,7 @@ val releaseSigning = listOf(
     "ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD",
     "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD",
 ).associateWith(System::getenv)
+val p5Preview = System.getenv("CINEMA_P5_PREVIEW") == "true"
 val hasReleaseSigning = releaseSigning.values.all { !it.isNullOrBlank() }
 require(hasReleaseSigning || releaseSigning.values.all { it.isNullOrBlank() }) {
     "Android release signing requires the keystore path, passwords and alias together"
@@ -72,8 +73,8 @@ android {
             proguardFile("proguard-rules.pro")
             // Keep the installed preview intact. The separate stable package
             // upgrades only with this same release key.
-            applicationIdSuffix = ".stable"
-            resValue("string", "cinema_app_label", "Jellyfin Cinema")
+            applicationIdSuffix = if (p5Preview) ".p5preview" else ".stable"
+            resValue("string", "cinema_app_label", if (p5Preview) "Jellyfin Cinema P5 预览" else "Jellyfin Cinema")
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("production")
         }
     }

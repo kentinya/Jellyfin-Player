@@ -1,0 +1,139 @@
+name: Android P5 isolated preview
+on:
+  push:
+    branches: [verify/android-p5-preview]
+permissions:
+  contents: read
+env:
+  FLUTTER_VERSION: '3.47.9'
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.47.9"
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+      - name: Build ARM64 Media3 software audio decoder
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ndk="$sdk/ndk/27.3.13750724"
+          if ! test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            test -n "$manager" || { echo "Android SDK command-line tools not found in $sdk"; exit 1; }
+            "$manager" --sdk_root="$sdk" "ndk;27.3.13750724"
+          fi
+          bash tool/build-media3-audio.sh "$ndk" "$RUNNER_TEMP/media3-audio"
+      - name: Stage P5 runtime and matching sources
+        run: |
+          bash tool/prepare-p5-preview.sh "$RUNNER_TEMP/p5-plugin"
+          bash tool/stage-p5-preview-source.sh "$RUNNER_TEMP/media3-audio/corresponding-source" \
+            build/android-release/Jellyfin-Cinema-P5-Android-ARM64-Native-Source.tar.gz \
+            build/media3-audio/assets/licenses
+      - name: Build and verify signed ARM64 release
+        env:
+          CINEMA_P5_PREVIEW: 'true'
+          DISPOSABLE_SIGNING: 'false'
+          PRODUCTION_SIGNING_SMOKE: 'false'
+          RELEASE_TAG: v1.1.0
+          SIGNER_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ "$DISPOSABLE_SIGNING" == true || "$PRODUCTION_SIGNING_SMOKE" == true ]]; then
+            RELEASE_TAG="v$(sed -nE 's/^version: ([^+ ]+)\+[0-9]+$/\1/p' pubspec.yaml)"
+          fi
+          [[ "$RELEASE_TAG" =~ ^v([1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || { echo "Expected vMAJOR.MINOR.PATCH"; exit 1; }
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          version="${RELEASE_TAG#v}"
+          version_code=$((major * 1000000 + minor * 1000 + patch))
+          test "$(sed -nE 's/^version: ([^+ ]+)\+[0-9]+$/\1/p' pubspec.yaml)" = "$version"
+          umask 077
+          export ANDROID_KEYSTORE_PATH
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/cinema-android-signing.XXXXXX")"
+          ANDROID_KEYSTORE_PATH="$signing_dir/release.p12"
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          if [[ "$DISPOSABLE_SIGNING" == true ]]; then
+            export ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+            export ANDROID_KEY_ALIAS=ci-test
+            export ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            keytool -genkeypair -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 \
+              -dname 'CN=Cinema CI Disposable' -keystore "$ANDROID_KEYSTORE_PATH" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD -noprompt
+            keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -keystore "$ANDROID_KEYSTORE_PATH" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD -file "$signing_dir/public.der"
+            expected="$(sha256sum "$signing_dir/public.der" | cut -d' ' -f1)"
+          else
+            expected="$(printf '%s' "$SIGNER_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "Missing or invalid production signer fingerprint"; exit 1; }
+            : "${ANDROID_KEYSTORE_BASE64:?Missing Android keystore}" "${ANDROID_KEYSTORE_PASSWORD:?Missing Android keystore password}" "${ANDROID_KEY_ALIAS:?Missing Android key alias}" "${ANDROID_KEY_PASSWORD:?Missing Android key password}"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+            unset ANDROID_KEYSTORE_BASE64
+          fi
+          flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=APP_VERSION="$version (P5 Preview)" --dart-define=CINEMA_P5_GPU_NEXT=true
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          python3 tool/verify-release-apk.py --sdk "$sdk" --apk "$apk" \
+            --expected-sha256 "$expected" --version "$version" --version-code "$version_code" --package app.jellyfincinema.jellyfin_cinema_mobile.p5preview
+          mkdir -p build/android-release
+          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-P5-Preview.apk"
+          (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
+      - name: Verify APK and native libraries
+        env:
+          APK_MODE: release
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, struct, zipfile
+          with zipfile.ZipFile('build/app/outputs/flutter-apk/app-' + os.environ['APK_MODE'] + '.apk') as apk:
+              assert 'AndroidManifest.xml' in apk.namelist()
+              assert 'lib/arm64-v8a/libffmpegJNI.so' in apk.namelist(), 'Missing Media3 software audio decoder'
+              assert any(name.endswith('licenses/ffmpeg-LGPL-2.1.txt') for name in apk.namelist())
+              data = apk.read('lib/arm64-v8a/libffmpegJNI.so')
+              assert data[:6] == b'\x7fELF\x02\x01' and struct.unpack_from('<H', data, 18)[0] == 183
+              phoff, = struct.unpack_from('<Q', data, 32)
+              entry_size, count = struct.unpack_from('<HH', data, 54)
+              segments = [struct.unpack_from('<IIQQQQQQ', data, phoff + i * entry_size) for i in range(count)]
+              aligns = [s[-1] for s in segments if s[0] == 1]  # PT_LOAD
+              assert aligns and min(aligns) >= 16384, 'FFmpeg JNI must support 16 KiB pages'
+              native_pins = {
+                  'libmpv.so': 'a797bb2d929a9747359ada3f89dedf6ac5f04a6a08bbf96062fb057d1767e271',
+                  'libmediakitandroidhelper.so': 'b2fc0cb6daefb8213ab0ce2c633ddffc08f85181a46d4a9329b3cb8e6c35d23f',
+              }
+              for name, sha256 in native_pins.items():
+                  assert hashlib.sha256(apk.read('lib/arm64-v8a/' + name)).hexdigest() == sha256, name
+              assert data == open('build/media3-audio/jniLibs/arm64-v8a/libffmpegJNI.so', 'rb').read()
+              for document in ['Jellyfin-Cinema-GPL-3.0.txt', 'Android-Native-Notices.md']:
+                  assert 'assets/licenses/' + document in apk.namelist(), document
+          PY
+          if [ "$APK_MODE" = debug ]; then
+            sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
+          fi
+      - name: Hash the signed APK and matching source
+        run: |
+          cd build/android-release
+          sha256sum -- *.apk *-Native-Source.tar.gz > SHA256SUMS-Android.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-P5-Preview
+          path: mobile/build/android-release/
+          if-no-files-found: error
+          retention-days: 7

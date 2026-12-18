@@ -24,6 +24,7 @@ class MobileHdrSurfaceHandle {
 List<(String, String)> nativeHdrOptions(
   MobileHdrSurfaceHandle surface, {
   String codec = 'hevc',
+  bool dolby5ToSdr = false,
 }) =>
     [
       // mpv's Android wid is a global reference to android.view.Surface.
@@ -31,11 +32,41 @@ List<(String, String)> nativeHdrOptions(
       ('vo', 'null'),
       ('android-surface-size', '${surface.width}x${surface.height}'),
       ('wid', '${surface.window}'),
-      ('hwdec', 'mediacodec'),
+      ('hwdec', dolby5ToSdr ? 'mediacodec-copy' : 'mediacodec'),
       ('hwdec-codecs', codec),
-      ('vo', 'mediacodec_embed'),
+      if (dolby5ToSdr) ...[
+        ('gpu-context', 'android'),
+        ('gpu-api', 'opengl'),
+        ('hwdec-software-fallback', 'no'),
+        ('target-colorspace-hint', 'no'),
+        ('target-prim', 'bt.709'),
+        ('target-trc', 'srgb'),
+        ('target-peak', '100'),
+        ('vo', 'gpu-next'),
+      ] else
+        ('vo', 'mediacodec_embed'),
     ];
 
 bool isNativeHdrPath(String? output, String? hardwareDecoder) =>
     output?.trim() == 'mediacodec_embed' &&
     hardwareDecoder?.trim() == 'mediacodec';
+
+/// Independently require decoded Dolby metadata and a real SDR render target.
+/// Container profile alone cannot prove that MediaCodec carried the RPU.
+bool isDolby5SdrOutput({
+  required String renderer,
+  required String decoder,
+  required String matrix,
+  required String profile,
+  required String targetGamma,
+  required String targetPrimaries,
+}) {
+  String norm(String v) => v.trim().toLowerCase();
+  return norm(renderer) == 'gpu-next' &&
+      norm(decoder) == 'mediacodec-copy' &&
+      norm(matrix) == 'dolbyvision' &&
+      norm(profile) == '5' &&
+      const {'srgb', 'gamma2.2', 'bt.1886', 'bt1886'}
+          .contains(norm(targetGamma)) &&
+      const {'bt.709', 'bt709'}.contains(norm(targetPrimaries));
+}

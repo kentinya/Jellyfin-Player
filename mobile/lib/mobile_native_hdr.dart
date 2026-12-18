@@ -94,6 +94,7 @@ enum MobileDolby5Failure {
   surface('显示窗口未就绪'),
   open('原片未能打开'),
   decoder('未取得有效解码帧'),
+  presentation('已解码，但 GPU 未收到画面'),
   renderer('GPU 渲染未就绪'),
   metadata('解码帧缺少杜比色彩数据'),
   profile('实际片源不是 P5'),
@@ -140,7 +141,8 @@ class MobileNativeHdrSession {
 
   bool get _live => !_lost && !_closing && current();
 
-  Future<bool> start(Future<void> Function() open) async {
+  Future<bool> start(Future<void> Function() open,
+      {Future<void> Function()? runMutedPreroll}) async {
     bridge.setMethodCallHandler((call) async {
       if (_closing || _lost) return;
       if (call.method == 'surfaceLost') {
@@ -203,7 +205,11 @@ class MobileNativeHdrSession {
       if (!_live || (await read('mute')).trim() != 'yes') return false;
       if (dolby5ToSdr) dolby5Failure = MobileDolby5Failure.open;
       await open();
-      if (dolby5ToSdr) dolby5Failure = MobileDolby5Failure.decoder;
+      if (dolby5ToSdr) {
+        if (!_live) return false;
+        await runMutedPreroll?.call();
+        dolby5Failure = MobileDolby5Failure.decoder;
+      }
       final verifying = Stopwatch()..start();
       while (_live && verifying.elapsed < verifyLimit) {
         // P5 can use mpv's frame/target properties directly; don't depend
@@ -230,10 +236,19 @@ class MobileNativeHdrSession {
     }
     Future<String> property(String key) =>
         read(key).catchError((Object _) => '');
-    final (renderer, decoder, width, matrix, profile, gamma, primaries) =
-        await (
+    final (
+      renderer,
+      decoder,
+      decodedWidth,
+      width,
+      matrix,
+      profile,
+      gamma,
+      primaries
+    ) = await (
       property('current-vo'),
       property('hwdec-current'),
+      property('video-dec-params/w'),
       property('video-out-params/w'),
       property('video-out-params/colormatrix'),
       // Track profile and decoded frame matrix are independent signals.
@@ -241,7 +256,12 @@ class MobileNativeHdrSession {
       property('video-target-params/gamma'),
       property('video-target-params/primaries'),
     ).wait;
-    if ((int.tryParse(width.trim()) ?? 0) <= 0) return false;
+    if ((int.tryParse(width.trim()) ?? 0) <= 0) {
+      if ((int.tryParse(decodedWidth.trim()) ?? 0) > 0) {
+        dolby5Failure = MobileDolby5Failure.presentation;
+      }
+      return false;
+    }
     if (renderer.trim() != 'gpu-next') {
       dolby5Failure = MobileDolby5Failure.renderer;
     } else if (decoder.trim() != 'mediacodec-copy' &&

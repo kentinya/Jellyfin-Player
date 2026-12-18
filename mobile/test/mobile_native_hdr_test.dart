@@ -146,18 +146,46 @@ void main() {
       'current-vo': 'gpu-next',
       'hwdec-current': 'mediacodec-copy',
       'current-tracks/video/dolby-vision-profile': '5',
-      'video-out-params/w': '3840',
       'video-out-params/colormatrix': 'dolbyvision',
       'video-target-params/gamma': 'srgb',
       'video-target-params/primaries': 'bt.709',
     });
     final p5 = session(dolby5ToSdr: true);
     decoded = false; // even before the independent Media Kit event
-    expect(await p5.start(() async {}), isTrue);
+    expect(
+        await p5.start(() async {
+          operations.add('open-paused');
+        }, runMutedPreroll: () async {
+          operations.add('run-muted');
+          expect(properties['mute'], 'yes');
+          properties['video-out-params/w'] = '3840';
+        }),
+        isTrue);
+    expect(
+        operations,
+        containsAllInOrder([
+          'open-paused',
+          'run-muted',
+          'read:video-out-params/w',
+          'mute=no',
+        ]));
     expect(
         operations, contains('read:current-tracks/video/dolby-vision-profile'));
     expect(operations,
         isNot(contains('read:video-out-params/dolby-vision-profile')));
+    expect(await p5.detach(), isTrue);
+  });
+
+  test('a decoded P5 frame without GPU output cannot unmute', () async {
+    properties.addAll({
+      'current-vo': 'gpu-next',
+      'hwdec-current': 'mediacodec-copy',
+      'video-dec-params/w': '3840',
+    });
+    final p5 = session(dolby5ToSdr: true);
+    expect(await p5.start(() async {}), isFalse);
+    expect(p5.dolby5Failure, MobileDolby5Failure.presentation);
+    expect(properties['mute'], 'yes');
     expect(await p5.detach(), isTrue);
   });
 

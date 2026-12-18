@@ -165,8 +165,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     late final MobileDolbyEngine engine;
     engine = MobileDolbyEngine(channel,
         hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi &&
-            source.hdrRoute?.media3Hdr10Base != true,
-        onRecoveryChanged: (_) {
+            source.hdrRoute?.media3Hdr10Base != true, onRecoveryChanged: (_) {
       if (mounted && !_leaving && identical(engine, _dolby)) setState(() {});
     });
     _dolby = engine;
@@ -535,19 +534,27 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       onLost: _nativeLost,
     );
     _nativeHdr = session;
-    final ready = await session.start(() async {
-      _openingFile =
-          _openCurrentFile(source, startPaused: restoreTracks || dolby5ToSdr);
-      await _openingFile;
-      if (restoreTracks && _nativeCurrent) {
-        await _restoreEpisodeTracks();
-        if (_nativeCurrent && !_background && !dolby5ToSdr) {
-          await _player.play();
+    final ready = await session.start(
+      () async {
+        _openingFile =
+            _openCurrentFile(source, startPaused: restoreTracks || dolby5ToSdr);
+        await _openingFile;
+        if (restoreTracks && _nativeCurrent) {
+          await _restoreEpisodeTracks();
+          if (!dolby5ToSdr && _nativeCurrent && !_background) {
+            await _player.play();
+          }
         }
-      }
-    });
+      },
+      // Let MediaCodec and gpu-next run before asking for renderer output.
+      // P5 remains muted and covered until this exact output is verified.
+      runMutedPreroll: dolby5ToSdr
+          ? () async {
+              if (_nativeCurrent && !_background) await _player.play();
+            }
+          : null,
+    );
     if (!_nativeCurrent || !ready) return false;
-    if (dolby5ToSdr && !_background) await _player.play();
     if (!_nativeCurrent) return false;
     setState(() {
       _nativeActive = true;
@@ -751,8 +758,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _error == null;
 
   void _observePlaybackOutput() {
-    if ((_sdrVerified || (_source?.hdrRoute?.dolby5ToSdr == true &&
-            _nativeActive && !_nativeFailed)) &&
+    if ((_sdrVerified ||
+            (_source?.hdrRoute?.dolby5ToSdr == true &&
+                _nativeActive &&
+                !_nativeFailed)) &&
         _outputCanBeObserved) {
       _outputBadge.observe(MobileOutputSignal.sdr);
       return;
@@ -762,8 +771,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (_dolbyReady && alternate != null) {
       _outputBadge.observe(MobileOutputSignal.fromTransfer(
         alternate.outputTransfer,
-        nativeDolby: alternate.dolbyDecoderConfirmed &&
-            !alternate.hdr10BaseConfirmed,
+        nativeDolby:
+            alternate.dolbyDecoderConfirmed && !alternate.hdr10BaseConfirmed,
       ));
       return;
     }
@@ -802,6 +811,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _readingOutput = false;
     }
   }
+
   bool _opened = false, _background = false;
   bool _firstTextureFrame = false;
   bool _hasShownInitialPicture = false;
@@ -846,8 +856,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         ready: _canUseTools && !widget.hdr10Trial,
         textureDecoded: _sdrVerified || _startupRecovery.decoded,
         nativeVerified: _nativeActive && !_nativeFailed,
-        media3Verified: _dolbyReady && (_dolby?.dolbyDecoderConfirmed == true ||
-            _dolby?.hdr10BaseConfirmed == true),
+        media3Verified: _dolbyReady &&
+            (_dolby?.dolbyDecoderConfirmed == true ||
+                _dolby?.hdr10BaseConfirmed == true),
         recovering: _retrying ||
             _sdrPending ||
             _startupRecovery.pending ||
@@ -1426,7 +1437,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         widget.hdr10Trial
             ? Future.value(const MobileSoftwareVideo.disabled())
             : MobileSoftwareVideo.probe(_playback.primary),
-        widget.hdr10Trial ? Future.value(false) : MobileAudioCapabilities.media3HasTrueHd(),
+        widget.hdr10Trial
+            ? Future.value(false)
+            : MobileAudioCapabilities.media3HasTrueHd(),
       ).wait;
       _softwareCaps = software;
       var localDolby5 = false;
@@ -1585,8 +1598,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (!nativeReady && source.hdrRoute?.dolby5ToSdr == true) {
         final reason = _nativeHdr?.dolby5Failure ?? MobileDolby5Failure.surface;
-        throw JellyfinApiException(
-            '未能还原 P5 色彩：${reason.label}。可换 HDR10 版本。');
+        throw JellyfinApiException('未能还原 P5 色彩：${reason.label}。可换 HDR10 版本。');
       }
       if (!nativeReady) {
         await _prepareTexture();
@@ -1995,7 +2007,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
-  Future<void> _chooseEpisode(BuildContext surface, MobilePlayerAnchor? anchor) async {
+  Future<void> _chooseEpisode(
+      BuildContext surface, MobilePlayerAnchor? anchor) async {
     final id = widget.item.seriesId;
     if (!_canUseTools || id == null || id.isEmpty) return;
     _cancelAutoplay();
@@ -2201,12 +2214,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             tools: [
               if (!widget.hdr10Trial &&
                   widget.item.seriesId?.isNotEmpty == true)
-                Builder(builder: (button) => IconButton(
-                  tooltip: '选集',
-                  icon: const Icon(Icons.playlist_play_rounded),
-                  onPressed: () => unawaited(_chooseEpisode(
-                    surface, MobilePlayerAnchor.capture(button))),
-                )),
+                Builder(
+                    builder: (button) => IconButton(
+                          tooltip: '选集',
+                          icon: const Icon(Icons.playlist_play_rounded),
+                          onPressed: () => unawaited(_chooseEpisode(
+                              surface, MobilePlayerAnchor.capture(button))),
+                        )),
               _trackButton(MobileTrackKind.audio),
               _trackButton(MobileTrackKind.subtitle),
               _optionsButton(),
@@ -2234,8 +2248,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Widget? _playbackStatus() {
     final loading = _startingPlayback;
     final recovering = _retrying || _startupRecovery.pending;
-    final reconnecting = (_waitingForConnection || _media3Recovering) &&
-        _player.state.buffering;
+    final reconnecting =
+        (_waitingForConnection || _media3Recovering) && _player.state.buffering;
     if (_error == null && !loading && !recovering && !reconnecting) return null;
     return MobileVideoStatus(
       onStartupBackdrop: !_hasShownInitialPicture,
@@ -2271,6 +2285,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                   aspect: _nativeAspect,
                   onReady: _nativeViewReady,
                 ),
+                if (!_nativeActive && _source?.hdrRoute?.dolby5ToSdr == true)
+                  const ColoredBox(color: Colors.black),
                 Builder(builder: _playbackControls),
               ] else if (_video case final video?)
                 Video(

@@ -237,7 +237,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         );
       });
     }
-    await _video!.platform.future;
+    await _video!.platform.future.timeout(const Duration(seconds: 4));
   }
 
   bool get _allowSdrToneMap =>
@@ -284,7 +284,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           height > 0 &&
           width * height <= 1920 * 1080 &&
           (track.frameRate ?? 1000) <= 30;
-      for (var attempt = 0; attempt < 50 && current(); attempt++) {
+      final verification = Stopwatch()..start();
+      while (current() && verification.elapsed < const Duration(seconds: 7)) {
         if (!await _visibility.whenVisible() ||
             !current() ||
             _sdrNetworkFailure) {
@@ -729,6 +730,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   bool get _awaitingFirstFrame =>
       !_firstTextureFrame && !_nativeActive && !_dolbyReady && !_sdrVerified;
+
+  bool get _startingPlayback => !_opened || _awaitingFirstFrame || _sdrPending;
 
   String? _error;
   Future<void>? _exitReport;
@@ -1318,11 +1321,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _open() async {
     _initialPlaybackDeadline?.cancel();
-    _initialPlaybackDeadline = Timer(const Duration(seconds: 25), () {
+    _initialPlaybackDeadline = Timer(const Duration(seconds: 28), () {
       if (!mounted ||
           _leaving ||
           _background ||
-          !_awaitingFirstFrame ||
+          !_startingPlayback ||
           _error != null ||
           _retrying ||
           _startupRecovery.pending) {
@@ -1481,11 +1484,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         if (video != null) {
           unawaited(video.waitUntilFirstFrameRendered.then<void>((_) {
             if (!mounted || _leaving || !identical(_video, video)) return;
-            _initialPlaybackDeadline?.cancel();
             setState(() {
               _firstTextureFrame = true;
-              if (_error == _noFirstFrame) _error = null;
+              if (_opened && _error == _noFirstFrame) _error = null;
             });
+            if (!_startingPlayback) _initialPlaybackDeadline?.cancel();
           }).catchError((Object _) {}));
         }
         if (_eligibleForStartupRecovery) _startupClock.start();
@@ -1498,8 +1501,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         }
       }
       if (!mounted || _leaving) return;
-      setState(() => _opened = true);
-      if (!_awaitingFirstFrame) _initialPlaybackDeadline?.cancel();
+      setState(() {
+        _opened = true;
+        if (!_awaitingFirstFrame && _error == _noFirstFrame) _error = null;
+      });
+      if (!_startingPlayback) _initialPlaybackDeadline?.cancel();
       if (_watchHdmi && _playback.native != null) {
         unawaited(_refreshMpvAudio());
         _mpvAudioWatch = Timer.periodic(
@@ -1525,6 +1531,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
     } on JellyfinApiException catch (e) {
       if (mounted && !_leaving) setState(() => _error = e.message);
+    } on TimeoutException {
+      if (mounted && !_leaving) setState(() => _error = _noFirstFrame);
     } catch (_) {
       if (mounted && !_leaving) {
         setState(() => _error = '无法打开当前片源，请确认服务器连接和播放策略。');
@@ -2124,7 +2132,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Widget? _playbackStatus() {
-    final loading = !_opened || _awaitingFirstFrame || _sdrPending;
+    final loading = _startingPlayback;
     final recovering = _retrying || _startupRecovery.pending;
     final reconnecting = (_waitingForConnection || _media3Recovering) &&
         _player.state.buffering;

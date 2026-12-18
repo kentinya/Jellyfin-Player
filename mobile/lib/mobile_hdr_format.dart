@@ -140,8 +140,12 @@ MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
               (transfer.isEmpty || _pq(transfer)):
         return MobileHdrSourceKind.dv7;
       case 8
-          when bc == 1 &&
+          // Jellyfin's typed DOVIWithHDR10 range explicitly declares the PQ
+          // base. The raw compatibility ID can be absent in proxy responses;
+          // never accept an explicit, conflicting ID or a missing base layer.
+          when (bc == null || bc == 1) &&
               const {'doviwithhdr10', 'doviwithhdr10plus'}.contains(range) &&
+              (track.elPresentFlag ?? 0) <= 0 &&
               (transfer.isEmpty || _pq(transfer)):
         return MobileHdrSourceKind.dv81;
       case 8
@@ -182,7 +186,10 @@ MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
 }
 
 bool _hdr10Bit(MediaTrackInfo track, String primaries) =>
-    track.bitDepth == 10 &&
+    (track.bitDepth == 10 ||
+        (track.bitDepth == null &&
+            isHevcTrack(track) &&
+            hevcProfile(track) == 'main 10')) &&
     (primaries.isEmpty || const {'bt2020', 'bt.2020'}.contains(primaries));
 
 List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind,

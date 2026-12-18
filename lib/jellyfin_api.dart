@@ -1274,12 +1274,17 @@ class MediaTrackInfo {
     bitRate: (json['BitRate'] as num?)?.toInt(),
     width: (json['Width'] as num?)?.toInt(),
     height: (json['Height'] as num?)?.toInt(),
-    frameRate: (json['AverageFrameRate'] as num?)?.toDouble() ??
-        (json['RealFrameRate'] as num?)?.toDouble(),
+    frameRate: _positiveFrameRate(json['AverageFrameRate']) ??
+        _positiveFrameRate(json['RealFrameRate']),
     isDefault: json['IsDefault'] as bool?,
     isForced: json['IsForced'] as bool?,
     isExternal: json['IsExternal'] as bool?,
   );
+  static double? _positiveFrameRate(Object? value) {
+    final rate = value is num ? value.toDouble() : null;
+    return rate != null && rate.isFinite && rate > 0 ? rate : null;
+  }
+
   bool get isDolbyVision {
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
     final tag = (codecTag ?? '').toLowerCase();

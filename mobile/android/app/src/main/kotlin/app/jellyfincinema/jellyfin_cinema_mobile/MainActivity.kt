@@ -368,8 +368,22 @@ class MainActivity : FlutterActivity() {
         return capabilities(mime).any { caps ->
             runCatching {
                 val video = caps.videoCapabilities ?: return@runCatching false
-                if ((androidProfile != null && caps.profileLevels.none { it.profile == androidProfile }) ||
-                    !video.areSizeAndRateSupported(width, height, fps) ||
+                // Main10 carries the HDR10 base bitstream. Some vendors list
+                // Main10 but not the Android HDR10 profile alias. Only try it
+                // with the *same* PQ/BT.2020 and size/rate/bitrate query below.
+                // HDR10+ and native Dolby continue to require exact profiles.
+                val acceptedProfiles = when (profile) {
+                    "hevc-hdr10" -> setOf(
+                        androidProfile, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                    )
+                    else -> setOf(androidProfile)
+                }
+                val exactProfile = if (androidProfile != null) {
+                    caps.profileLevels.firstOrNull { it.profile == androidProfile }?.profile
+                        ?: caps.profileLevels.firstOrNull { it.profile in acceptedProfiles }?.profile
+                        ?: return@runCatching false
+                } else null
+                if (!video.areSizeAndRateSupported(width, height, fps) ||
                     (bitrate != null && bitrate > video.bitrateRange.upper.toLong())
                 ) return@runCatching false
                 // For HEVC, the format checks above and below determine
@@ -384,7 +398,7 @@ class MainActivity : FlutterActivity() {
                     if (points != null && points.none { it.covers(requested) }) return@runCatching false
                 }
                 val format = MediaFormat.createVideoFormat(mime, width, height)
-                if (androidProfile != null) format.setInteger(MediaFormat.KEY_PROFILE, androidProfile)
+                if (exactProfile != null) format.setInteger(MediaFormat.KEY_PROFILE, exactProfile)
                 format.setFloat(MediaFormat.KEY_FRAME_RATE, fps.toFloat())
                 if (profile.endsWith("-hdr10") || profile.endsWith("-hdr10plus") || profile.endsWith("-hlg")) {
                     format.setInteger(MediaFormat.KEY_COLOR_TRANSFER,

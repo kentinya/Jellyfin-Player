@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_cinema_mobile/mobile_device_video.dart';
+import 'package:jellyfin_cinema_mobile/mobile_device_audio.dart';
+import 'package:jellyfin_cinema_mobile/mobile_hdr10_trial.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 import 'package:jellyfin_cinema_mobile/mobile_native_hdr.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
@@ -15,6 +17,14 @@ const movie = JellyfinItem(
     type: 'Movie',
     playbackPositionTicks: 210000000,
     runTimeTicks: 6000000000);
+
+class _Hdr10WithMain10 implements MobileHdr10Capabilities {
+  @override
+  Future<bool> displaySupportsHdr10() async => true;
+  @override
+  Future<bool> supportsHdr10Video(MediaTrackInfo video) async =>
+      isHdr10TrialTrack(video, inferMain10Depth: true);
+}
 
 class _Hevc implements MobileVideoCapabilities {
   @override
@@ -98,6 +108,8 @@ JellyfinApi _api(
   List<Map<String, dynamic>> requests, {
   bool compatible = false,
   bool realTranscode = true,
+  String container = 'mkv',
+  List<Map<String, Object?>>? extraTracks,
 }) =>
     JellyfinApi(client: MockClient((req) async {
       final body = jsonDecode(req.body) as Map<String, dynamic>;
@@ -107,7 +119,7 @@ JellyfinApi _api(
             'MediaSources': [
               {
                 'Id': 'version',
-                'Container': 'mkv',
+                'Container': container,
                 'SupportsDirectPlay': true,
                 if (compatible && body['EnableTranscoding'] == true) ...{
                   'TranscodingUrl': realTranscode
@@ -117,7 +129,7 @@ JellyfinApi _api(
                 },
                 'MediaStreams': [
                   metadata,
-                  {'Type': 'Audio', 'Codec': 'aac', 'Index': 1}
+                  ...(extraTracks ?? const [{'Type': 'Audio', 'Codec': 'aac', 'Index': 1}]),
                 ],
               }
             ]
@@ -590,6 +602,58 @@ void main() {
         hdrSourceKind(MediaTrackInfo.fromJson(
             {...metadata, 'DvBlSignalCompatibilityId': 1})),
         isNull);
+  });
+
+  test('HDR10 MP4 uses verified HEVC Main10 without duplicate depth or average fps', () async {
+    final metadata = _fixture('HDR10', transfer: 'smpte2084')
+      ..remove('BitDepth')
+      ..['AverageFrameRate'] = 0
+      ..['RealFrameRate'] = 25.0;
+    final track = MediaTrackInfo.fromJson(metadata);
+    expect(track.frameRate, 25.0);
+    expect(isHdr10TrialTrack(track, inferMain10Depth: true), isTrue);
+    final requests = <Map<String, dynamic>>[];
+    final result = await negotiateMobileSource(
+      _api(metadata, requests, container: 'mp4'), movie,
+      hdr10: _Hdr10WithMain10(),
+      capabilities: _Hevc(),
+      extendedHdr: _Formats({2}),
+    );
+    expect(result.delivery, VideoDelivery.directPlay);
+    expect(result.hdrRoute?.output, MobileHdrFormat.hdr10);
+    expect(result.hdrRoute?.toneMapToSdr, isFalse);
+    expect(requests.single['EnableTranscoding'], isFalse);
+  });
+
+  test('typed P8.1 without redundant fields keeps HDR10 base with TrueHD and PGS',
+      () async {
+    final metadata = _fixture('DOVIWithHDR10', dv: 8, transfer: 'smpte2084')
+      ..remove('BitDepth')
+      ..remove('DvBlSignalCompatibilityId');
+    final requested = <Map<String, dynamic>>[];
+    final result = await negotiateMobileSource(
+      _api(metadata, requested, extraTracks: const [
+        {'Type': 'Audio', 'Codec': 'truehd', 'Index': 1, 'Channels': 8},
+        {'Type': 'Subtitle', 'Codec': 'pgssub', 'Index': 2, 'IsDefault': true},
+      ]),
+      movie,
+      capabilities: _Hevc(),
+      audio: MobileAudioCapabilities.fromDecoders(['truehd']),
+      extendedHdr: _Formats({2, 3, 4}),
+    );
+    expect(result.delivery, VideoDelivery.directPlay);
+    expect(result.hdrRoute?.source, MobileHdrSourceKind.dv81);
+    expect(result.hdrRoute?.output, MobileHdrFormat.hdr10);
+    expect(result.hdrRoute?.usesMedia3, isFalse);
+    expect(requested.single['EnableTranscoding'], isFalse);
+    for (final conflict in [
+      {'DvBlSignalCompatibilityId': 4},
+      {'BlPresentFlag': 0},
+      {'BitDepth': 8},
+      {'ColorTransfer': 'arib-std-b67'},
+    ]) {
+      expect(hdrSourceKind(MediaTrackInfo.fromJson({...metadata, ...conflict})), isNull);
+    }
   });
 
   test('display change invalidates a verified extended HDR route', () async {

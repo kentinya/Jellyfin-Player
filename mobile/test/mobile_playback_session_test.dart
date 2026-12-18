@@ -48,6 +48,29 @@ class _Engine extends PlatformPlayer {
 }
 
 void main() {
+  test('mpv separates failed audio and subtitle tracks from source errors', () {
+    bool blocks(String prefix, String text, {String level = 'error'}) =>
+        isMpvVideoSessionError(
+            PlayerLog(prefix: prefix, text: text, level: level));
+    expect(blocks('ad', 'Failed to initialize a decoder for codec truehd.'),
+        isFalse);
+    expect(blocks('sd', 'Failed to decode subtitle.'), isFalse);
+    expect(
+        blocks('cplayer', 'Failed to load external subtitle file.'), isFalse);
+    expect(
+        blocks(
+            'cplayer', 'Could not open/initialize audio device -> no sound.'),
+        isFalse);
+    expect(
+        blocks('cplayer', 'No video or audio streams selected.',
+            level: 'fatal'),
+        isTrue);
+    expect(blocks('ffmpeg', 'tcp: Connection timed out'), isTrue);
+    expect(blocks('stream', 'Could not open stream.'), isTrue);
+    expect(blocks('vd', 'MediaCodec failed.'), isTrue);
+    expect(blocks('vd', 'MediaCodec reconfigured.', level: 'warn'), isFalse);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('test/unified_dolby');
   final messenger =

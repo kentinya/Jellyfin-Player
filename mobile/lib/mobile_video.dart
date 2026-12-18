@@ -1055,8 +1055,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return;
     }
     if (_nativeVisible && !_nativeActive && _nativeOpening != null) {
-      _nativeNetworkFailure |= MobileStartupRecovery.networkFailure(message);
-      _nativeFailed = true;
+      if (MobileStartupRecovery.networkFailure(message)) {
+        _nativeNetworkFailure = true;
+        _nativeFailed = true;
+      }
+      // Give the current core time to recover from video decoder probing.
+      // The rendered frame still has to pass the bounded output check.
       return;
     }
     if (MobileNetworkRecovery.transientFailure(message) &&

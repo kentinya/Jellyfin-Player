@@ -4,6 +4,29 @@ import 'package:media_kit/media_kit.dart';
 
 import 'mobile_video_audio_focus.dart';
 
+/// Media Kit's error stream drops the source of each mpv log. In a video
+/// session, a failing audio or subtitle track must not become a source error.
+bool isMpvVideoSessionError(PlayerLog log) {
+  if (log.level != 'error' && log.level != 'fatal') return false;
+  final text = log.text.trimLeft().toLowerCase();
+  return switch (log.prefix) {
+    'file' || 'stream' || 'vd' => true,
+    'ffmpeg' => text.startsWith('tcp:'),
+    'cplayer' => !_isOptionalMpvTrackError(text),
+    _ => false,
+  };
+}
+
+final _mpvOptionalTrackPrefix = RegExp(
+  r'^(?:failed to|could not|unable to) '
+  r'(?:open/initialize|init(?:ialize)?|open|load|render|select|configure) '
+  r'(?:the )?(?:audio (?:decoder|output|device)|(?:external )?subtitles?)\b',
+);
+
+bool _isOptionalMpvTrackError(String text) =>
+    text == 'passthrough format unsupported.' ||
+    _mpvOptionalTrackPrefix.hasMatch(text);
+
 /// One stable single-video player for the page, controls and progress reporter.
 /// The default mpv engine also owns the Flutter texture. An alternate engine
 /// owns its native surface and may only be attached during playback startup.
@@ -136,8 +159,16 @@ class MobilePlaybackSession extends PlatformPlayer {
     forward(s.track, trackController);
     forward(s.tracks, tracksController);
     forward(s.subtitle, subtitleController);
-    forward(s.log, logController);
-    forward(s.error, errorController);
+    if (_active is NativePlayer) {
+      _subscriptions.add(s.log.listen((log) {
+        if (_closed || generation != _generation) return;
+        logController.add(log);
+        if (isMpvVideoSessionError(log)) errorController.add(log.text);
+      }));
+    } else {
+      forward(s.log, logController);
+      forward(s.error, errorController);
+    }
   }
 
   /// One source contract for both engines. The Jellyfin timeline and selected

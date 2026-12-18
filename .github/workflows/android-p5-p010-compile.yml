@@ -1,0 +1,51 @@
+name: Android P5 P010 compile check
+on:
+  push:
+    branches: [verify/android-p5-p010]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile patched FFmpeg MediaCodec objects for Android ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          work="$(mktemp -d)"
+          cd "$work"
+          curl -fsSL --retry 2 https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz -o ffmpeg.tar.xz
+          curl -fsSL --retry 2 https://codeload.github.com/vidzer-app/libmpv-android-video-build/tar.gz/33c9ecc122e5a730e7eedb32e5b351fb495ba860 -o vidzer.tar.gz
+          sha256sum -c <<'EOF'
+          7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3  ffmpeg.tar.xz
+          52fd5ff37437c679b11822e55148080ad611a02b47810dac782c07125ef5c279  vidzer.tar.gz
+          EOF
+          tar xf ffmpeg.tar.xz
+          mkdir vidzer
+          tar xf vidzer.tar.gz --strip-components=1 -C vidzer
+          cd ffmpeg-8.1.3
+          for patch in "$work"/vidzer/buildscripts/patches/ffmpeg/*.patch "$root/mobile/tool/patches/mediacodec-hevc-p010-request.patch"; do
+            git apply --check "$patch"
+            git apply "$patch"
+          done
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ndk="$sdk/ndk/28.2.13676358"
+          tc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [[ ! -x "$tc/aarch64-linux-android21-clang" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            "$manager" --sdk_root="$sdk" "ndk;28.2.13676358"
+          fi
+          export PATH="$tc:$PATH"
+          ./configure --disable-everything --enable-decoder=hevc_mediacodec \
+            --enable-jni --enable-mediacodec --disable-programs --disable-doc \
+            --target-os=android --arch=aarch64 --enable-cross-compile \
+            --cc=aarch64-linux-android21-clang --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib
+          make -j2 libavcodec/mediacodecdec.o libavcodec/mediacodecdec_common.o libavcodec/mediacodec_sw_buffer.o
+          for obj in libavcodec/{mediacodecdec,mediacodecdec_common,mediacodec_sw_buffer}.o; do
+            llvm-readelf -h "$obj" | grep -E 'Machine:[[:space:]]+AArch64'
+          done

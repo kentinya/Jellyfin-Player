@@ -1,0 +1,27 @@
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -251,6 +251,9 @@
+         }
+     }
+ 
++    if (sps && sps->bit_depth > 8)
++        avctx->bits_per_raw_sample = sps->bit_depth;
++
+     if (vps && pps && sps) {
+         uint8_t *data;
+         int data_size;
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -1011,6 +1011,12 @@
+     if (ret < 0)
+         goto fail;
+ 
++    // Surface output stays with the Android codec; only request raw P010
++    // in HEVC byte-buffer mode when the stream actually contains 10-bit samples.
++    if (avctx->codec_id == AV_CODEC_ID_HEVC && !s->surface &&
++        avctx->bits_per_raw_sample == 10)
++        ff_AMediaFormat_setInt32(format, "color-format", COLOR_FormatYUVP010);
++
+     status = ff_AMediaCodec_configure(s->codec, format, s->surface, NULL, 0);
+     if (status < 0) {
+         char *desc = ff_AMediaFormat_toString(format);

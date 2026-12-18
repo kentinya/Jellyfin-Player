@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Internal native link test. No signing, APK or external binary distribution.
+# Verify the linked runtime; optionally stage the exact binary and its source.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+output=""
+if [[ -n "${1:-}" ]]; then
+  output="$(realpath -m "$1")"
+  mkdir -p "$output"
+fi
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
 tc="$sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
 work="$(mktemp -d)"
@@ -20,6 +25,16 @@ bash patch.sh
 git -C deps/ffmpeg apply --check "$root/mobile/tool/patches/mediacodec-hevc-p010-request.patch"
 git -C deps/ffmpeg apply "$root/mobile/tool/patches/mediacodec-hevc-p010-request.patch"
 cp flavors/full.sh scripts/ffmpeg.sh
+if [[ -n "$output" ]]; then
+  tar --exclude-vcs -C deps -czf "$output/linked-sources.tar.gz"     mpv ffmpeg libplacebo mbedtls dav1d libxml2 libass freetype fribidi harfbuzz
+  cp "$work/vidzer.tar.gz" "$output/producer-recipe.tar.gz"
+  (
+    for name in mpv ffmpeg libplacebo dav1d libxml2 libass freetype fribidi harfbuzz; do
+      printf '%s %s\n' "$name" "$(git -C "deps/$name" rev-parse HEAD)"
+      git -C "deps/$name" submodule status --recursive
+    done
+  ) > "$output/linked-revisions.txt"
+fi
 export cores=4
 bash build.sh --arch arm64 mpv
 lib=prefix/arm64-v8a/lib/libmpv.so
@@ -34,4 +49,9 @@ done
 awk '$1 == "LOAD" {n++; if ($NF !~ /^0x(4000|8000|[1-9a-f][0-9a-f]{4,})$/) exit 1} END {if (!n) exit 1}' segments.txt
 strings "$lib" > strings.txt
 grep -F 'Cinema P5: requesting HEVC P010 output' strings.txt
+if [[ -n "$output" ]]; then
+  "$tc/llvm-strip" --strip-all -o "$output/libmpv.so" "$lib"
+  LC_ALL=C grep -aFq 'Cinema P5: requesting HEVC P010 output' "$output/libmpv.so"
+  (cd "$output" && sha256sum libmpv.so > libmpv.sha256)
+fi
 sha256sum "$lib"

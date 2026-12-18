@@ -5,6 +5,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 input="$(realpath "${1:?Media3 corresponding source directory}")"
 out="$(realpath -m "${2:?source archive output}")"
 assets="$(realpath -m "${3:?license assets destination}")"
+linked="${4:-}"
+if [[ -n "$linked" ]]; then linked="$(realpath "$linked")"; fi
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -25,20 +27,31 @@ fetch_commit() {
   download "https://codeload.github.com/$repo/tar.gz/$revision" "native-sources/$name.tar.gz"
   printf '%s https://github.com/%s %s\n' "$name" "$repo" "$revision" >> revisions.txt
 }
-fetch_commit vidzer-build vidzer-app/libmpv-android-video-build 33c9ecc122e5a730e7eedb32e5b351fb495ba860
-fetch_commit mpv mpv-player/mpv 35efcf53d59470b3941e61a50c8a3133035a093d
-fetch_commit media-kit-android-helper media-kit/media-kit-android-helper 42054e5d479f39ccbb0ae604862e2bcaf59b74c2
-clone_tag libplacebo https://github.com/haasn/libplacebo.git v7.387.0 --recursive --shallow-submodules
-clone_tag ffmpeg https://github.com/FFmpeg/FFmpeg.git n8.1.3
-clone_tag libass https://github.com/libass/libass.git 0.17.1
-clone_tag fribidi https://github.com/fribidi/fribidi.git v1.0.12
-clone_tag harfbuzz https://github.com/harfbuzz/harfbuzz.git 7.2.0
-clone_tag freetype https://gitlab.freedesktop.org/freetype/freetype.git VER-2-13-0
-clone_tag dav1d https://code.videolan.org/videolan/dav1d.git 1.2.0
-clone_tag libxml2 https://gitlab.gnome.org/GNOME/libxml2.git v2.10.3 --recursive
-download https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2 native-sources/mbedtls-3.6.8.tar.bz2
+if [[ -n "$linked" ]]; then
+  tar -xf "$linked/linked-sources.tar.gz" -C native-sources
+  cp "$linked/producer-recipe.tar.gz" native-sources/vidzer-build.tar.gz
+  cp "$linked/linked-revisions.txt" revisions.txt
+  cp "$linked/libmpv.sha256" .
+  cp "$root/tool/patches/mediacodec-hevc-p010-request.patch" .
+  cp "$root/tool/verify-p5-p010-native-link.sh" .
+  fetch_commit media-kit-android-helper media-kit/media-kit-android-helper 42054e5d479f39ccbb0ae604862e2bcaf59b74c2
+else
+  fetch_commit vidzer-build vidzer-app/libmpv-android-video-build 33c9ecc122e5a730e7eedb32e5b351fb495ba860
+  fetch_commit mpv mpv-player/mpv 35efcf53d59470b3941e61a50c8a3133035a093d
+  fetch_commit media-kit-android-helper media-kit/media-kit-android-helper 42054e5d479f39ccbb0ae604862e2bcaf59b74c2
+  clone_tag libplacebo https://github.com/haasn/libplacebo.git v7.387.0 --recursive --shallow-submodules
+  clone_tag ffmpeg https://github.com/FFmpeg/FFmpeg.git n8.1.3
+  clone_tag libass https://github.com/libass/libass.git 0.17.1
+  clone_tag fribidi https://github.com/fribidi/fribidi.git v1.0.12
+  clone_tag harfbuzz https://github.com/harfbuzz/harfbuzz.git 7.2.0
+  clone_tag freetype https://gitlab.freedesktop.org/freetype/freetype.git VER-2-13-0
+  clone_tag dav1d https://code.videolan.org/videolan/dav1d.git 1.2.0
+  clone_tag libxml2 https://gitlab.gnome.org/GNOME/libxml2.git v2.10.3 --recursive
+  download https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2 native-sources/mbedtls-3.6.8.tar.bz2
+fi
 mkdir license-scan
 for name in mpv media-kit-android-helper mbedtls-3.6.8; do
+  [[ -d "native-sources/$name" ]] && continue
   mkdir "license-scan/$name"
   tar -xf "$(find native-sources -maxdepth 1 -name "$name.tar.*" -print -quit)" \
       -C "license-scan/$name" --strip-components=1

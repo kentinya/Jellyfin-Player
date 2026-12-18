@@ -1,9 +1,12 @@
 # Android P5 preview native components
 
-This ARM64 preview, and only this preview, uses Vidzer's unmodified
+This ARM64 preview uses the original Media Kit JNI helper from Vidzer's
 [full ARM64 JAR](https://github.com/vidzer-app/libmpv-android-video-build/releases/tag/v1.1.11-vidzer.2),
 SHA-256 `d1d7be9ef36fdeb8fcf49b27d20567737aa135795230344d3b8230b1fb345a4b`.
-The producer's exact [build recipe and FFmpeg/mpv patches](https://github.com/vidzer-app/libmpv-android-video-build/tree/33c9ecc122e5a730e7eedb32e5b351fb495ba860)
+For the P010 SDR build, libmpv itself is rebuilt with the additional
+`mediacodec-hevc-p010-request.patch`; the source archive records the exact
+linked source trees and packaged libmpv SHA-256. Older preview builds retain
+the two original Vidzer binaries. The producer's exact [build recipe and FFmpeg/mpv patches](https://github.com/vidzer-app/libmpv-android-video-build/tree/33c9ecc122e5a730e7eedb32e5b351fb495ba860)
 are provided together with the corresponding third-party source bundle, including
 libmpv, FFmpeg, libplacebo, their linked dependencies, and the Android helper.
 The producer builds libmpv and FFmpeg with GPL components disabled and FFmpeg

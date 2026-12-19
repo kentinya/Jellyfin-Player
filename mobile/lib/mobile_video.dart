@@ -547,7 +547,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         }
       },
       // Let MediaCodec and gpu-next run before asking for renderer output.
-      // P5 remains muted and covered until this exact output is verified.
+      // P5 remains muted and covered until the GPU has video output.
       runMutedPreroll: dolby5ToSdr
           ? () async {
               if (_nativeCurrent && !_background) await _player.play();
@@ -1606,7 +1606,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (!nativeReady && source.hdrRoute?.dolby5ToSdr == true) {
         final reason = _nativeHdr?.dolby5Failure ?? MobileDolby5Failure.surface;
-        throw JellyfinApiException('未能还原 P5 色彩：${reason.label}。可换 HDR10 版本。');
+        throw JellyfinApiException('P5 原片未能开始播放：${reason.label}。可换 HDR10 版本。');
       }
       if (!nativeReady) {
         await _prepareTexture();

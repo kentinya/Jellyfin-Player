@@ -140,15 +140,11 @@ void main() {
     expect(operations.where((item) => item == 'release'), hasLength(1));
   });
 
-  test('P5 reads the track profile and separately requires Dolby frame output',
+  test('P5 starts on GPU output without optional color or decoder metadata',
       () async {
     properties.addAll({
       'current-vo': 'gpu-next',
-      'hwdec-current': 'mediacodec-copy',
-      'current-tracks/video/dolby-vision-profile': '5',
-      'video-out-params/colormatrix': 'dolbyvision',
-      'video-target-params/gamma': 'srgb',
-      'video-target-params/primaries': 'bt.709',
+      'hwdec-current': '',
     });
     final p5 = session(dolby5ToSdr: true);
     decoded = false; // even before the independent Media Kit event
@@ -170,9 +166,9 @@ void main() {
           'mute=no',
         ]));
     expect(
-        operations, contains('read:current-tracks/video/dolby-vision-profile'));
-    expect(operations,
-        isNot(contains('read:video-out-params/dolby-vision-profile')));
+      operations,
+      isNot(contains('read:current-tracks/video/dolby-vision-profile')),
+    );
     expect(await p5.detach(), isTrue);
   });
 
@@ -189,10 +185,10 @@ void main() {
     expect(await p5.detach(), isTrue);
   });
 
-  test('P5 track metadata alone does not unmute a wrongly decoded frame',
+  test('P5 does not start on a renderer other than its configured GPU path',
       () async {
     properties.addAll({
-      'current-vo': 'gpu-next',
+      'current-vo': 'mediacodec_embed',
       'hwdec-current': 'mediacodec-copy',
       'current-tracks/video/dolby-vision-profile': '5',
       'video-out-params/w': '3840',
@@ -202,7 +198,7 @@ void main() {
     });
     final p5 = session(dolby5ToSdr: true);
     expect(await p5.start(() async {}), isFalse);
-    expect(p5.dolby5Failure, MobileDolby5Failure.metadata);
+    expect(p5.dolby5Failure, MobileDolby5Failure.renderer);
     expect(properties['mute'], 'yes');
     expect(await p5.detach(), isTrue);
   });

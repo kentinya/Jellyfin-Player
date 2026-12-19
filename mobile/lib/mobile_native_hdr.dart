@@ -96,9 +96,6 @@ enum MobileDolby5Failure {
   decoder('未取得有效解码帧'),
   presentation('已解码，但 GPU 未收到画面'),
   renderer('GPU 渲染未就绪'),
-  metadata('解码帧缺少杜比色彩数据'),
-  profile('实际片源不是 P5'),
-  target('未取得 SDR 输出'),
   none('');
 
   const MobileDolby5Failure(this.label);
@@ -214,7 +211,7 @@ class MobileNativeHdrSession {
       while (_live && verifying.elapsed < verifyLimit) {
         // P5 can use mpv's frame/target properties directly; don't depend
         // on Media Kit's independent asynchronous video-params observer.
-        if ((dolby5ToSdr || decodedFrame()) && await _verifiedOutput()) {
+        if ((dolby5ToSdr || decodedFrame()) && await _videoOutputReady()) {
           if (!_live) return false;
           await write('mute', 'no');
           _ready = _live;
@@ -229,34 +226,19 @@ class MobileNativeHdrSession {
     return false;
   }
 
-  Future<bool> _verifiedOutput() async {
+  Future<bool> _videoOutputReady() async {
     if (!dolby5ToSdr) {
       return isNativeHdrPath(
           await read('current-vo'), await read('hwdec-current'));
     }
     Future<String> property(String key) =>
         read(key).catchError((Object _) => '');
-    final (
-      renderer,
-      decoder,
-      decodedWidth,
-      width,
-      matrix,
-      profile,
-      gamma,
-      primaries
-    ) = await (
+    final (renderer, width) = await (
       property('current-vo'),
-      property('hwdec-current'),
-      property('video-dec-params/w'),
       property('video-out-params/w'),
-      property('video-out-params/colormatrix'),
-      // Track profile and decoded frame matrix are independent signals.
-      property('current-tracks/video/dolby-vision-profile'),
-      property('video-target-params/gamma'),
-      property('video-target-params/primaries'),
     ).wait;
     if ((int.tryParse(width.trim()) ?? 0) <= 0) {
+      final decodedWidth = await property('video-dec-params/w');
       if ((int.tryParse(decodedWidth.trim()) ?? 0) > 0) {
         dolby5Failure = MobileDolby5Failure.presentation;
       }
@@ -264,28 +246,12 @@ class MobileNativeHdrSession {
     }
     if (renderer.trim() != 'gpu-next') {
       dolby5Failure = MobileDolby5Failure.renderer;
-    } else if (decoder.trim() != 'mediacodec-copy' &&
-        !(allowDolby5Software && decoder.trim() == 'no')) {
-      dolby5Failure = MobileDolby5Failure.decoder;
-    } else if (matrix.trim() != 'dolbyvision') {
-      dolby5Failure = MobileDolby5Failure.metadata;
-    } else if (profile.trim().isNotEmpty && profile.trim() != '5') {
-      dolby5Failure = MobileDolby5Failure.profile;
-    } else {
-      final verified = isDolby5SdrOutput(
-        renderer: renderer,
-        decoder: decoder,
-        matrix: matrix,
-        profile: profile,
-        targetGamma: gamma,
-        targetPrimaries: primaries,
-        allowSoftware: allowDolby5Software,
-      );
-      dolby5Failure =
-          verified ? MobileDolby5Failure.none : MobileDolby5Failure.target;
-      return verified;
+      return false;
     }
-    return false;
+    // SDR output was requested when configuring gpu-next. Optional decoder,
+    // metadata and target probes must not veto a working video output.
+    dolby5Failure = MobileDolby5Failure.none;
+    return true;
   }
 
   Future<bool> hasLiveSurface() async {

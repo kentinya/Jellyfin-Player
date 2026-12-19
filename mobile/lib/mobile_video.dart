@@ -202,7 +202,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     try {
       await _openCurrentFile(source, startPaused: startPaused)
           .timeout(const Duration(seconds: 3));
-      final result = await engine.waitForStartup();
+      final result = await engine.waitForStartup(
+        timeout: Duration(seconds: expectServerSdr ? 20 : 9),
+      );
       if (!mounted || _leaving) return DolbyStartup.unsupported;
       if (result != DolbyStartup.ready) return result;
       if (!_episodeTracks.empty) await _restoreEpisodeTracks();
@@ -1444,8 +1446,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       );
     } on JellyfinApiException catch (error) {
       final original = metadata.length == 1 ? metadata.single : null;
-      if (!settings.allowHdrServerTranscode || software || original?.isHdr != true ||
-          (error is! JellyfinNoPlaybackPath && error is! MobileHdrOriginalUnsupported)) {
+      if (!settings.allowServerTranscode || software || original?.videoTrack == null ||
+          (error is! JellyfinNoPlaybackPath && error is! MobileOriginalUnsupported)) {
         rethrow;
       }
       if (!mounted || _leaving) return;
@@ -1468,7 +1470,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (_sdrNetworkFailure) {
         throw const JellyfinApiException('HDR 原片读取中断，未切换解码方式。');
       }
-      if (!software && settings.allowHdrServerTranscode && source.plan.isHdr) {
+      if (!software && settings.allowServerTranscode && source.plan.isHdr) {
         await _openServerSdr(source.plan);
         return;
       }
@@ -1488,9 +1490,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       final ready = await _dolbyOpening!;
       if (!mounted || _leaving) return;
       if (ready != DolbyStartup.ready) {
+        // A missing surface or a timeout isn't a codec failure. Wait for an
+        // explicit Media3 decoder/audio failure before requesting transcoding.
+        final terminal = _dolby?.terminalFailure;
         await _useMpvAfterDolby();
-        if (ready == DolbyStartup.unsupported &&
-            source.plan.isHdr && settings.allowHdrServerTranscode) {
+        if (!converting &&
+            settings.allowServerTranscode &&
+            (terminal == DolbyStartup.unsupported ||
+                terminal == DolbyStartup.audioUnsupported)) {
           await _openServerSdr(source.plan);
           return;
         }
@@ -1557,7 +1564,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _openServerSdr(PlaybackPlan original) async {
-    final compatible = await negotiateHdrServerSdr(
+    final compatible = await negotiateServerSdr(
       widget.api, widget.item,
       original: original,
       resumeAt: widget.decoderResume ?? _source?.resume ?? widget.item.resumeAt,

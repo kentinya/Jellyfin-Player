@@ -7,12 +7,12 @@ class MobileVideoOutputSettings {
   const MobileVideoOutputSettings({
     this.pictureProcessing = false,
     this.sdrToHdr = false,
-    this.allowHdrServerTranscode = false,
+    this.allowServerTranscode = false,
   });
 
   final bool pictureProcessing;
   final bool sdrToHdr;
-  final bool allowHdrServerTranscode;
+  final bool allowServerTranscode;
 
   MobileVideoOutputPath pathFor({required bool sdrSource}) {
     if (sdrToHdr && sdrSource) return MobileVideoOutputPath.sdrToHdr;
@@ -28,12 +28,12 @@ class MobileVideoOutputSettings {
       MobileVideoOutputSettings(
         pictureProcessing: value?.startsWith('1') == true,
         sdrToHdr: value != null && value.length >= 2 && value[1] == '1',
-        allowHdrServerTranscode: value?.length == 3 && value![2] == '1',
+        allowServerTranscode: value?.length == 3 && value![2] == '1',
       );
 
   String encode() =>
       '${pictureProcessing ? 1 : 0}${sdrToHdr ? 1 : 0}'
-      '${allowHdrServerTranscode ? '1' : ''}';
+      '${allowServerTranscode ? '1' : ''}';
 
   static Future<MobileVideoOutputSettings> load() async {
     try {
@@ -66,7 +66,7 @@ class _MobileVideoOutputSettingsPageState
     extends State<MobileVideoOutputSettingsPage> {
   late bool _picture = widget.initial.pictureProcessing;
   late bool _sdrToHdr = widget.initial.sdrToHdr;
-  late bool _serverTranscode = widget.initial.allowHdrServerTranscode;
+  late bool _serverTranscode = widget.initial.allowServerTranscode;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -96,8 +96,8 @@ class _MobileVideoOutputSettingsPageState
               onChanged: (value) => setState(() => _sdrToHdr = value),
             ),
             SwitchListTile(
-              title: const Text('允许 HDR 服务器转 SDR'),
-              subtitle: const Text('本机无法播放 HDR 原片时才请求 Jellyfin 转码；默认关闭。'),
+              title: const Text('允许服务器转码'),
+              subtitle: const Text('原片无法在本机播放时才请求 Jellyfin 提供兼容流（包括 HDR 转 SDR）。默认关闭。'),
               value: _serverTranscode,
               onChanged: (value) => setState(() => _serverTranscode = value),
             ),
@@ -108,7 +108,7 @@ class _MobileVideoOutputSettingsPageState
                 MobileVideoOutputSettings(
                   pictureProcessing: _picture,
                   sdrToHdr: _sdrToHdr,
-                  allowHdrServerTranscode: _serverTranscode,
+                  allowServerTranscode: _serverTranscode,
                 ),
               ),
               child: const Text('保存'),

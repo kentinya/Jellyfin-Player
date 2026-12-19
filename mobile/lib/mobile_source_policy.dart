@@ -377,8 +377,8 @@ class MobileVideoSource {
       (enginePosition < Duration.zero ? Duration.zero : enginePosition);
 }
 
-class MobileHdrOriginalUnsupported extends JellyfinApiException {
-  const MobileHdrOriginalUnsupported(super.message);
+class MobileOriginalUnsupported extends JellyfinApiException {
+  const MobileOriginalUnsupported(super.message);
 }
 
 Future<MobileVideoSource> negotiateMobileSource(
@@ -747,7 +747,7 @@ Future<MobileVideoSource> negotiateMobileSource(
         (plan) => plan.isHdr && !hdrRoutes.containsKey(plan.mediaSourceId),
       );
       if (blockedHdr) {
-        throw const MobileHdrOriginalUnsupported('当前 HDR 原片没有受支持的播放路径。');
+        throw const MobileOriginalUnsupported('当前 HDR 原片没有受支持的播放路径。');
       }
       throw JellyfinApiException(
         unsupported.isNotEmpty

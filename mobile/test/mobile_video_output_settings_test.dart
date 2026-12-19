@@ -3,6 +3,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_output_settings.dart';
 
 void main() {
+  test('server transcode is off by default and keeps the existing saved flag', () {
+    expect(const MobileVideoOutputSettings().allowServerTranscode, isFalse);
+    expect(MobileVideoOutputSettings.decode('10').allowServerTranscode, isFalse);
+    expect(MobileVideoOutputSettings.decode('101').allowServerTranscode, isTrue);
+    expect(const MobileVideoOutputSettings(allowServerTranscode: true).encode(), '001');
+  });
+
   test('defaults to surface and enables pixel processing only on opt-in', () {
     const defaults = MobileVideoOutputSettings();
     expect(defaults.pathFor(sdrSource: true), MobileVideoOutputPath.directSurface);

@@ -71,7 +71,7 @@ void main() {
     () async {
       final api = server();
       addTearDown(api.dispose);
-      final result = await negotiateHdrServerSdr(api, item, original: original);
+      final result = await negotiateServerSdr(api, item, original: original);
       final body = requests.single;
       expect(body['MediaSourceId'], 'picked');
       expect(body['EnableDirectPlay'], false);
@@ -86,11 +86,24 @@ void main() {
     },
   );
 
+  test('the same opt-in helper also transcodes a known SDR edition', () async {
+    final api = server(range: 'SDR');
+    addTearDown(api.dispose);
+    const sdr = PlaybackPlan(
+      item: item,
+      mediaSourceId: 'picked',
+      tracks: [MediaTrackInfo(type: 'Video', videoRangeType: 'SDR')],
+    );
+    final result = await negotiateServerSdr(api, item, original: sdr);
+    expect(result.delivery, VideoDelivery.videoTranscode);
+    expect(requests.single['EnableTranscoding'], true);
+  });
+
   test('an explicit current position replaces the saved position', () async {
     final api = server();
     addTearDown(api.dispose);
     const resume = Duration(seconds: 14);
-    final result = await negotiateHdrServerSdr(
+    final result = await negotiateServerSdr(
       api,
       item,
       original: original,
@@ -101,16 +114,16 @@ void main() {
   });
 
   test(
-    'unknown HDR source or edition mismatch does not contact the server',
+    'unknown video source or edition mismatch does not contact the server',
     () async {
       final api = server();
       addTearDown(api.dispose);
       await expectLater(
-        negotiateHdrServerSdr(api, item),
+        negotiateServerSdr(api, item),
         throwsA(isA<JellyfinApiException>()),
       );
       await expectLater(
-        negotiateHdrServerSdr(
+        negotiateServerSdr(
           api,
           item,
           original: original,
@@ -137,7 +150,7 @@ void main() {
       final api = server(url: url, range: range, id: id);
       addTearDown(api.dispose);
       await expectLater(
-        negotiateHdrServerSdr(api, item, original: original),
+        negotiateServerSdr(api, item, original: original),
         throwsA(isA<JellyfinApiException>()),
       );
       expect(requests, hasLength(1));

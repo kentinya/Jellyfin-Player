@@ -2,10 +2,10 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 import 'mobile_source_policy.dart';
 
-/// One opt-in compatibility request for an already identified HDR edition.
+/// One opt-in compatibility request for an already identified video edition.
 /// This requests transcoding, but only the actual decoded output can prove
-/// that Jellyfin tone-mapped to SDR. The caller must check that before display.
-Future<MobileVideoSource> negotiateHdrServerSdr(
+/// that Jellyfin returned SDR (with tone mapping when needed). The caller must check that before display.
+Future<MobileVideoSource> negotiateServerSdr(
   JellyfinApi api,
   JellyfinItem item, {
   PlaybackPlan? original,
@@ -14,12 +14,12 @@ Future<MobileVideoSource> negotiateHdrServerSdr(
 }) async {
   if (original == null ||
       original.item.id != item.id ||
-      !original.isHdr ||
+      original.videoTrack == null ||
       item.isAudio ||
       original.mediaSourceId.isEmpty ||
       (expectedMediaSourceId != null &&
           expectedMediaSourceId != original.mediaSourceId)) {
-    throw const JellyfinApiException('未确认 HDR 原片版本，不能请求服务器转 SDR。');
+    throw const JellyfinApiException('未确认原片版本，不能请求服务器转码。');
   }
   final edition = original.mediaSourceId;
   final plans = await api.negotiateSources(
@@ -36,7 +36,8 @@ Future<MobileVideoSource> negotiateHdrServerSdr(
       .where((plan) {
         final url = plan.transcodeUrl;
         return plan.mediaSourceId == edition &&
-            plan.isHdr &&
+            plan.videoTrack != null &&
+            plan.isHdr == original.isHdr &&
             url != null &&
             (plan.transcodeProtocol?.toLowerCase() == 'hls' ||
                 url.path.toLowerCase().endsWith('.m3u8')) &&

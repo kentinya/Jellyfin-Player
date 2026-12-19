@@ -38,8 +38,9 @@ class MobileHdrSdrSession {
         final actual = (await read(setting.key)).trim().toLowerCase();
         if (setting.key == 'options/target-peak'
             ? double.tryParse(actual) != 100
-            : actual != setting.value)
+            : actual != setting.value) {
           return false;
+        }
       }
       return current();
     } catch (_) {
@@ -81,7 +82,7 @@ class MobileHdrSdrSession {
         (requireSoftware
             ? const {'', 'no'}.contains(norm(activeDecoder))
             : (norm(activeDecoder) == 'mediacodec-copy' ||
-                  (softAllowed && norm(activeDecoder) == 'no'))) &&
+                (softAllowed && norm(activeDecoder) == 'no'))) &&
         (const {'', 'srgb', 'gamma2.2'}.contains(transfer)) &&
         (const {'', 'bt.709', 'bt709'}.contains(primaries));
   }

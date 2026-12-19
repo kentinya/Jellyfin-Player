@@ -310,7 +310,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           current: current,
           manualSoftware: manualSoftware,
           hardwareOnly: hardwareOnly,
-        ) || !current()) return false;
+        ) || !current()) {
+        return false;
+      }
       _openingFile = _openCurrentFile(source, startPaused: true);
       await _openingFile!.timeout(const Duration(seconds: 9));
       final width = track.width ?? 0;

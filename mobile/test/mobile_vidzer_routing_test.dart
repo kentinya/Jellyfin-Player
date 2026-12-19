@@ -15,18 +15,20 @@ void main() {
     bool accepts(String mode, String profile) => MobileDolbyQuality
         .acceptsProcessedFrame(5, 'libmpv', mode, 'mediacodec', profile,
             directDecode: true);
-    expect(accepts('mediacodec', '5'), isTrue);
-    expect(accepts('mediacodec-copy', '5'), isFalse);
+    expect(accepts('mediacodec', 'dolbyvision'), isTrue);
+    expect(accepts('mediacodec-copy', 'dolbyvision'), isFalse);
     expect(accepts('mediacodec', ''), isFalse);
   });
 
   test('P5 copy rejects rendered frames without Dolby metadata', () {
     bool accepts(String profile, String mode, String pixels) =>
         MobileDolbyQuality.acceptsProcessedFrame(5, 'libmpv', mode, pixels, profile);
-    expect(accepts('5', 'mediacodec-copy', 'p010le'), isTrue);
+    expect(accepts('dolbyvision', 'mediacodec-copy', 'p010le'), isTrue);
     expect(accepts('', 'mediacodec-copy', 'p010le'), isFalse);
-    expect(accepts('8', 'mediacodec-copy', 'p010le'), isFalse);
-    expect(accepts('5', 'mediacodec', 'p010le'), isFalse);
-    expect(accepts('5', 'mediacodec-copy', 'nv12'), isFalse);
+    expect(accepts('bt.2020-ncl', 'mediacodec-copy', 'p010le'), isFalse);
+    expect(MobileDolbyQuality.acceptsProcessedFrame(8, 'libmpv',
+        'mediacodec-copy', 'p010le', 'dolbyvision'), isTrue);
+    expect(accepts('dolbyvision', 'mediacodec', 'p010le'), isFalse);
+    expect(accepts('dolbyvision', 'mediacodec-copy', 'nv12'), isFalse);
   });
 }

@@ -90,7 +90,9 @@ class MobileDolbyQuality {
               read('hwdec-current'),
               read('video-out-params/gamma'),
               read('video-out-params/pixelformat'),
-              read('video-out-params/dolby-vision-profile'),
+              // The stream Profile is selected separately. Per-frame RPU
+              // presence is exposed by the Dolby color system, not a Profile property.
+              read('video-out-params/colormatrix'),
               channel.invokeMethod<bool>('pqShown')
                   .timeout(const Duration(milliseconds: 450)),
             ]);
@@ -117,13 +119,13 @@ class MobileDolbyQuality {
   }
 
   static bool acceptsProcessedFrame(
-    int? profile, String vo, String hwdec, String pixelFormat, String frameProfile,
+    int? profile, String vo, String hwdec, String pixelFormat, String colorMatrix,
     {bool allow8BitDolby = false, bool directDecode = false}
   ) => vo.trim() == 'libmpv' &&
       hwdec.trim() == (directDecode ? 'mediacodec' : 'mediacodec-copy') &&
       pixelFormat.trim().isNotEmpty &&
       (profile == null ||
-          (int.tryParse(frameProfile.trim()) == profile &&
+          (colorMatrix.trim().toLowerCase() == 'dolbyvision' &&
               (allow8BitDolby || (directDecode && pixelFormat.trim() == 'mediacodec') || RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
                   .hasMatch(pixelFormat.trim().toLowerCase()))));
 

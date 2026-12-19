@@ -13,7 +13,7 @@ void main() {
     expect(from('Dolby Vision Profile 8.1'), isNull);
   });
 
-  testWidgets('top-right indication is brief, noninteractive and not repeated', (
+  testWidgets('top-left sliding indication is brief, noninteractive and not repeated', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -51,12 +51,15 @@ void main() {
         .opacity
         .value;
     expect(opacity(badge), 0);
+    final outsideX = tester.getTopLeft(badge).dx;
+    expect(outsideX, lessThan(0));
     await tester.pump(const Duration(milliseconds: 190));
     expect(opacity(badge), allOf(greaterThan(.2), lessThan(.8)));
     await tester.pump(const Duration(milliseconds: 190));
     expect(opacity(badge), 1);
     expect(badge, findsOneWidget);
-    expect(tester.getTopRight(badge).dx, greaterThan(840));
+    expect(tester.getTopLeft(badge).dx, allOf(greaterThan(outsideX), lessThan(60)));
+    expect(tester.widget<Text>(badge).style?.fontSize, 16);
     expect(tester.getTopLeft(badge).dy, lessThan(100));
     await tester.tapAt(tester.getCenter(badge));
     expect(taps, 1);
@@ -64,6 +67,7 @@ void main() {
     output.observe(MobileOutputSignal.hdr);
     await tester.pump(const Duration(milliseconds: 260));
     expect(opacity(badge), allOf(greaterThan(.2), lessThan(.8)));
+    expect(tester.getTopLeft(badge).dx, lessThan(20));
     await tester.pumpAndSettle();
     expect(badge, findsNothing);
 

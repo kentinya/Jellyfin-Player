@@ -80,7 +80,7 @@ class MobileOutputBadge extends StatelessWidget {
     final padding = MediaQuery.paddingOf(context);
     return Positioned(
       // Keep clear of the top action row and display cutout.
-      right: padding.right + 20,
+      left: padding.left + 20,
       top: padding.top + 66,
       child: IgnorePointer(
         child: ValueListenableBuilder<MobileOutputSignal?>(
@@ -97,8 +97,15 @@ class MobileOutputBadge extends StatelessWidget {
               reverseDuration: const Duration(milliseconds: 520),
               switchInCurve: Curves.easeInOutCubic,
               switchOutCurve: Curves.easeInOutCubic,
+              transitionBuilder: (child, animation) => SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(-1.4, 0),
+                  end: Offset.zero,
+                ).animate(animation),
+                child: FadeTransition(opacity: animation, child: child),
+              ),
               layoutBuilder: (current, previous) => Stack(
-                alignment: Alignment.topRight,
+                alignment: Alignment.topLeft,
                 children: [
                   // Fade the outgoing label when clearing. On HDR/Dolby
                   // handoffs, never lay the two badges over each other.
@@ -130,12 +137,12 @@ class _OutputLabel extends StatelessWidget {
         border: Border.all(color: const Color(0x26ffffff)),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         child: Text(
           dolby ? '杜比视界' : 'HDR',
           style: TextStyle(
             color: dolby ? const Color(0xffe2d8ff) : const Color(0xffffe0a5),
-            fontSize: 12,
+            fontSize: 16,
             fontWeight: FontWeight.w700,
             letterSpacing: dolby ? .2 : 1,
           ),

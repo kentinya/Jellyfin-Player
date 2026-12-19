@@ -31,6 +31,11 @@ class MobileDolbyQuality {
   bool get _live => current() && !_lost && _close == null;
 
   String? outputTransfer;
+  String failure = '未取得画质渲染窗口';
+
+  /// The player error stream also carries audio and transient codec logs.
+  static bool abortOnPlayerError({required bool networkFailure}) =>
+      networkFailure;
 
   Future<bool> start(
     MobileHdrFormat input,
@@ -58,7 +63,10 @@ class MobileDolbyQuality {
         final acquired = await channel.invokeMethod<Object?>('acquireMpvPq', {
           'handle': handle, 'modes': displayModes, 'gpuNext': gpuNext,
         }).timeout(const Duration(milliseconds: 450));
-        if (acquired == false) return false;
+        if (acquired == false) {
+          failure = '系统显示窗口或 gpu-next 初始化失败';
+          return false;
+        }
         if (acquired is String && displayModes.contains(acquired)) {
           final hdrOutput = acquired != 'sdr';
           outputTransfer = acquired;
@@ -77,12 +85,15 @@ class MobileDolbyQuality {
           };
           for (final setting in settings.entries) {
             if (!_live) return false;
+            failure = '画质参数设置失败（${setting.key}）';
             _saved[setting.key] = await read(setting.key);
             await write(setting.key, setting.value);
           }
           if (!_live) return false;
           _opened = true;
+          failure = '未能打开原片';
           await open();
+          failure = '未收到解码状态';
           final frames = Stopwatch()..start();
           while (_live && frames.elapsed < const Duration(seconds: 6)) {
             final state = await Future.wait([
@@ -102,6 +113,14 @@ class MobileDolbyQuality {
                     directDecode: directDecode)
                 : acceptsFrame(input, '${state[0]}', '${state[1]}',
                     '${state[2]}', '${state[3]}');
+            final decoder = '${state[1]}'.trim();
+            final expected = directDecode ? 'mediacodec' : 'mediacodec-copy';
+            final pixel = '${state[3]}'.trim();
+            failure = decoder != expected || pixel.isEmpty
+                ? '未取得 $expected 的视频帧'
+                : state[5] != true
+                    ? '硬解已出帧，GPU 未提交画面'
+                    : 'GPU 已出画，未通过片源色彩检查';
             if (_live && state[5] == true && processed) {
               await write('mute', _saved['mute'] ?? 'no');
               return _live;

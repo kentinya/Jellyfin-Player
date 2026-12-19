@@ -255,6 +255,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   bool _dolbyQualityReady = false;
   bool _dolbyQualityAttempt = false;
   MobileDolbyQuality? _dolbyQuality;
+  String? _qualityStartupFailure;
   bool get _mpvPqReady => _mpvPqRequested && _nativeActive && !_nativeFailed;
   bool _nativeFailed = false, _nativeNetworkFailure = false;
   bool _videoFullscreen = false, _waitingToReplaceNative = false;
@@ -1129,8 +1130,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return;
     }
     if (_nativeVisible && !_nativeActive && _nativeOpening != null) {
-      _nativeNetworkFailure |= MobileStartupRecovery.networkFailure(message);
-      _nativeFailed = true;
+      final networkFailure = MobileStartupRecovery.networkFailure(message);
+      _nativeNetworkFailure |= networkFailure;
+      if (!_dolbyQualityAttempt ||
+          MobileDolbyQuality.abortOnPlayerError(networkFailure: networkFailure)) {
+        _nativeFailed = true;
+      }
       return;
     }
     if (MobileNetworkRecovery.transientFailure(message) &&
@@ -1633,8 +1638,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       final ready = await _nativeOpening!;
       if (!mounted || _leaving) return;
       if (!ready) {
-        throw const JellyfinApiException(
-            'Vidzer 未完成指定硬解模式、色彩还原或显示输出。未自动切换。');
+        throw JellyfinApiException(_qualityStartupFailure ??
+            '无法启动 Vidzer 画质处理。未自动切换。');
       }
       await _finishOpening(source);
       return;
@@ -1833,6 +1838,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<bool> _tryDolbyQuality(MobileVideoSource original,
       {bool gpuNext = false, bool applyFilters = true,
        bool directDecode = false}) async {
+    _qualityStartupFailure = null;
     final base = mobileDolbyCompatibleBase(original.hdrRoute?.source) ??
         original.hdrRoute?.output ?? MobileHdrFormat.sdrBase;
     final engine = _playback.native;
@@ -1933,6 +1939,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
       return true;
     }
+    _qualityStartupFailure = _nativeNetworkFailure
+        ? '画质处理无法读取当前片源。未自动切换。'
+        : '${quality.failure}。未自动切换。';
     final detached = await quality.close();
     if (!mounted || _leaving) return false;
     _source = original;

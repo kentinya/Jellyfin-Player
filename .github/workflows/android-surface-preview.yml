@@ -1,4 +1,4 @@
-name: Android Vidzer Preview 33
+name: Android Vidzer Preview 34
 on:
   push:
     branches: [verify/android-hdr-compat]
@@ -118,7 +118,7 @@ jobs:
             unset ANDROID_KEYSTORE_BASE64
           fi
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=APP_VERSION="$version (Vidzer Preview 33)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
+            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=APP_VERSION="$version (Vidzer Preview 34)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
               break
             fi
             if [[ "$attempt" = 3 ]] || ! grep -qiE 'status code 429|HTTP 429|Too Many Requests' "$RUNNER_TEMP/vidzer-apk-build.log"; then
@@ -132,7 +132,7 @@ jobs:
             --expected-sha256 "$expected" --version "$version" --version-code "$version_code" \
             --package app.jellyfincinema.jellyfin_cinema_mobile.surfacepreview
           mkdir -p build/android-release
-          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Vidzer-Preview-33.apk"
+          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Vidzer-Preview-34.apk"
           (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
       - name: Verify APK and native libraries
         env:
@@ -179,6 +179,23 @@ jobs:
           if [ "$APK_MODE" = debug ]; then
             sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
           fi
+      - name: Verify native decoder Java entry points survived R8
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          analyzer="$(find "$sdk/cmdline-tools" -type f -path '*/bin/apkanalyzer' -print -quit)"
+          test -n "$analyzer"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          check_method() {
+            local class="$1" sig="$2" dex
+            dex="$("$analyzer" dex code --class "$class" "$apk")"
+            if ! grep -F '.method ' <<< "$dex" | grep -F " $sig" > /dev/null; then
+              echo "Missing Java entry point: $class.$sig"
+              return 1
+            fi
+          }
+          check_method androidx.media3.extractor.FlacStreamMetadata '<init>(IIIIIIIJLjava/util/ArrayList;Ljava/util/ArrayList;)V'
+          check_method androidx.media3.extractor.metadata.flac.PictureFrame '<init>(ILjava/lang/String;Ljava/lang/String;IIII[B)V'
+          check_method androidx.media3.decoder.SimpleDecoderOutputBuffer 'init(JI)Ljava/nio/ByteBuffer;'
       - name: Hash APK and corresponding source separately
         run: |
           cd build/android-release
@@ -187,7 +204,7 @@ jobs:
           du -mh -- *.apk *-Source.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-33
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-34
           path: |
             mobile/build/android-release/*.apk
             mobile/build/android-release/SHA256SUMS-Android.txt
@@ -196,7 +213,7 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-33-Sources
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-34-Sources
           path: |
             mobile/build/android-release/*-Source.tar.gz
             mobile/build/android-release/SHA256SUMS-Sources.txt

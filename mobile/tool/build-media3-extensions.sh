@@ -64,6 +64,37 @@ clone_pinned "$a/jni/dav1d" videolan/dav1d 1.5.4 54706fc6bc0cdecab7e9593974a4039
 cp "$a/jni/build_dav1d.sh" "$a/jni/build_dav1d_arm64.sh"
 sed -i 's/^for android_abi in .*; do$/for android_abi in arm64-v8a; do/' "$a/jni/build_dav1d_arm64.sh"
 (cd "$a/jni"; bash ./build_dav1d_arm64.sh "$a" "$ndk" linux-x86_64)
+# Media3 Surface's 8-bit output is YV12. Preserve full-frame chroma
+# for AV1 I422/I444 by subsampling, rather than copying a corner.
+cp "$root/tool/media3_dav1d_chroma.h" "$a/jni/"
+python3 - "$a/jni/dav1d_jni.cc" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+src = path.read_text()
+include = '#include "dav1d/picture.h"'
+assert src.count(include) == 1
+src = src.replace(include, include + '\n#include "media3_dav1d_chroma.h"')
+start = src.index('void RenderFrame8Bit(')
+anchor = '  } else {\n    // V plane\n'
+at = src.index(anchor, start)
+assert at < src.index('}  // namespace', start)
+branch = """  } else if (dav1d_picture->p.layout == DAV1D_PIXEL_LAYOUT_I422 ||
+             dav1d_picture->p.layout == DAV1D_PIXEL_LAYOUT_I444) {
+    const bool full_width = dav1d_picture->p.layout == DAV1D_PIXEL_LAYOUT_I444;
+    cinema::ChromaTo420(
+        reinterpret_cast<const uint8_t*>(dav1d_picture->data[kPlaneV]),
+        dav1d_picture->stride[kPlaneU], v_dest_ptr, native_window_buffer_uv_stride,
+        y_copy_width, y_copy_height, full_width);
+    cinema::ChromaTo420(
+        reinterpret_cast<const uint8_t*>(dav1d_picture->data[kPlaneU]),
+        dav1d_picture->stride[kPlaneU], u_dest_ptr, native_window_buffer_uv_stride,
+        y_copy_width, y_copy_height, full_width);
+"""
+path.write_text(src[:at] + branch + src[at:])
+PY
+c++ -std=c++17 -Wall -Wextra -Werror "$root/tool/media3_dav1d_chroma_test.cc" \
+  -o "$work/bin/media3_dav1d_chroma_test"
+"$work/bin/media3_dav1d_chroma_test"
 cmake_jni "$a/jni" dav1dJNI
 copy_notices "$a/jni/cpu_features" cpu_features
 copy_notices "$a/jni/dav1d" dav1d
@@ -117,7 +148,7 @@ copy_notices "$iamf" IAMF
 bundle="$work/source-bundle"
 mkdir -p "$bundle" "$root/build/android-release"
 cp "$versions" "$bundle/"
-cp "$root/tool/build-media3-extensions.sh" "$bundle/"
+cp "$root/tool/"{build-media3-extensions.sh,media3_dav1d_chroma.h,media3_dav1d_chroma_test.cc} "$bundle/"
 for x in "$media" "$a/jni/cpu_features" "$a/jni/dav1d" "$v/jni/libvpx" \
          "$f/jni/libflac" "$o/jni/libopus" "$work/src/jsyn" "$iamf"; do
   git -C "$x" archive --format=tar.gz --prefix="$(basename "$x")/" \

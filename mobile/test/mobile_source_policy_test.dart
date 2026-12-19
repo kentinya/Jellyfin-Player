@@ -373,16 +373,13 @@ void main() {
     final requests = <Map<String, dynamic>>[];
     final api = _negotiator(requests, (body) {
       final profile = body['DeviceProfile'] as Map;
-      final av1 = (profile['CodecProfiles'] as List).whereType<Map>()
-          .singleWhere((entry) => entry['Codec'] == 'av1');
-      final depth = (av1['Conditions'] as List).whereType<Map>().singleWhere(
-          (entry) => entry['Property'] == 'VideoBitDepth');
-      expect(depth['Value'], '10');
+      expect(profile['CodecProfiles'], isEmpty);
+      expect(profile['DirectPlayProfiles'][0]['VideoCodec'], isEmpty);
       return [{
         'Id': 'high-vorbis',
         'Container': 'mkv',
         'Bitrate': 89470000,
-        'SupportsDirectPlay': depth['IsRequired'] == false,
+        'SupportsDirectPlay': true,
         'MediaStreams': [
           {'Type': 'Video', 'Codec': 'av1', 'Profile': 'High',
             'Width': 3840, 'Height': 2160, 'RealFrameRate': 50,

@@ -1027,10 +1027,16 @@ class JellyfinApi {
       if (id == null || id.isEmpty) return null;
       final tracks = (exact['MediaStreams'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>().toList();
-      final localSubtitles = preferLocalSubtitles && subtitleStreamIndex == null &&
-          tracks.any((track) => track['Type'] == 'Subtitle');
       final scoped = await scopedOriginalProfile?.call(
           tracks.map(MediaTrackInfo.fromJson).toList());
+      final hasEmbeddedSubtitle = tracks.any((track) => track['Type'] == 'Subtitle');
+      final hasDefaultSubtitle = ((_asInt(exact['DefaultSubtitleStreamIndex']) ?? -1) >= 0) ||
+          tracks.any((track) => track['Type'] == 'Subtitle' &&
+              (track['IsDefault'] == true || track['IsForced'] == true));
+      // The scoped retry replaces the old default-subtitle retry, so retain
+      // its no-burn behavior without overriding an explicit track selection.
+      final localSubtitles = subtitleStreamIndex == null && hasEmbeddedSubtitle &&
+          (preferLocalSubtitles || (scoped != null && hasDefaultSubtitle));
       if (!localSubtitles && scoped == null) return null;
       didExactRetry = true;
       try {

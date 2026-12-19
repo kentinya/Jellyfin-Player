@@ -41,6 +41,7 @@ void main() {
       ('android-surface-size', '1280x720'),
       ('wid', '53'),
       ('hwdec', 'mediacodec'),
+      ('vid', 'auto'),
       ('hwdec-codecs', 'hevc'),
       ('vo', 'mediacodec_embed'),
     ]);

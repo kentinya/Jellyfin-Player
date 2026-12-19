@@ -52,6 +52,7 @@ class MobileDolbyQuality {
     bool allow8BitDolby = false,
     bool trustDolbyFrameMetadata = false,
     bool manualSoftware = false,
+    bool preferDav1d = false,
     bool directDecode = false,
   }) async {
     if (!gpuNext && !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
@@ -86,6 +87,8 @@ class MobileDolbyQuality {
             'options/hwdec': manualSoftware ? 'no' :
                 directDecode ? 'mediacodec' : 'mediacodec-copy',
             'options/hwdec-software-fallback': 'no',
+            if (manualSoftware && preferDav1d)
+              'options/vd': 'lavc:libdav1d',
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
             'options/target-trc': hdrOutput ? acquired : 'srgb',
             'options/target-peak': hdrOutput ? '1000' : '100',
@@ -157,6 +160,23 @@ class MobileDolbyQuality {
             }
             await Future<void>.delayed(const Duration(milliseconds: 90));
           }
+          if (_live && manualSoftware) {
+            final detail = await Future.wait([
+              read('hwdec-current'),
+              read('core-idle'),
+              read('paused-for-cache'),
+              read('demuxer-cache-time'),
+              read('video-params/pixelformat'),
+              read('video-out-params/pixelformat'),
+            ]);
+            if (_live) {
+              final values = detail.map(startupStateValue).toList();
+              failure += '\n硬解 ${values[0]} · 空闲 ${values[1]}'
+                  ' · 缓冲暂停 ${values[2]} · 缓存秒数 ${values[3]}'
+                  '\n解码像素 ${values[4]} · 输出像素 ${values[5]}';
+              if (preferDav1d) failure += ' · 选用 dav1d';
+            }
+          }
           return false;
         }
         await Future<void>.delayed(const Duration(milliseconds: 90));
@@ -165,6 +185,11 @@ class MobileDolbyQuality {
       // Caller restores the original playback path after the renderer closes.
     }
     return false;
+  }
+
+  static String startupStateValue(String raw) {
+    final value = raw.trim();
+    return RegExp(r'^[A-Za-z0-9_.+-]{1,24}$').hasMatch(value) ? value : '未报告';
   }
 
   static bool acceptsProcessedFrame(

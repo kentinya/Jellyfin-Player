@@ -2066,6 +2066,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final displayModes = mobileProcessedDisplayModes(
       source.hdrRoute?.source, source.plan.isHdr, displays);
     final videoTrack = source.plan.videoTrack;
+    var preferDav1d = false;
+    if (manualSoftware && videoTrack != null &&
+        MobileSoftwareVideo.codec(videoTrack) == 'av1') {
+      try {
+        preferDav1d = MobileSoftwareVideo.hasDav1d(
+          await engine.getProperty('decoder-list', waitForInitialization: false)
+              .timeout(const Duration(milliseconds: 450)),
+        );
+      } catch (_) {
+        // Keep mpv's default selection when the exact decoder is unreported.
+      }
+    }
     final dolbyProfile = videoTrack?.isDolbyVision == true
         ? videoTrack?.dolbyVisionProfile : null;
     final handle = await _playback.primary.handle;
@@ -2129,6 +2141,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           MobileHdrSourceKind.dv5, MobileHdrSourceKind.dv81,
         }.contains(source.hdrRoute?.source),
         manualSoftware: manualSoftware,
+        preferDav1d: preferDav1d,
         directDecode: mobileVidzerUsesDirectDecode(
           source.hdrRoute?.source, requested: directDecode,
         ));

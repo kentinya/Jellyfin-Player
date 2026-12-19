@@ -38,6 +38,17 @@ class MobileSoftwareVideo {
     'mpeg4': {'mpeg4'},
   };
 
+  static bool hasDav1d(String raw) {
+    if (raw.isEmpty || raw.length > 1024 * 1024) return false;
+    try {
+      final rows = jsonDecode(raw);
+      return rows is List && rows.whereType<Map>().any((entry) =>
+          entry['codec'] == 'av1' && entry['driver'] == 'libdav1d');
+    } on FormatException {
+      return false;
+    }
+  }
+
   static Set<String> _parse(String raw) {
     if (raw.isEmpty || raw.length > 1024 * 1024) return const {};
     try {

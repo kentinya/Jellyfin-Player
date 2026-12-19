@@ -105,6 +105,14 @@ JellyfinApi _api(
           savedUsername: 'owner');
 
 void main() {
+  test('explicit dav1d selection requires the real software decoder', () {
+    expect(MobileSoftwareVideo.hasDav1d(_inventory), isTrue);
+    expect(MobileSoftwareVideo.hasDav1d(
+      '[{"codec":"av1","driver":"av1_mediacodec"}]',
+    ), isFalse);
+    expect(MobileSoftwareVideo.hasDav1d('invalid'), isFalse);
+  });
+
   test('software negotiation includes fallback codecs without changing inventory', () {
     final first = MobileSoftwareVideo.fromInventory(
       '[{"codec":"h264","driver":"h264"}]',

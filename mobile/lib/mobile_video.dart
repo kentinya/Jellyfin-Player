@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/video_delivery.dart';
 import 'package:jellyfin_universal_player/playback_reporter.dart';
 import 'package:jellyfin_universal_player/track_labels.dart';
 import 'package:jellyfin_universal_player/video_playback_reporting.dart';

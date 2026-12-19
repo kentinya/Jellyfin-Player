@@ -140,11 +140,12 @@ void main() {
     expect(operations.where((item) => item == 'release'), hasLength(1));
   });
 
-  test('P5 starts on GPU output without optional color or decoder metadata',
+  test('P5 starts with GPU output and Dolby data, without optional probes',
       () async {
     properties.addAll({
       'current-vo': 'gpu-next',
       'hwdec-current': '',
+      'video-out-params/colormatrix': 'dolbyvision',
     });
     final p5 = session(dolby5ToSdr: true);
     decoded = false; // even before the independent Media Kit event
@@ -165,12 +166,33 @@ void main() {
           'read:video-out-params/w',
           'mute=no',
         ]));
-    expect(
-      operations,
-      isNot(contains('read:current-tracks/video/dolby-vision-profile')),
-    );
+    for (final probe in [
+      'hwdec-current',
+      'current-tracks/video/dolby-vision-profile',
+      'video-target-params/gamma',
+      'video-target-params/primaries',
+    ]) {
+      expect(operations, isNot(contains('read:$probe')));
+    }
     expect(await p5.detach(), isTrue);
   });
+
+  for (final matrix in ['', 'bt.2020-ncl']) {
+    test('P5 GPU output without Dolby frame data stays covered ($matrix)',
+        () async {
+      properties.addAll({
+        'current-vo': 'gpu-next',
+        'video-out-params/w': '3840',
+        'video-out-params/colormatrix': matrix,
+        'current-tracks/video/dolby-vision-profile': '5',
+      });
+      final p5 = session(dolby5ToSdr: true);
+      expect(await p5.start(() async {}), isFalse);
+      expect(p5.dolby5Failure, MobileDolby5Failure.metadata);
+      expect(properties['mute'], 'yes');
+      expect(await p5.detach(), isTrue);
+    });
+  }
 
   test('a decoded P5 frame without GPU output cannot unmute', () async {
     properties.addAll({

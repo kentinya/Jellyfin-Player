@@ -96,6 +96,7 @@ enum MobileDolby5Failure {
   decoder('未取得有效解码帧'),
   presentation('已解码，但 GPU 未收到画面'),
   renderer('GPU 渲染未就绪'),
+  metadata('解码帧缺少杜比色彩数据'),
   none('');
 
   const MobileDolby5Failure(this.label);
@@ -248,8 +249,13 @@ class MobileNativeHdrSession {
       dolby5Failure = MobileDolby5Failure.renderer;
       return false;
     }
-    // SDR output was requested when configuring gpu-next. Optional decoder,
-    // metadata and target probes must not veto a working video output.
+    // Use the GPU's current frame matrix, not the file's advertised profile.
+    // A native decoder name or optional target color readout is not a gate.
+    final matrix = await property('video-out-params/colormatrix');
+    if (matrix.trim().toLowerCase() != 'dolbyvision') {
+      dolby5Failure = MobileDolby5Failure.metadata;
+      return false;
+    }
     dolby5Failure = MobileDolby5Failure.none;
     return true;
   }

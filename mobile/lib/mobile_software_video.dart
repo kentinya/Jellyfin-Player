@@ -19,6 +19,11 @@ class MobileSoftwareVideo {
 
   bool acceptsManual(MediaTrackInfo track) => codecs.contains(codec(track));
 
+  /// Use both inventories when negotiating an original that can be retried
+  /// on a second local software engine; this does not select that engine.
+  MobileSoftwareVideo withFallback(MobileSoftwareVideo fallback) =>
+      MobileSoftwareVideo._manual(Set.unmodifiable({...codecs, ...fallback.codecs}));
+
   final Set<String> codecs;
   static const _channel = MethodChannel(
     'app.jellyfincinema/android_video_capabilities',

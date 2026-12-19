@@ -105,6 +105,20 @@ JellyfinApi _api(
           savedUsername: 'owner');
 
 void main() {
+  test('software negotiation includes fallback codecs without changing inventory', () {
+    final first = MobileSoftwareVideo.fromInventory(
+      '[{"codec":"h264","driver":"h264"}]',
+      cores: 1, totalBytes: 0, lowRam: true,
+    );
+    final fallback = MobileSoftwareVideo.fromInventory(
+      '[{"codec":"hevc","driver":"hevc"},{"codec":"vp9","driver":"vp9"}]',
+      cores: 1, totalBytes: 0, lowRam: true,
+    );
+    expect(first.withFallback(fallback).codecs, {'h264', 'hevc', 'vp9'});
+    expect(first.codecs, {'h264'});
+    expect(fallback.codecs, {'hevc', 'vp9'});
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('manual software has no size veto and no server conversion', () async {
     final request = <Map<String, dynamic>>[];

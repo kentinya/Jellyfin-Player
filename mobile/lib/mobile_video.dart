@@ -1596,6 +1596,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           : Future.value(const MobileSoftwareVideo.disabled()),
     ).wait;
     if (!mounted || _leaving) return;
+    final originalSoftware = media3Software && !settings.sdrToHdr
+        ? availableSoftware.withFallback(vidzerSoftware)
+        : availableSoftware;
     final hasVidzerAv1Decoder =
         (mpvSoftware ? availableSoftware : vidzerSoftware).codecs.contains('av1');
     List<PlaybackPlan> metadata = const [];
@@ -1610,7 +1613,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       widget.item,
       mode: MobileSourceMode.originalOnly,
       audio: caps ?? audio,
-      software: availableSoftware,
+      software: originalSoftware,
       allowLocalHdrToneMap: _allowSdrToneMap && !media3Software,
       allowMedia3TrueHd: (caps ?? audio).media3 && media3TrueHd,
       allowNativeDolby: allowNativeDolby && !software && !filterWithMpv && !forceLocalP5,
@@ -1756,11 +1759,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (ready != DolbyStartup.ready) {
         await _useMpvAfterDolby();
         if (!mounted || _leaving) return;
-        final tryVidzerAv1 = ready == DolbyStartup.unsupported &&
-            _vidzerRouting && hasVidzerAv1Decoder &&
+        final video = source.plan.videoTrack;
+        final tryVidzerSoftware = ready == DolbyStartup.unsupported &&
+            _vidzerRouting &&
             outputPath == MobileVideoOutputPath.directSurface &&
-            source.plan.tracks.any((track) => MobileSoftwareVideo.codec(track) == 'av1');
-        if (tryVidzerAv1) {
+            video != null && vidzerSoftware.acceptsManual(video);
+        if (tryVidzerSoftware) {
           _nativeOpening = _tryDolbyQuality(source, gpuNext: true,
               applyFilters: false, manualSoftware: true);
           final vidzerReady = await _nativeOpening!;
@@ -1770,7 +1774,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             return;
           }
           throw JellyfinApiException(
-              _qualityStartupFailure ?? '两个内核都未取得 AV1 软解画面。');
+              _qualityStartupFailure ?? '两个内核都未取得软解画面。');
         }
         throw JellyfinApiException(switch (ready) {
           DolbyStartup.network || DolbyStartup.sourceRejected =>

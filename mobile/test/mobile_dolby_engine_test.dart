@@ -85,6 +85,45 @@ void main() {
     expect(engine.outputTransfer, 'sdr');
   });
 
+  test('native Dolby startup requires real Dolby, not just a base picture', () async {
+    await engine.dispose();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/av1.mkv',
+        extras: {'dvProfile': 10}));
+    var ready = false;
+    final startup = engine.waitForStartup().then((value) {
+      ready = true;
+      return value;
+    });
+    await event('state', {
+      'surfaceReady': true, 'audioReady': true, 'dolby': false,
+    });
+    expect(ready, isFalse);
+    await event('state', {
+      'surfaceReady': true, 'audioReady': true, 'dolby': true,
+    });
+    expect(await startup, DolbyStartup.ready);
+  });
+
+  test('strict silent playback can accept a proven picture at EOF', () async {
+    await engine.dispose();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/one-frame.mp4'));
+    var ready = false;
+    final startup = engine.waitForStartup().then((value) {
+      ready = true;
+      return value;
+    });
+    await event('state', {
+      'completed': true, 'surfaceReady': false, 'audioReady': true,
+    });
+    expect(ready, isFalse);
+    await event('state', {
+      'completed': true, 'surfaceReady': true, 'audioReady': true,
+    });
+    expect(await startup, DolbyStartup.ready);
+  });
+
   test('P7 HEVC base is negotiated separately from P8.1 TrueHD', () async {
     await engine.dispose();
     calls.clear();

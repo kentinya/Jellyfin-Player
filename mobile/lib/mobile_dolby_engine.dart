@@ -92,6 +92,7 @@ class MobileDolbyEngine extends PlatformPlayer {
   bool? actualVideoHardware;
   bool videoDecoderFailed = false;
   bool _expectHdr10Base = false;
+  bool _expectNativeDolby = false;
   bool recovering = false;
   DolbyStartup? terminalFailure;
   Set<String> secondarySubtitleIds = const {};
@@ -252,7 +253,7 @@ class MobileDolbyEngine extends PlatformPlayer {
     final firstPicture = _expectHdr10Base
         ? hdr10BaseConfirmed && (!strictSurface || data['surfaceReady'] == true)
         : strictSurface
-            ? data['surfaceReady'] == true
+            ? data['surfaceReady'] == true && (!_expectNativeDolby || dolbyDecoderConfirmed)
             : dolbyDecoderConfirmed;
     if (firstPicture && data['audioReady'] == true && !recovering) {
       _settle(DolbyStartup.ready);
@@ -276,6 +277,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       throw UnsupportedError('Expected one Dolby Vision source.');
     }
     _expectHdr10Base = playable.extras?['hdr10Base'] == true;
+    _expectNativeDolby = playable.extras?['dvProfile'] is int && !_expectHdr10Base;
     return _invoke('open', {
       'uri': playable.uri,
       'headers': playable.httpHeaders ?? const <String, String>{},

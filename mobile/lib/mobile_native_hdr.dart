@@ -171,7 +171,7 @@ class MobileNativeHdrSession {
       final options = pq
           ? mpvPictureToHdrOptions(surface, pictureOptions, manualSoftware: manualSoftware)
           : nativeHdrOptions(surface, codec: codec);
-      if (pq) _savedVideoTrack = (await read('options/vid')).trim();
+      _savedVideoTrack = (await read('options/vid')).trim();
       for (final (key, value) in options) {
         if (!_live) return false;
         await write(key, value);
@@ -185,8 +185,8 @@ class MobileNativeHdrSession {
               true) {
         return false;
       }
-      if (pq && ((await read('options/vid')).trim() != 'auto' ||
-          (manualSoftware && (await read('options/hwdec')).trim() != 'no'))) {
+      if ((await read('options/vid')).trim() != 'auto' ||
+          (pq && manualSoftware && (await read('options/hwdec')).trim() != 'no')) {
         return false;
       }
       await write('mute', 'yes');

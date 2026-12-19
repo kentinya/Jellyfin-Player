@@ -179,8 +179,9 @@ private class DolbyMediaSurface(
                 if (softwareVideo && mime.startsWith("video/")) {
                     candidates.filter { it.softwareOnly && !it.hardwareAccelerated }
                 } else if (strictSurface && mime.startsWith("video/")) {
-                    // Choose exactly one hardware decoder. For a Dolby stream
-                    // use only the admitted profile, never a Dolby substitute.
+                    // Pass qualified hardware candidates to Media3 so it can
+                    // sort them against the actual video format. A Dolby
+                    // decoder still has to advertise the admitted profile.
                     candidates.asSequence().filter { codec ->
                         codec.hardwareAccelerated &&
                             (!expectHdr10Base || mime != MimeTypes.VIDEO_H265 ||
@@ -188,7 +189,7 @@ private class DolbyMediaSurface(
                             (mime != MimeTypes.VIDEO_DOLBY_VISION ||
                                 (expectedProfile != null &&
                                     codec.profileLevels.any { it.profile == expectedProfile }))
-                    }.take(1).toList()
+                    }.toList()
                 } else if (expectBaseTrueHd && mime == MimeTypes.AUDIO_TRUEHD) {
                     // This route is only admitted after checking the FFmpeg
                     // extension. Use its PCM output rather than bitstream.
@@ -408,7 +409,7 @@ private class DolbyMediaSurface(
                 publish()
             }
             override fun onTracksChanged(tracks: Tracks) {
-                if (strictSurface && !softwareVideo && !videoUnsupportedSent) {
+                if (strictSurface && !videoUnsupportedSent) {
                     val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
                     if (videoGroups.isNotEmpty() && videoGroups.none { it.isSupported }) {
                         videoUnsupportedSent = true
@@ -449,7 +450,7 @@ private class DolbyMediaSurface(
                     (error.rendererFormat?.sampleMimeType?.startsWith("audio/") == true ||
                         error.rendererName?.contains("AudioRenderer") == true)) {
                     if (preserveOriginalTracks) {
-                        if (!tryAlternateAudio(error.rendererFormat) &&
+                        if (!retryPcmOutput() && !tryAlternateAudio(error.rendererFormat) &&
                             !keepOriginalWithoutTrack(C.TRACK_TYPE_AUDIO, true)) reportAudioFailure()
                     } else if (strictSurface ||
                         (!retryPcmOutput() && !tryAlternateAudio(error.rendererFormat))) reportAudioFailure()
@@ -538,6 +539,7 @@ private class DolbyMediaSurface(
                             5 -> CodecProfileLevel.DolbyVisionProfileDvheStn
                             7 -> CodecProfileLevel.DolbyVisionProfileDvheDtb
                             8 -> CodecProfileLevel.DolbyVisionProfileDvheSt
+                            10 -> CodecProfileLevel.DolbyVisionProfileDvav110
                             null -> if (strictSurface) null else error("Unverified Dolby Vision profile")
                             else -> error("Unverified Dolby Vision profile")
                         }
@@ -1045,7 +1047,10 @@ private class DolbyMediaSurface(
                 it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_AAC }
         val audioReady = serverAacSelected &&
             (!expectBaseTrueHd || unmutedOnce || trueHdPcmWritten || manualAudioOff) &&
-            player.playbackState == Player.STATE_READY && !audioFailureSent &&
+            (player.playbackState == Player.STATE_READY ||
+                (player.playbackState == Player.STATE_ENDED && firstFrame &&
+                    !hasAudio && !expectServerAudioOnly && !expectBaseTrueHd)) &&
+            !audioFailureSent &&
             (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })
         if (recoverPosition != null && !repreparePending && (shownDolby || shownHdr10Base) && audioReady) {
             cancelRecovery()

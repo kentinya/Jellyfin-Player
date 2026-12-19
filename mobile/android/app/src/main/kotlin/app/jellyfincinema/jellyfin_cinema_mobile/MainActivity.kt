@@ -325,7 +325,7 @@ class MainActivity : FlutterActivity() {
                                 codec == "hevc" && profile == "sdr" && bitDepth == 8 -> "main"
                                 codec == "hevc" && profile == "sdr" && bitDepth == 10 -> "main 10"
                                 codec == "hevc" && profile in setOf("hdr10", "hdr10plus", "hlg", "dv5", "dv7", "dv8") -> "hevc-$profile"
-                                codec == "av1" && profile in setOf("hdr10", "hdr10plus", "hlg") -> "av1-$profile"
+                                codec == "av1" && profile in setOf("hdr10", "hdr10plus", "hlg", "dv10") -> "av1-$profile"
                                 codec == "vp9" && profile in setOf("hdr10", "hlg") -> "vp9-$profile"
                                 else -> null
                             }
@@ -383,6 +383,7 @@ class MainActivity : FlutterActivity() {
             "vp9-8" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile0
             "vp9-10" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile2
             "vp9-hdr10", "vp9-hlg" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile2HDR
+            "av1-dv10" -> MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION to MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvav110
             "av1-8" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain8
             "av1-10", "av1-hlg" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10
             "av1-hdr10" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10

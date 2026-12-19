@@ -207,6 +207,66 @@ Map<String, Object?> _hdr({String range = 'HDR10', String? serverPath}) => {
     };
 
 void main() {
+  test('P10 compatible bases depend on compatibility metadata, not PQ alone', () {
+    MediaTrackInfo track(int? compatibility, String range, String transfer) =>
+        MediaTrackInfo(type: 'Video', codec: 'av1', profile: 'Main',
+          bitDepth: 10, width: 3840, height: 1920, frameRate: 23.976,
+          dolbyVisionProfile: 10, dvBlSignalCompatibilityId: compatibility,
+          videoRangeType: range, colorTransfer: transfer, colorPrimaries: 'bt2020');
+    final nativeOnly = hdrSourceKind(track(0, 'DOVI', 'smpte2084'));
+    expect(nativeOnly, MobileHdrSourceKind.dv100);
+    expect(hdrOutputOrder(nativeOnly), [MobileHdrFormat.dolby10]);
+    expect(mobileAv1Dolby10Base(hdrSourceKind(track(1, 'DOVI', 'smpte2084'))),
+        MobileHdrFormat.hdr10);
+    expect(mobileAv1Dolby10Base(hdrSourceKind(track(null, 'DOVIWithHLG', 'arib-std-b67'))),
+        MobileHdrFormat.hlg);
+    expect(hdrSourceKind(track(4, 'DOVIWithHDR10', 'smpte2084')), isNull);
+    expect(hdrSourceKind(track(9, 'DOVI', 'smpte2084')), isNull);
+  });
+
+  test('P10 reoffers only the compatible edition after NoCompatibleStream', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      requests.add(body);
+      final first = requests.length == 1;
+      final source = {
+        'Id': 'compatible-av1', 'Container': 'mkv',
+        'SupportsDirectPlay': !first,
+        'MediaStreams': [
+          {'Type': 'Video', 'Codec': 'av1', 'Profile': 'Main', 'BitDepth': 10,
+            'Width': 3840, 'Height': 1920, 'AverageFrameRate': 23.976,
+            'VideoRangeType': 'DOVI',
+            'ColorTransfer': 'smpte2084', 'ColorPrimaries': 'bt2020',
+            'DvProfile': 10, 'DvBlSignalCompatibilityId': 1},
+          {'Type': 'Audio', 'Codec': 'aac', 'Index': 2},
+        ],
+      };
+      return http.Response(jsonEncode({
+        if (first) 'ErrorCode': 'NoCompatibleStream',
+        'MediaSources': [source],
+      }), 200, headers: {'content-type': 'application/json'});
+    }))..restoreSession(serverUrl: 'https://example.test/jf',
+         savedToken: 'demo', savedUserId: 'viewer', savedUsername: 'viewer');
+    addTearDown(api.dispose);
+    final source = await negotiateMobileSource(api, _movie,
+        mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+        capabilities: _Caps({}), extraVideo: const _ExtraCaps({}),
+        extendedHdr: const _Hdr10Output(),
+        mediaSourceId: 'compatible-av1', audioStreamIndex: 2);
+    expect(requests, hasLength(2));
+    expect(requests.every((r) => r['EnableTranscoding'] == false), isTrue);
+    expect(requests.last['MediaSourceId'], 'compatible-av1');
+    expect(requests.last['AudioStreamIndex'], 2);
+    final profile = requests.last['DeviceProfile'] as Map;
+    final av1 = (profile['CodecProfiles'] as List).whereType<Map>()
+        .singleWhere((entry) => entry['Codec'] == 'av1');
+    expect((av1['Conditions'] as List).whereType<Map>().singleWhere(
+        (entry) => entry['Property'] == 'VideoRangeType')['Value'], contains('DOVI'));
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.hdrRoute?.output, MobileHdrFormat.hdr10);
+    expect(source.hdrRoute?.baseLayer, isTrue);
+  });
   test('original TS with AAC only does not require a video renderer', () async {
     final requests = <Map<String, dynamic>>[];
     final api = _negotiator(requests, (_) => [{

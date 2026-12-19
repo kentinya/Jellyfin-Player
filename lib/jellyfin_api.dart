@@ -1014,26 +1014,32 @@ class JellyfinApi {
             ),
       ]);
     }
-    Future<List<PlaybackPlan>?> retryWithLocalSubtitles(List<dynamic> sources) async {
-      if (!preferLocalSubtitles || !directPlayOnly || forceVideoTranscode ||
-          serverPathOnly || item.isAudio || subtitleStreamIndex != null ||
-          sources.length != 1) return null;
-      final exact = sources.single;
-      if (exact is! Map<String, dynamic> || exact['RequiresOpening'] == true) return null;
+    bool didExactRetry = false;
+    Future<List<PlaybackPlan>?> retryExactOriginal(List<dynamic> sources) async {
+      if (didExactRetry || !directPlayOnly || forceVideoTranscode ||
+          serverPathOnly || item.isAudio) return null;
+      final eligible = sources.whereType<Map<String, dynamic>>().where(
+          (source) => mediaSourceId == null || source['Id'] == mediaSourceId).toList();
+      if (eligible.length != 1) return null;
+      final exact = eligible.single;
+      if (exact['RequiresOpening'] == true) return null;
       final id = exact['Id']?.toString();
+      if (id == null || id.isEmpty) return null;
       final tracks = (exact['MediaStreams'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>().toList();
-      final hasSubtitle = tracks.any((track) => track['Type'] == 'Subtitle');
-      if (!hasSubtitle || id == null || id.isEmpty ||
-          (mediaSourceId != null && id != mediaSourceId)) return null;
+      final localSubtitles = preferLocalSubtitles && subtitleStreamIndex == null &&
+          tracks.any((track) => track['Type'] == 'Subtitle');
       final scoped = await scopedOriginalProfile?.call(
           tracks.map(MediaTrackInfo.fromJson).toList());
+      if (!localSubtitles && scoped == null) return null;
+      didExactRetry = true;
       try {
         final retry = await negotiateSources(item,
           directPlayOnly: true, startAt: startAt, maxStreamingBitrate: maxStreamingBitrate,
           allowAudioStreamCopy: allowAudioStreamCopy, deviceProfile: scoped ?? deviceProfile,
-          mediaSourceId: id, audioStreamIndex: audioStreamIndex, subtitleStreamIndex: -1,
-          preferLocalSubtitles: true);
+          mediaSourceId: id, audioStreamIndex: audioStreamIndex,
+          subtitleStreamIndex: localSubtitles ? -1 : subtitleStreamIndex,
+          preferLocalSubtitles: localSubtitles);
         return retry.any((plan) => plan.supportsDirectPlay && plan.mediaSourceId == id)
             ? retry : null;
       } on JellyfinNoPlaybackPath {
@@ -1043,7 +1049,7 @@ class JellyfinApi {
 
     if (errorCode != null && errorCode.isNotEmpty) {
       if (directPlayOnly && errorCode == 'NoCompatibleStream') {
-        final retry = await retryWithLocalSubtitles(
+        final retry = await retryExactOriginal(
           result['MediaSources'] as List<dynamic>? ?? const []);
         if (retry != null) return retry;
         throw const JellyfinNoPlaybackPath(noDirectSource);
@@ -1161,7 +1167,7 @@ class JellyfinApi {
         externalSubtitles: subtitles, tracks: trackInfo));
     }
     if (results.every((plan) => !plan.supportsDirectPlay)) {
-      final retry = await retryWithLocalSubtitles(sources);
+      final retry = await retryExactOriginal(sources);
       if (retry != null) return retry;
     }
 
@@ -1169,7 +1175,7 @@ class JellyfinApi {
     // In an original-preferring Android profile, ask once for this exact
     // edition without server-side subtitles. Static still carries all
     // embedded tracks, including PGS, for local selection/composition.
-    if ((preferDirectWithEmbeddedPgs || scopedOriginalProfile != null) &&
+    if (!didExactRetry && (preferDirectWithEmbeddedPgs || scopedOriginalProfile != null) &&
         !forceVideoTranscode && !serverPathOnly &&
         !item.isAudio && audioStreamIndex == null && subtitleStreamIndex == null &&
         sources.length == 1 &&
@@ -1186,7 +1192,7 @@ class JellyfinApi {
           (track['IsDefault'] == true || track['IsForced'] == true ||
               (defaultIndex != null && defaultIndex >= 0 &&
                   _asInt(track['Index']) == defaultIndex)));
-      if (id != null && id.isNotEmpty &&
+      if (id != null && id.isNotEmpty && only['RequiresOpening'] != true &&
           (mediaSourceId == null || mediaSourceId == id)) {
         final scoped = await scopedOriginalProfile?.call(
             tracks.whereType<Map<String, dynamic>>()
@@ -1220,7 +1226,7 @@ class JellyfinApi {
       // even though the client can play the original. Ask once for the
       // same version without server-side subtitles. Never override a
       // requested track or invent a URL Jellyfin did not authorize.
-      if (!preferLocalSubtitles && !item.isAudio &&
+      if (!didExactRetry && !preferLocalSubtitles && !item.isAudio &&
           subtitleStreamIndex == null && audioStreamIndex == null && sources.length == 1) {
         final only = sources.single;
         final id = only['Id']?.toString();

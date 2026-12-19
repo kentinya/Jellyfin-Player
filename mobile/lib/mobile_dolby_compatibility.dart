@@ -6,7 +6,7 @@ MobileHdrFormat? mobileDolbyCompatibleBase(MobileHdrSourceKind? source) =>
       MobileHdrSourceKind.dv7 || MobileHdrSourceKind.dv81 => MobileHdrFormat.hdr10,
       MobileHdrSourceKind.dv82 => MobileHdrFormat.sdrBase,
       MobileHdrSourceKind.dv84 => MobileHdrFormat.hlg,
-      _ => null,
+      _ => mobileAv1Dolby10Base(source),
     };
 
 bool isSameEditionDolbyBase({

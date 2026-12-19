@@ -482,6 +482,8 @@ Future<MobileVideoSource> negotiateMobileSource(
               'av1-hlg',
             }.contains(value),
           ));
+  // Native P10 can be available even if the device exposes no plain AV1 decoder.
+  final canProbeP10 = !sdrCompatibilityOnly && mode != MobileSourceMode.smooth;
   final canProbeVp9 = !sdrCompatibilityOnly &&
       mode != MobileSourceMode.smooth &&
       ((manualSoftware && local.codecs.contains('vp9')) ||
@@ -490,7 +492,7 @@ Future<MobileVideoSource> negotiateMobileSource(
           ));
   final (advertiseHdr10, displays) = await (
     canProbeHdr10 ? hdr10.displaySupportsHdr10() : Future.value(false),
-    canProbeHevc || canProbeAv1 || canProbeVp9
+    canProbeHevc || canProbeAv1 || canProbeVp9 || canProbeP10
         ? extendedHdr.displayTypes()
         : Future.value(const <int>{}),
   ).wait;
@@ -573,13 +575,17 @@ Future<MobileVideoSource> negotiateMobileSource(
           {...audio.codecs, 'truehd'}, media3: audio.media3)
       : audio;
 
-  Map<String, Object?> originalProfile({bool scopedDolby81 = false}) =>
+  Map<String, Object?> originalProfile({
+    bool scopedDolby81 = false,
+    String? scopedAv1Range,
+  }) =>
       androidSourceProfile(
         mode,
         hevcProfiles: {...profiles, ...local.hevcProfiles},
         extraVideoModes: {
           ...extraModes,
           ...local.extraModes,
+          if (scopedAv1Range != null) ...['av1-8', 'av1-10'],
           if (av1HdrRanges.isNotEmpty || allowAv1HighSoftware) 'av1-10',
           if (allowAv1HighSoftware) 'av1-8',
           if (vp9HdrRanges.isNotEmpty) 'vp9-10',
@@ -600,10 +606,33 @@ Future<MobileVideoSource> negotiateMobileSource(
             ),
           if (scopedDolby81) 'DOVI',
         },
-        av1HdrRanges: av1HdrRanges,
+        av1HdrRanges: {
+          ...av1HdrRanges,
+          if (scopedAv1Range != null) scopedAv1Range,
+        },
         allowAv1HighSoftware: allowAv1HighSoftware,
         vp9HdrRanges: vp9HdrRanges,
       );
+
+  bool localP10Software(MediaTrackInfo track) =>
+      manualSoftware && allowAv1HighSoftware && local.acceptsManual(track);
+
+  Future<bool> canUseP10(MediaTrackInfo video, MobileHdrSourceKind kind) async {
+    if (!processWithMpv && !manualSoftware && allowNativeDolby &&
+        displays.contains(1) &&
+        await extendedHdr.supports(MobileHdrFormat.dolby10, video)) {
+      return true;
+    }
+    final base = mobileAv1Dolby10Base(kind);
+    if (base == null) return false;
+    if (localP10Software(video)) return true;
+    if (manualSoftware) return false;
+    if (await extendedHdr.supports(base, video) &&
+        (displays.contains(base.displayType) || localToneMap || processWithMpv)) {
+      return true;
+    }
+    return (localToneMap || processWithMpv) && await extraVideo.supports(video);
+  }
 
   late final List<PlaybackPlan> plans;
   try {
@@ -618,14 +647,25 @@ Future<MobileVideoSource> negotiateMobileSource(
       startAt: resumeAt,
       onSourceMetadata: onSourceMetadata,
       deviceProfile: originalProfile(),
-      scopedOriginalProfile: canProbeHdr10 &&
+      scopedOriginalProfile: canProbeP10 || (canProbeHdr10 &&
               (displays.contains(MobileHdrFormat.hdr10.displayType) ||
-                  allowMpvP5 || processWithMpv)
+                  allowMpvP5 || processWithMpv))
           ? (tracks) async {
               final videos = tracks.where((track) => track.type == 'Video');
               if (videos.length != 1) return null;
               final video = videos.single;
               final kind = hdrSourceKind(video);
+              if (canProbeP10 && kind != null && mobileAv1Dolby10(kind)) {
+                if (!await canUseP10(video, kind)) return null;
+                final range = switch (video.videoRangeType?.trim().toLowerCase()) {
+                  'dovi' => 'DOVI',
+                  'doviwithhdr10' => 'DOVIWithHDR10',
+                  'doviwithhlg' => 'DOVIWithHLG',
+                  _ => null,
+                };
+                return range == null ? null : originalProfile(scopedAv1Range: range);
+              }
+              if (!canProbeHdr10) return null;
               if ((allowMpvP5 || processWithMpv) &&
                   kind == MobileHdrSourceKind.dv5 &&
                   (manualSoftware
@@ -665,7 +705,7 @@ Future<MobileVideoSource> negotiateMobileSource(
     );
   }
 
-  if (canProbeHevc || canProbeAv1 || canProbeVp9) {
+  if (canProbeHevc || canProbeAv1 || canProbeVp9 || canProbeP10) {
     final staticHevc = <String>{};
     for (final plan in plans) {
       final videos =
@@ -679,10 +719,12 @@ Future<MobileVideoSource> negotiateMobileSource(
       }
       final video = videos.single;
       final codec = mobileHdrCodec(video);
+      final kind = hdrSourceKind(video);
+      final p10 = canProbeP10 && mobileAv1Dolby10(kind);
       final allowedContainer = switch (codec) {
         'hevc' => canProbeHevc &&
             const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container),
-        'av1' => canProbeAv1 &&
+        'av1' => (canProbeAv1 || p10) &&
             const {'mkv', 'webm', 'mp4', 'm4v'}.contains(container),
         'vp9' => canProbeVp9 && const {'mkv', 'webm'}.contains(container),
         _ => false,
@@ -691,8 +733,22 @@ Future<MobileVideoSource> negotiateMobileSource(
           !const {'hevc', 'av1', 'vp9'}.contains(codec))) {
         continue;
       }
-      final kind = hdrSourceKind(video);
       if (kind == null) continue;
+      if (p10 && (manualSoftware || processWithMpv)) {
+        final base = mobileAv1Dolby10Base(kind);
+        if (base != null && (localP10Software(video) ||
+            (!manualSoftware && (await extendedHdr.supports(base, video) ||
+                await extraVideo.supports(video))))) {
+          final output = displays.contains(base.displayType) ? base
+              : displays.contains(2) ? MobileHdrFormat.hdr10
+              : displays.contains(3) ? MobileHdrFormat.hlg : MobileHdrFormat.sdrBase;
+          if (manualSoftware) softwareSources.add(plan.mediaSourceId);
+          hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(
+            kind, output, localProcessed: true,
+          );
+        }
+        continue;
+      }
       pathsForLocalToneMap[plan.mediaSourceId] = (kind, video, codec);
       final requestLocalP5 = allowMpvP5 && kind == MobileHdrSourceKind.dv5 &&
           !(allowNativeDolby && displays.contains(1) &&

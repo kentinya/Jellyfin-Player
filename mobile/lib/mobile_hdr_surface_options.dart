@@ -32,6 +32,7 @@ List<(String, String)> nativeHdrOptions(
       ('android-surface-size', '${surface.width}x${surface.height}'),
       ('wid', '${surface.window}'),
       ('hwdec', 'mediacodec'),
+      ('vid', 'auto'),
       ('hwdec-codecs', codec),
       ('vo', 'mediacodec_embed'),
     ];

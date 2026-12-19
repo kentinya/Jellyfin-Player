@@ -1698,7 +1698,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final outputPath = dolbySelected && !filterWithMpv
         ? MobileVideoOutputPath.directSurface
         : settings.pathFor(sdrSource: !source.plan.isHdr);
-    final useVidzerRenderer = _vidzerRouting && !media3Software &&
+    final p10BaseSoftware = media3Software &&
+        source.hdrRoute?.localProcessed == true &&
+        mobileAv1Dolby10Base(source.hdrRoute?.source) != null;
+    final useVidzerRenderer = _vidzerRouting && (!media3Software || p10BaseSoftware) &&
         (source.hdrRoute?.localProcessed == true ||
             (filterWithMpv && outputPath != MobileVideoOutputPath.pictureProcessingToHdr) ||
             (!settings.pictureProcessing && source.hdrRoute?.toneMapToSdr == true));
@@ -1738,7 +1741,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (useVidzerRenderer) {
       _nativeOpening = _tryDolbyQuality(source,
           gpuNext: true, applyFilters: filterWithMpv,
-          manualSoftware: mpvSoftware, directDecode: !filterWithMpv);
+          manualSoftware: mpvSoftware || p10BaseSoftware, directDecode: !filterWithMpv);
       final ready = await _nativeOpening!;
       if (!mounted || _leaving) return;
       if (!ready) {
@@ -2080,7 +2083,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         // Keep mpv's default selection when the exact decoder is unreported.
       }
     }
-    final dolbyProfile = videoTrack?.isDolbyVision == true
+    final av1BaseOnly = mobileAv1Dolby10Base(source.hdrRoute?.source) != null;
+    final dolbyProfile = videoTrack?.isDolbyVision == true && !av1BaseOnly
         ? videoTrack?.dolbyVisionProfile : null;
     final handle = await _playback.primary.handle;
     if (!mounted || _leaving) return false;
@@ -2146,6 +2150,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         }.contains(source.hdrRoute?.source),
         manualSoftware: manualSoftware,
         preferDav1d: preferDav1d,
+        av1BaseOnly: av1BaseOnly,
         directDecode: mobileVidzerUsesDirectDecode(
           source.hdrRoute?.source, requested: directDecode,
         ));

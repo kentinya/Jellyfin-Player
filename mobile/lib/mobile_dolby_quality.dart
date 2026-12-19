@@ -53,6 +53,7 @@ class MobileDolbyQuality {
     bool trustDolbyFrameMetadata = false,
     bool manualSoftware = false,
     bool preferDav1d = false,
+    bool av1BaseOnly = false,
     bool directDecode = false,
   }) async {
     if (!gpuNext && !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
@@ -92,7 +93,7 @@ class MobileDolbyQuality {
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
             'options/target-trc': hdrOutput ? acquired : 'srgb',
             'options/target-peak': hdrOutput ? '1000' : '100',
-            if (!gpuNext) 'options/vf': 'format=dolbyvision=no',
+            if (!gpuNext || av1BaseOnly) 'options/vf': 'format=dolbyvision=no',
             if (gpuNext && dolbyProfile == 7) 'options/vd-lavc-dovi-fel': 'no',
             for (final entry in pictureOptions.entries)
               'options/${entry.key}': entry.value,
@@ -130,8 +131,10 @@ class MobileDolbyQuality {
               channel.invokeMethod<bool>('pqShown')
                   .timeout(const Duration(milliseconds: 450)),
             ]);
+            final baseSignal = !av1BaseOnly ||
+                hasBaseTransfer(input, '${state[2]}');
             final processed = gpuNext
-                ? acceptsProcessedFrame(dolbyProfile, '${state[0]}', '${state[1]}',
+                ? baseSignal && acceptsProcessedFrame(dolbyProfile, '${state[0]}', '${state[1]}',
                     '${state[3]}', '${state[4]}', allow8BitDolby: allow8BitDolby,
                     trustDolbyFrameMetadata: trustDolbyFrameMetadata,
                     manualSoftware: manualSoftware, directDecode: directDecode)
@@ -206,17 +209,20 @@ class MobileDolbyQuality {
                   (directDecode && pixelFormat.trim() == 'mediacodec') || RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
                   .hasMatch(pixelFormat.trim().toLowerCase()))));
 
-  static bool acceptsFrame(
-    MobileHdrFormat base, String vo, String hwdec, String gamma, String pixelFormat,
-  ) {
+  static bool hasBaseTransfer(MobileHdrFormat base, String gamma) {
     final transfer = gamma.trim().toLowerCase();
-    final validTransfer = switch (base) {
+    return switch (base) {
       MobileHdrFormat.hdr10 => const {'pq', 'st2084', 'smpte2084'}.contains(transfer),
       MobileHdrFormat.hlg => const {'hlg', 'arib-std-b67'}.contains(transfer),
       _ => false,
     };
+  }
+
+  static bool acceptsFrame(
+    MobileHdrFormat base, String vo, String hwdec, String gamma, String pixelFormat,
+  ) {
     return vo.trim() == 'libmpv' && hwdec.trim() == 'mediacodec-copy' &&
-        validTransfer && RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
+        hasBaseTransfer(base, gamma) && RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
             .hasMatch(pixelFormat.trim().toLowerCase());
   }
 

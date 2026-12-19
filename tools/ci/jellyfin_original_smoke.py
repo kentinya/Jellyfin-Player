@@ -23,6 +23,10 @@ def obj(*a,**k): return json.loads(req(*a,**k)[1] or b'{}',object_pairs_hook=Jso
 for attempt in range(40):
  try:
   info=obj('System/Info/Public')
+  if not info.get('Version'):
+   time.sleep(.5);continue
+  req('System/Ping')
+  if not info.get('StartupWizardCompleted'): req('Startup/Configuration')
   print('Jellyfin',info['Version'], 'wizard?',info.get('StartupWizardCompleted'));break
  except OSError:time.sleep(.5)
 else:raise RuntimeError('server did not start')

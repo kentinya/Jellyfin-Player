@@ -1430,11 +1430,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _openConfiguredOutput(MobileVideoOutputSettings settings) async {
     final software = widget.decoderChoice == MobileDecoderChoice.software;
-    final (audio, availableSoftware) = await (
+    final (audio, availableSoftware, media3TrueHd) = await (
       MobileAudioCapabilities.probe(_playback.primary),
       software
           ? MobileSoftwareVideo.probe(_playback.primary, manual: true)
           : Future.value(const MobileSoftwareVideo.disabled()),
+      !software && !settings.pictureProcessing
+          ? MobileAudioCapabilities.media3HasTrueHd()
+          : Future.value(false),
     ).wait;
     if (!mounted || _leaving) return;
     List<PlaybackPlan> metadata = const [];
@@ -1447,6 +1450,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         audio: audio,
         software: availableSoftware,
         allowLocalHdrToneMap: _allowSdrToneMap,
+        allowMedia3TrueHd: media3TrueHd,
         manualSoftware: software,
         mediaSourceId: widget.decoderMediaSourceId,
         resumeAt: widget.decoderResume,

@@ -163,6 +163,8 @@ private class DolbyMediaSurface(
                     // use only the admitted profile, never a Dolby substitute.
                     candidates.asSequence().filter { codec ->
                         codec.hardwareAccelerated &&
+                            (!expectHdr10Base || mime != MimeTypes.VIDEO_H265 ||
+                                codec.profileLevels.any { it.profile in hevcMain10Profiles }) &&
                             (mime != MimeTypes.VIDEO_DOLBY_VISION ||
                                 (expectedProfile != null &&
                                     codec.profileLevels.any { it.profile == expectedProfile }))
@@ -462,7 +464,7 @@ private class DolbyMediaSurface(
                         pqFailed = false
                         pqShown = false
                         sdrInputExplicitlyTagged = false
-                        expectHdr10Base = !strictSurface && call.argument<Boolean>("hdr10Base") == true
+                        expectHdr10Base = call.argument<Boolean>("hdr10Base") == true
                         if (expectHdr10Base) {
                             require(FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_TRUEHD))
                         }

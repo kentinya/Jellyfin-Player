@@ -122,6 +122,37 @@ void main() {
     expect(engine.outputTransfer, 'pq');
   });
 
+  test('strict SurfaceView for TrueHD waits for HEVC base and PCM', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/original.mkv',
+        extras: {'hdr10Base': true}));
+    expect(calls.single.arguments['strictSurface'], true);
+    expect(calls.single.arguments['hdr10Base'], true);
+    var settled = false;
+    final result = engine.waitForStartup().then((value) {
+      settled = true;
+      return value;
+    });
+    await event('state', {'surfaceReady': true, 'audioReady': true});
+    expect(settled, false);
+    await event('state', {
+      'surfaceReady': true,
+      'hdr10Base': true,
+      'audioReady': false,
+    });
+    expect(settled, false);
+    await event('state', {
+      'surfaceReady': true,
+      'hdr10Base': true,
+      'audioReady': true,
+      'audioOutput': 'pcm',
+    });
+    expect(await result, DolbyStartup.ready);
+    expect(engine.audioOutputMode, 'PCM');
+  });
+
   test('network failure is separate from selecting an incompatible decoder',
       () async {
     await event('failure', 'network');

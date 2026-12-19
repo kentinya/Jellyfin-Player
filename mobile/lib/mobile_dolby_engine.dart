@@ -226,9 +226,11 @@ class MobileDolbyEngine extends PlatformPlayer {
     tracksController.add(tracks);
     trackController.add(selected);
 
-    final firstPicture = strictSurface
-        ? data['surfaceReady'] == true
-        : (_expectHdr10Base ? hdr10BaseConfirmed : dolbyDecoderConfirmed);
+    final firstPicture = _expectHdr10Base
+        ? hdr10BaseConfirmed && (!strictSurface || data['surfaceReady'] == true)
+        : strictSurface
+            ? data['surfaceReady'] == true
+            : dolbyDecoderConfirmed;
     if (firstPicture && data['audioReady'] == true && !recovering) {
       _settle(DolbyStartup.ready);
     }

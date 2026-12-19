@@ -14,6 +14,10 @@ jobs:
       - name: Run Jellyfin locally and decode its untouched responses
         run: |
           set -eu
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
           mkdir -p /tmp/jf37-smoke/fixture
           wget -q -T 30 https://repo.jellyfin.org/files/server/linux/latest-stable/amd64/jellyfin_12.4-amd64.tar.gz -O /tmp/jf37-smoke/server.tar.gz
           python3 - <<'PY'

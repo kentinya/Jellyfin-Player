@@ -6,7 +6,8 @@ input="$(realpath "${1:?Media3 corresponding source directory}")"
 out="$(realpath -m "${2:?source archive output}")"
 assets="$(realpath -m "${3:?license assets destination}")"
 work="$(mktemp -d)"
-trap 'rm -rf -- "$work"' EXIT
+clone_root="$(mktemp -d)"
+trap 'rm -rf -- "$work" "$clone_root"' EXIT
 cd "$work"
 mkdir -p native-sources media3 "$assets"
 download() {
@@ -15,10 +16,21 @@ download() {
 clone_tag() {
   local name="$1" url="$2" tag="$3"
   shift 3
-  git clone -q --depth 1 --branch "$tag" "$@" "$url" "native-sources/$name"
-  printf '%s %s %s\n' "$name" "$url" "$(git -C "native-sources/$name" rev-parse HEAD)" >> revisions.txt
-  git -C "native-sources/$name" submodule status --recursive >> revisions.txt
-  find "native-sources/$name" -name .git -prune -exec rm -rf {} +
+  local checkout="${clone_root}/$name" dest="native-sources/$name" submodules
+  git -c maintenance.auto=false clone -q --depth 1 --branch "$tag" "$@" "$url" "$checkout"
+  printf '%s %s %s\n' "$name" "$url" "$(git -C "$checkout" rev-parse HEAD)" >> revisions.txt
+  submodules="$(git -C "$checkout" submodule status --recursive)"
+  if grep -Eq '^[+U-]' <<<"$submodules"; then
+    echo "Corresponding source has a missing or mismatched submodule: $name" >&2
+    return 1
+  fi
+  if [[ -n "$submodules" ]]; then printf '%s\n' "$submodules" >> revisions.txt; fi
+  mkdir -p "$dest"
+  # Copy the complete checked-out tree, including submodule files, without
+  # copying Git's internal metadata or deleting it while Git may be active.
+  tar -C "$checkout" --exclude='.git' --exclude='*/.git' -cf - . |
+    tar -C "$dest" -xf -
+  test -z "$(find "$dest" -name .git -print -quit)"
 }
 fetch_commit() {
   local name="$1" repo="$2" revision="$3"

@@ -76,6 +76,9 @@ class MobileDolbyQuality {
           outputTransfer = acquired;
           final settings = {
             'options/vo': 'libmpv',
+            // Media Kit initializes vid=no; our render API surface doesn't
+            // attach its VideoController, which normally enables video.
+            'vid': 'auto',
             'options/hwdec': directDecode ? 'mediacodec' : 'mediacodec-copy',
             'options/hwdec-software-fallback': 'no',
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
@@ -94,6 +97,10 @@ class MobileDolbyQuality {
             await write(setting.key, setting.value);
           }
           if (!_live) return false;
+          if ((await read('vid')).trim() != 'auto') {
+            failure = 'Vidzer 无法启用视频轨';
+            return false;
+          }
           _opened = true;
           failure = '未能打开原片';
           await open();

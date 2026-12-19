@@ -4,6 +4,40 @@ import 'package:jellyfin_cinema_mobile/mobile_dolby_quality.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 
 void main() {
+  testWidgets('custom renderer enables the Media Kit video track before loading',
+      (tester) async {
+    const channel = MethodChannel('quality-test');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (call) async => switch (call.method) {
+        'acquireMpvPq' => 'sdr',
+        'pqShown' => true,
+        _ => null,
+      },
+    );
+    final values = <String, String>{
+      'vid': 'no',
+      'current-vo': 'libmpv',
+      'hwdec-current': 'mediacodec-copy',
+      'video-out-params/pixelformat': 'nv12',
+    };
+    final quality = MobileDolbyQuality(
+      channel: channel,
+      handle: 1,
+      read: (key) async => values[key] ?? '',
+      write: (key, value) async { values[key] = value; },
+      stop: () async {},
+      current: () => true,
+      onLost: () {},
+    );
+    expect(await quality.start(MobileHdrFormat.sdrBase, const {}, () async {
+      expect(values['vid'], 'auto');
+      expect(values['options/hwdec'], 'mediacodec-copy');
+    }, gpuNext: true, displayModes: const ['sdr']), isTrue);
+    expect(await quality.close(), isTrue);
+    expect(values['vid'], 'no');
+  });
+
   test('an ARM64 tagged handle survives the signed method-channel round trip', () {
     const tagged = 0xb400000012345678;
     const codec = StandardMessageCodec();

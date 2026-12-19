@@ -59,7 +59,7 @@ void main() {
       if (!q.containsKey('SearchTerm')) return page(null, '', 0);
       expect(request.url.path, '/jf/Users/viewer/Items');
       expect(q['SearchTerm'], '电影');
-      expect(q['IncludeItemTypes'], 'Movie,Series,Episode');
+      expect(q['IncludeItemTypes'], 'Movie,Series,Episode,Video');
       offsets.add(q['StartIndex']);
       return q['StartIndex'] == '0' ? page('a', '结果一', 2) : page('b', '结果二', 2);
     });

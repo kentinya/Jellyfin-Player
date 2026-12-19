@@ -1,0 +1,72 @@
+name: Android signed original playback smoke
+on:
+  push:
+    branches: [verify/android-original-smoke]
+    paths: ['.github/workflows/android-original-smoke.yml', 'tools/ci/android_original_smoke.py']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PREVIEW_RUN: '50530251775'
+      PREVIEW_SHA: '5e8a414e8cd0c1f6912dc0118c9eb7b622aa0906'
+      PREVIEW_ARTIFACT: 'Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot a hosted Android device
+        run: |
+          set -eu
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64' >/dev/null
+          echo no | avdmanager create avd --force --name cinema-smoke --package 'system-images;android-35;google_apis;x86_64'
+          mkdir -p "$RUNNER_TEMP/android-smoke"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd cinema-smoke -no-window -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 >"$RUNNER_TEMP/android-smoke/emulator.log" 2>&1 </dev/null &
+          timeout 180 adb wait-for-device
+          for i in $(seq 1 90); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell settings put system screen_off_timeout 600000
+          adb shell getprop ro.product.cpu.abilist | tee "$RUNNER_TEMP/android-smoke/abi.txt"
+          grep -q arm64-v8a "$RUNNER_TEMP/android-smoke/abi.txt" || { echo "This hosted emulator does not advertise ARM64 APK support"; exit 1; }
+      - name: Download and check the exact signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh run watch "$PREVIEW_RUN" --exit-status --interval 15
+          [ "$(gh run view "$PREVIEW_RUN" --json headSha --jq .headSha)" = "$PREVIEW_SHA" ]
+          mkdir -p "$RUNNER_TEMP/android-apk"
+          gh run download "$PREVIEW_RUN" --name "$PREVIEW_ARTIFACT" --dir "$RUNNER_TEMP/android-apk"
+          cd "$RUNNER_TEMP/android-apk"
+          sha256sum -c SHA256SUMS-Android.txt
+          apk="$(find . -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$apk"
+          adb install --abi arm64-v8a "$apk"
+      - name: Play an original in the installed Android app
+        run: |
+          set -eu
+          pip install --disable-pip-version-check pillow
+          f="$RUNNER_TEMP/android-smoke/sample.mp4"
+          ffmpeg -loglevel error -f lavfi -i color=magenta:size=240x270:rate=25 -f lavfi -i color=lime:size=240x270:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -filter_complex '[0:v][1:v]hstack,format=yuv420p[v]' -map '[v]' -map 2:a -t 18 -c:v libx264 -c:a aac -movflags +faststart "$f"
+          python tools/ci/android_original_smoke.py server >"$RUNNER_TEMP/android-smoke/fixture-server.log" 2>&1 &
+          trap 'kill $!' EXIT
+          python tools/ci/android_original_smoke.py test
+      - name: Save playback evidence
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/android-smoke"
+          timeout 15 adb logcat -d -t 3500 >"$RUNNER_TEMP/android-smoke/logcat.txt" || true
+          rm -f "$RUNNER_TEMP/android-smoke/sample.mp4"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Android-Preview-37-Smoke-Evidence
+          path: ${{ runner.temp }}/android-smoke/
+          retention-days: 7

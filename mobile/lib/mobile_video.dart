@@ -37,6 +37,7 @@ import 'mobile_network_recovery.dart';
 import 'mobile_output_badge.dart';
 import 'mobile_software_video.dart';
 import 'mobile_native_hdr.dart';
+import 'mobile_p5_failure_status.dart';
 import 'mobile_episode_picker.dart';
 import 'mobile_episode_autoplay.dart';
 import 'mobile_playback_exit.dart';
@@ -220,6 +221,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void>? _nativeFallback;
   bool _nativeVisible = false, _nativeActive = false;
   bool _nativeFailed = false, _nativeNetworkFailure = false;
+  String? _p5LastMpvError;
   bool _videoFullscreen = false, _waitingToReplaceNative = false;
   bool _disposeStarted = false;
 
@@ -511,6 +513,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final dolby5ToSdr = source.hdrRoute?.dolby5ToSdr == true;
     _nativeFailed = false;
     _nativeNetworkFailure = false;
+    _p5LastMpvError = null;
     _nativeSurface = Completer<MethodChannel?>();
     setState(() => _nativeVisible = true);
     final channel = await _nativeSurface!.future.timeout(
@@ -1017,6 +1020,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   void _onDecoderLog(PlayerLog log) {
+    if (!_leaving &&
+        !_disposeStarted &&
+        _nativeVisible &&
+        !_nativeActive &&
+        _source?.hdrRoute?.dolby5ToSdr == true) {
+      final error = MobileP5FailureStatus.errorLine(
+        level: log.level,
+        prefix: log.prefix,
+        text: log.text,
+      );
+      if (error != null) _p5LastMpvError = error;
+    }
     if (MobileNetworkRecovery.engineRetry(log.prefix, log.text)) {
       _beginConnectionWait();
     }
@@ -1582,6 +1597,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (!mounted || _leaving) return;
       final restoreEpisodeTracks = !widget.hdr10Trial && !_episodeTracks.empty;
       var nativeReady = dolbyPlaying || _sdrVerified;
+      final p5 = source.hdrRoute?.dolby5ToSdr == true;
+      var p5FailureStatus = const MobileP5FailureStatus();
+      String playbackFailure(String message) =>
+          p5 ? p5FailureStatus.appendTo(message) : message;
       if (!nativeReady &&
           !widget.hdr10Trial &&
           !_background &&
@@ -1596,17 +1615,28 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         nativeReady = await _nativeOpening!;
         if (!mounted || _leaving) return;
         if (!nativeReady) {
+          if (p5) {
+            p5FailureStatus = await MobileP5FailureStatus.capture(
+              read: (key) =>
+                  native.getProperty(key, waitForInitialization: false),
+              lastError: () => _p5LastMpvError,
+            );
+            if (!mounted || _leaving) return;
+          }
           if (!await (_nativeHdr?.detach() ?? Future.value(true))) {
-            throw const JellyfinApiException('无法安全切换原生显示，请返回后重开。');
+            throw JellyfinApiException(
+                playbackFailure('无法安全切换原生显示，请返回后重开。'));
           }
           if (_nativeNetworkFailure) {
-            throw const JellyfinApiException('无法读取视频，请检查服务器连接或登录状态。');
+            throw JellyfinApiException(
+                playbackFailure('无法读取视频，请检查服务器连接或登录状态。'));
           }
         }
       }
-      if (!nativeReady && source.hdrRoute?.dolby5ToSdr == true) {
+      if (!nativeReady && p5) {
         final reason = _nativeHdr?.dolby5Failure ?? MobileDolby5Failure.surface;
-        throw JellyfinApiException('P5 原片未能开始播放：${reason.label}。可换 HDR10 版本。');
+        throw JellyfinApiException(
+            playbackFailure('P5 原片未能开始播放：${reason.label}。可换 HDR10 版本。'));
       }
       if (!nativeReady) {
         await _prepareTexture();

@@ -17,7 +17,7 @@ require(hasReleaseSigning || releaseSigning.values.all { it.isNullOrBlank() }) {
 
 android {
     namespace = "app.jellyfincinema.jellyfin_cinema_mobile"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = if (System.getenv("CINEMA_MEDIA3_RC") == "true") 37 else flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

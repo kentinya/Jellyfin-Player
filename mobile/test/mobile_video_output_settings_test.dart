@@ -1,8 +1,27 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_output_settings.dart';
+import 'package:jellyfin_cinema_mobile/mobile_hdr_surface_options.dart';
 
 void main() {
+  test('both switches use mpv hardware copy with SDR intermediate for PQ bridge', () {
+    final options = mpvPictureToHdrOptions(
+      const MobileHdrSurfaceHandle(21, 1920, 1080),
+      [('scale', 'lanczos')],
+    );
+    final values = Map<String, String>.fromEntries(
+      options.map((pair) => MapEntry(pair.$1, pair.$2)),
+    );
+    expect(values['wid'], '21');
+    expect(values['vo'], 'gpu');
+    expect(values['gpu-context'], 'android');
+    expect(values['hwdec'], 'mediacodec-copy');
+    expect(values['hwdec-software-fallback'], 'no');
+    expect(values['scale'], 'lanczos');
+    expect(values['target-prim'], 'bt.709');
+    expect(values['target-trc'], 'bt.1886');
+  });
+
   test('server transcode is off by default and keeps the existing saved flag', () {
     expect(const MobileVideoOutputSettings().allowServerTranscode, isFalse);
     expect(MobileVideoOutputSettings.decode('10').allowServerTranscode, isFalse);
@@ -23,7 +42,7 @@ void main() {
     expect(hdr.pathFor(sdrSource: true), MobileVideoOutputPath.sdrToHdr);
     expect(hdr.pathFor(sdrSource: false), MobileVideoOutputPath.directSurface);
     const both = MobileVideoOutputSettings(pictureProcessing: true, sdrToHdr: true);
-    expect(both.pathFor(sdrSource: true), MobileVideoOutputPath.sdrToHdr);
+    expect(both.pathFor(sdrSource: true), MobileVideoOutputPath.pictureProcessingToHdr);
     expect(both.pathFor(sdrSource: false), MobileVideoOutputPath.pictureProcessing);
     expect(MobileVideoOutputSettings.decode(both.encode()).encode(), '11');
     expect(MobileVideoOutputSettings.decode('bad').encode(), '00');

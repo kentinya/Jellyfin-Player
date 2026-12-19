@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
-enum MobileVideoOutputPath { directSurface, pictureProcessing, sdrToHdr }
+enum MobileVideoOutputPath { directSurface, pictureProcessing, sdrToHdr, pictureProcessingToHdr }
 
 class MobileVideoOutputSettings {
   const MobileVideoOutputSettings({
@@ -15,7 +15,11 @@ class MobileVideoOutputSettings {
   final bool allowServerTranscode;
 
   MobileVideoOutputPath pathFor({required bool sdrSource}) {
-    if (sdrToHdr && sdrSource) return MobileVideoOutputPath.sdrToHdr;
+    if (sdrToHdr && sdrSource) {
+      return pictureProcessing
+          ? MobileVideoOutputPath.pictureProcessingToHdr
+          : MobileVideoOutputPath.sdrToHdr;
+    }
     return pictureProcessing
         ? MobileVideoOutputPath.pictureProcessing
         : MobileVideoOutputPath.directSurface;
@@ -85,7 +89,7 @@ class _MobileVideoOutputSettingsPageState
             const Divider(),
             SwitchListTile(
               title: const Text('开启画质处理'),
-              subtitle: const Text('读回画面后进行缩放和色度处理，可能增加耗电。'),
+              subtitle: const Text('使用 mpv 进行缩放和色度处理；同时开启 SDR 转 HDR 时仍使用 mpv。'),
               value: _picture,
               onChanged: (value) => setState(() => _picture = value),
             ),

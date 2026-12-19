@@ -16,7 +16,7 @@ import io.flutter.plugin.platform.PlatformViewFactory
 internal class HdrTrialSurfaceFactory(private val messenger: BinaryMessenger) :
     PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, id: Int, args: Any?): PlatformView =
-        HdrTrialSurface(context, messenger, id)
+        HdrTrialSurface(context, messenger, id, (args as? Map<*, *>)?.get("pq") == true)
 }
 
 private object TrialSurfaceReferences {
@@ -53,7 +53,8 @@ private object TrialSurfaceReferences {
 private class HdrTrialSurface(
     context: Context,
     messenger: BinaryMessenger,
-    id: Int
+    id: Int,
+    private val pq: Boolean,
 ) : PlatformView, SurfaceHolder.Callback {
     private val channel = MethodChannel(messenger, "app.jellyfincinema/hdr_native_surface/$id")
     private val view = SurfaceView(context).apply {
@@ -65,6 +66,39 @@ private class HdrTrialSurface(
     private var reference = 0L
     private var destroyed = false
     private var lostLease = false
+    private var pqBridge: SdrPqBridge? = null
+    private var pqInput: android.view.Surface? = null
+    private var pqShown = false
+    private var pqFailed = false
+
+    private fun startPq(holder: SurfaceHolder) {
+        val display = view.display ?: return
+        val frame = holder.surfaceFrame
+        pqBridge = SdrPqBridge(holder.surface, display,
+            onInput = { input ->
+                if (!destroyed && !lostLease && !pqFailed) {
+                    pqInput = input
+                    // mpv renders an explicit BT.709 SDR intermediate.
+                    pqBridge?.confirmSdr()
+                }
+            },
+            onFirstPqFrame = { pqShown = true },
+            onFailure = {
+                pqFailed = true
+                pqInput = null
+                pqShown = false
+                invalidateLease()
+            },
+            inputWidth = frame.width(), inputHeight = frame.height(),
+        )
+    }
+
+    private fun closePq() {
+        pqBridge?.close()
+        pqBridge = null
+        pqInput = null
+        pqShown = false
+    }
 
     init {
         view.holder.addCallback(this)
@@ -76,9 +110,14 @@ private class HdrTrialSurface(
                     if (destroyed || lostLease || !holder.surface.isValid ||
                         frame.width() <= 0 || frame.height() <= 0) {
                         result.success(null)
+                    } else if (pq && pqFailed) {
+                        result.error("pq_surface_unavailable", "No 10-bit PQ output", null)
+                    } else if (pq && pqInput == null) {
+                        if (pqBridge == null) startPq(holder)
+                        result.success(null)
                     } else {
                         runCatching {
-                            if (reference == 0L) reference = TrialSurfaceReferences.acquire(holder.surface)
+                            if (reference == 0L) reference = TrialSurfaceReferences.acquire(if (pq) requireNotNull(pqInput) else holder.surface)
                             mapOf("window" to reference, "width" to frame.width(), "height" to frame.height())
                         }.fold(
                             onSuccess = { result.success(it) },
@@ -86,11 +125,13 @@ private class HdrTrialSurface(
                         )
                     }
                 }
+                "pqShown" -> result.success(pq && pqShown && !pqFailed && !lostLease)
                 "valid" -> result.success(!destroyed && !lostLease && reference != 0L && view.holder.surface.isValid)
                 "release" -> {
                     val idToRelease = reference
                     reference = 0
                     lostLease = true
+                    closePq()
                     if (idToRelease != 0L) TrialSurfaceReferences.releaseAfterPlayerStops(idToRelease)
                     if (destroyed) channel.setMethodCallHandler(null)
                     result.success(null)
@@ -115,7 +156,10 @@ private class HdrTrialSurface(
         }
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) = invalidateLease()
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        invalidateLease()
+        if (reference == 0L) closePq()
+    }
 
     override fun dispose() {
         destroyed = true
@@ -123,6 +167,9 @@ private class HdrTrialSurface(
         view.holder.removeCallback(this)
         // Keep the channel alive while mpv is shutting down. An invalid
         // Surface is not a license to delete a global ref under the decoder.
-        if (reference == 0L) channel.setMethodCallHandler(null)
+        if (reference == 0L) {
+            closePq()
+            channel.setMethodCallHandler(null)
+        }
     }
 }

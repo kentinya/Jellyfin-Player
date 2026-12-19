@@ -247,6 +247,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<bool>? _nativeOpening;
   Future<void>? _nativeFallback;
   bool _nativeVisible = false, _nativeActive = false;
+  bool _mpvPqRequested = false;
+  bool get _mpvPqReady => _mpvPqRequested && _nativeActive && !_nativeFailed;
   bool _nativeFailed = false, _nativeNetworkFailure = false;
   bool _videoFullscreen = false, _waitingToReplaceNative = false;
   bool _disposeStarted = false;
@@ -543,7 +545,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<bool> _tryNative(
-      MobileVideoSource source, NativePlayer engine, bool restoreTracks) async {
+      MobileVideoSource source, NativePlayer engine, bool restoreTracks,
+      {bool pq = false}) async {
     _nativeFailed = false;
     _nativeNetworkFailure = false;
     _nativeSurface = Completer<MethodChannel?>();
@@ -555,6 +558,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (channel == null || !_nativeCurrent || _background) return false;
     final session = MobileNativeHdrSession(
       bridge: channel,
+      pq: pq,
+      pictureOptions: pq
+          ? [for (final option in MobilePicturePreset.balanced.options.entries)
+              (option.key.option, option.value)]
+          : const [],
       codec: mobileHdrCodec(source.plan.videoTrack!) ?? 'hevc',
       read: (key) => engine
           .getProperty(key, waitForInitialization: false)
@@ -587,7 +595,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (!mounted || _leaving || !_nativeVisible) return;
     _nativeFailed = true;
     if (!_nativeActive) return; // Startup will fall back in its own sequence.
-    if (widget.videoOutput != null) {
+    if (widget.videoOutput != null || _mpvPqRequested) {
       unawaited(_player.pause().catchError((Object _) {}));
       setState(() => _error = '原生显示窗口已断开，请返回后重开。');
       return;
@@ -785,6 +793,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return;
     }
     if (!_outputCanBeObserved || _readingOutput) return;
+    if (_mpvPqReady) {
+      _outputBadge.observe(MobileOutputSignal.fromTransfer('pq'));
+      return;
+    }
     final alternate = _dolby;
     if (_dolbyReady && alternate != null) {
       _outputBadge.observe(MobileOutputSignal.fromTransfer(
@@ -1434,7 +1446,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _openConfiguredOutput(MobileVideoOutputSettings settings) async {
     final software = widget.decoderChoice == MobileDecoderChoice.software;
-    final preferMedia3 = !software && (!settings.pictureProcessing || settings.sdrToHdr);
+    final preferMedia3 = !software && !settings.pictureProcessing;
     final (audio, availableSoftware, media3TrueHd) = await (
       preferMedia3
           ? MobileAudioCapabilities.probeMedia3()
@@ -1512,6 +1524,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final outputPath = settings.pathFor(sdrSource: !source.plan.isHdr);
     final usesMedia3Audio = !software &&
         outputPath != MobileVideoOutputPath.pictureProcessing &&
+        outputPath != MobileVideoOutputPath.pictureProcessingToHdr &&
         source.hdrRoute?.toneMapToSdr != true &&
         !(source.hdrRoute?.source == MobileHdrSourceKind.dv7 &&
             source.hdrRoute?.baseLayer == true);
@@ -1562,7 +1575,25 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           : '本机未能将 HDR 原片转为 SDR。可以在播放页手动选择软解。');
     }
     final path = settings.pathFor(sdrSource: !source.plan.isHdr);
-    if (!software && path != MobileVideoOutputPath.pictureProcessing) {
+    if (!software && path == MobileVideoOutputPath.pictureProcessingToHdr) {
+      final engine = _playback.native;
+      if (engine == null) {
+        throw const JellyfinApiException('当前环境不支持 mpv 画质处理和 HDR 输出。');
+      }
+      _mpvPqRequested = true;
+      _nativeOpening = _tryNative(source, engine,
+          !_episodeTracks.empty || _explicitAudio != null, pq: true);
+      final ready = await _nativeOpening!;
+      if (!mounted || _leaving) return;
+      if (!ready) {
+        await _nativeHdr?.detach();
+        if (!mounted || _leaving) return;
+        setState(() => _nativeVisible = false);
+        throw JellyfinApiException(_nativeNetworkFailure
+            ? 'HDR 画质处理无法读取原片。'
+            : '未取得 mediacodec-copy 解码的 HDR 画面。未切回 SDR。');
+      }
+    } else if (!software && path != MobileVideoOutputPath.pictureProcessing) {
 
       final converting = path == MobileVideoOutputPath.sdrToHdr;
       late final DolbyStartup ready;
@@ -1808,7 +1839,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                 if (track.codec?.isNotEmpty == true) track.codec!.toUpperCase(),
                 if (track.channelCount != null) '${track.channelCount} 声道',
                 '音轨 ${track.index}',
-              ].join(' · '')),
+              ].join(' · ')),
             ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(dialog),
@@ -2320,6 +2351,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '当前硬解': properties[0] == 'no' ? '未使用' : properties[0] ?? unknown,
       '当前渲染器': properties[1] ?? unknown,
       ...colour.rows,
+      if (_mpvPqReady) '窗口输出': 'SDR 转 HDR · BT.2020 PQ 10-bit',
       if (widget.hdr10Trial) 'HDR10 原片试播': '仅验证取流与播放链路，不代表屏幕在输出 HDR。',
       '渲染丢帧': drops != null && drops >= 0 ? '$drops' : unknown,
       '视频缓存策略': _videoCache.status,
@@ -2818,6 +2850,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               ] else if (_nativeVisible) ...[
                 MobileNativeHdrView(
                   aspect: _nativeAspect,
+                  pq: _mpvPqRequested,
                   onReady: _nativeViewReady,
                 ),
                 Builder(builder: _playbackControls),

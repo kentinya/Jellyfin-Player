@@ -26,6 +26,8 @@ internal class SdrPqBridge(
     private val onFirstPqFrame: () -> Unit,
     private val onFailure: () -> Unit,
     private val pictureProcessing: Boolean = false,
+    private val inputWidth: Int = 0,
+    private val inputHeight: Int = 0,
 ) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("CinemaSdrToPq").apply { start() }
@@ -115,6 +117,7 @@ internal class SdrPqBridge(
         check(textureId != 0 && GLES30.glGetError() == GLES30.GL_NO_ERROR)
         val input = SurfaceTexture(textureId)
         texture = input
+        if (inputWidth > 0 && inputHeight > 0) input.setDefaultBufferSize(inputWidth, inputHeight)
         val surface = Surface(input)
         decoder = surface
         input.setOnFrameAvailableListener({

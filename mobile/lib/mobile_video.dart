@@ -25,6 +25,7 @@ import 'mobile_device_audio.dart';
 import 'mobile_decoder_choice.dart';
 import 'mobile_hdr_server_fallback.dart';
 import 'mobile_dolby_engine.dart';
+import 'mobile_dolby_compatibility.dart';
 import 'mobile_media3_subtitles.dart';
 import 'mobile_advanced_audio.dart';
 import 'mobile_lan_http.dart';
@@ -539,6 +540,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<bool> _tryNative(
       MobileVideoSource source, NativePlayer engine, bool restoreTracks) async {
+    _nativeFailed = false;
+    _nativeNetworkFailure = false;
     _nativeSurface = Completer<MethodChannel?>();
     setState(() => _nativeVisible = true);
     final channel = await _nativeSurface!.future.timeout(
@@ -580,6 +583,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (!mounted || _leaving || !_nativeVisible) return;
     _nativeFailed = true;
     if (!_nativeActive) return; // Startup will fall back in its own sequence.
+    if (widget.videoOutput != null) {
+      unawaited(_player.pause().catchError((Object _) {}));
+      setState(() => _error = '原生显示窗口已断开，请返回后重开。');
+      return;
+    }
     if (_background || (_pip?.blocksAutoplay ?? false)) {
       _waitingToReplaceNative = true;
       if (_pip?.blocksAutoplay == true) {
@@ -1480,20 +1488,47 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     final path = settings.pathFor(sdrSource: !source.plan.isHdr);
     if (!software && path != MobileVideoOutputPath.pictureProcessing) {
+
       final converting = path == MobileVideoOutputPath.sdrToHdr;
-      _dolbyOpening = _tryDolby(
-        source,
-        strictSurface: true,
-        sdrToHdr: converting,
-        pictureProcessing: settings.pictureProcessing,
-      );
-      final ready = await _dolbyOpening!;
+      late final DolbyStartup ready;
+      if (source.hdrRoute?.source == MobileHdrSourceKind.dv7 &&
+          source.hdrRoute?.baseLayer == true) {
+        // Media3 1.11.1 does not declare P7 as an alternative HEVC MIME.
+        ready = await _startDolbyCompatibility(source);
+      } else {
+        _dolbyOpening = _tryDolby(
+          source,
+          strictSurface: true,
+          sdrToHdr: converting,
+          pictureProcessing: settings.pictureProcessing,
+        );
+        ready = await _dolbyOpening!;
+      }
       if (!mounted || _leaving) return;
       if (ready != DolbyStartup.ready) {
-        // A missing surface or a timeout isn't a codec failure. Wait for an
-        // explicit Media3 decoder/audio failure before requesting transcoding.
         final terminal = _dolby?.terminalFailure;
-        await _useMpvAfterDolby();
+        if (_dolby != null || _dolbyVisible) await _useMpvAfterDolby();
+        if (!mounted || _leaving) return;
+        if (!converting && terminal == DolbyStartup.unsupported &&
+            mobileDolbyCompatibleBase(source.hdrRoute?.source) != null &&
+            source.hdrRoute?.output.dolbyProfile != null) {
+          final compatible = await _negotiateDolbyBase(source, audio);
+          if (!mounted || _leaving) return;
+          if (compatible != null) {
+            _source = compatible;
+            final result = await _startDolbyCompatibility(compatible);
+            if (!mounted || _leaving) return;
+            if (result == DolbyStartup.ready) {
+              await _finishOpening(compatible);
+              return;
+            }
+            if (result == DolbyStartup.network ||
+                result == DolbyStartup.sourceRejected) {
+              throw const JellyfinApiException('杜比兼容底层读取失败，未请求服务器转码。');
+            }
+            _source = source;
+          }
+        }
         if (!converting &&
             settings.allowServerTranscode &&
             (terminal == DolbyStartup.unsupported ||
@@ -1561,6 +1596,78 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
     }
     await _finishOpening(source);
+  }
+
+  Future<MobileVideoSource?> _negotiateDolbyBase(
+      MobileVideoSource original, MobileAudioCapabilities audio) async {
+    final id = original.plan.mediaSourceId;
+    if (id.isEmpty) return null;
+    try {
+      final candidate = await negotiateMobileSource(
+        widget.api,
+        widget.item,
+        mode: MobileSourceMode.originalOnly,
+        audio: audio,
+        allowNativeDolby: false,
+        allowLocalHdrToneMap: _allowSdrToneMap,
+        mediaSourceId: id,
+        resumeAt: original.resume,
+      );
+      if (candidate.delivery != VideoDelivery.directPlay ||
+          !isSameEditionDolbyBase(
+            originalId: id,
+            originalRoute: original.hdrRoute,
+            fallbackId: candidate.plan.mediaSourceId,
+            fallbackRoute: candidate.hdrRoute,
+          )) {
+        return null;
+      }
+      return candidate;
+    } on JellyfinNoPlaybackPath {
+      return null;
+    } on MobileOriginalUnsupported {
+      return null;
+    }
+  }
+
+  Future<DolbyStartup> _startDolbyCompatibility(MobileVideoSource source) async {
+    final route = source.hdrRoute;
+    if (route == null || !route.baseLayer) return DolbyStartup.unsupported;
+    if (route.toneMapToSdr) {
+      final mapped = await _tryLocalSdr(source, hardwareOnly: true);
+      if (mapped) return DolbyStartup.ready;
+      return _sdrNetworkFailure ? DolbyStartup.network : DolbyStartup.unsupported;
+    }
+    if (route.source == MobileHdrSourceKind.dv7) {
+      final native = _playback.native;
+      if (native == null ||
+          !canTryNativeHdr(delivery: source.delivery, tracks: source.plan.tracks,
+              route: route)) {
+        return DolbyStartup.unsupported;
+      }
+      try {
+        await native.setProperty('options/hwdec-software-fallback', 'no',
+            waitForInitialization: false);
+      } catch (_) {
+        return DolbyStartup.unsupported;
+      }
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      _nativeOpening = _tryNative(source, native, !_episodeTracks.empty);
+      final opened = await _nativeOpening!;
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      if (opened) return DolbyStartup.ready;
+      if (!await (_nativeHdr?.detach() ?? Future.value(true))) {
+        throw const JellyfinApiException('无法安全关闭兼容底层的显示窗口。');
+      }
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      setState(() => _nativeVisible = false);
+      return _nativeNetworkFailure ? DolbyStartup.network : DolbyStartup.unsupported;
+    }
+    _dolbyOpening = _tryDolby(source, strictSurface: true);
+    final result = await _dolbyOpening!;
+    if (!mounted || _leaving) return DolbyStartup.unsupported;
+    if (result != DolbyStartup.ready) await _useMpvAfterDolby();
+    return result;
   }
 
   Future<void> _openServerSdr(PlaybackPlan original) async {

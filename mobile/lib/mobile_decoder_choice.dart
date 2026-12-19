@@ -15,7 +15,7 @@ class MobileDecoderPicker extends StatelessWidget {
     required this.onSelected,
   });
 
-  final MobileDecoderChoice selected;
+  final MobileDecoderChoice? selected;
   final ValueChanged<MobileDecoderChoice>? onSelected;
 
   @override
@@ -30,16 +30,9 @@ class MobileDecoderPicker extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.all(3),
             child: Row(
+              key: const ValueKey('video-header-decoder'),
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 9),
-                  child: Icon(
-                    Icons.memory_rounded,
-                    color: Color(0xFFB8C2D3),
-                    size: 16,
-                  ),
-                ),
                 for (final choice in MobileDecoderChoice.values)
                   Semantics(
                     selected: choice == selected,
@@ -52,9 +45,9 @@ class MobileDecoderPicker extends StatelessWidget {
                         backgroundColor: choice == selected
                             ? const Color(0xFFA8CDFF)
                             : Colors.transparent,
-                        minimumSize: const Size(48, 36),
+                        minimumSize: const Size(44, 36),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 7),
                         textStyle: TextStyle(
                           fontSize: 13,
                           fontFamily: Theme.of(context)

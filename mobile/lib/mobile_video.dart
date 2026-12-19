@@ -343,12 +343,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       _openingFile = _openCurrentFile(source, startPaused: true);
       await _openingFile!.timeout(const Duration(seconds: 9));
-      final width = track.width ?? 0;
-      final height = track.height ?? 0;
-      final softAllowed = width > 0 &&
-          height > 0 &&
-          width * height <= 1920 * 1080 &&
-          (track.frameRate ?? 1000) <= 30;
       final verification = Stopwatch()..start();
       while (current() && verification.elapsed < const Duration(seconds: 7)) {
         if (!await _visibility.whenVisible() ||
@@ -373,7 +367,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               gamma: values[1],
               pixelFormat: values[2],
               activeDecoder: values[3],
-              softAllowed: manualSoftware || (!hardwareOnly && softAllowed),
+              softAllowed: manualSoftware || !hardwareOnly,
               requireSoftware: manualSoftware,
               targetGamma: values[4],
               targetPrimaries: values[5],
@@ -772,6 +766,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void>? _openingFile;
   bool _retrying = false, _openingSoftware = false;
   bool _hardwareWasActive = false;
+  bool _readingActualDecoder = false;
+  bool _autoSoftAttempted = false;
+  bool _nativeVideoDecodeFailure = false;
+  MobileDecoderChoice? _actualDecoder;
   Duration? _decodeResumeAnchor;
   ExternalSubtitle? _restoreAfterSoftware;
   MobileSoftwareVideo _softwareCaps = const MobileSoftwareVideo.disabled();
@@ -1038,6 +1036,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     });
     _networkPosition = _player.stream.position.listen((position) {
       _observePlaybackOutput();
+      if (_actualDecoder == null) unawaited(_refreshActualDecoder());
       if (mounted &&
           !_leaving &&
           _waitingForConnection &&
@@ -1108,7 +1107,25 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             .any((track) => track.type == 'Video' && track.isHdr);
   }
 
+  bool _tryAutomaticSoftware({String? edition}) {
+    if (widget.videoOutput == null || widget.hdr10Trial ||
+        widget.decoderChoice != MobileDecoderChoice.hardware ||
+        _autoSoftAttempted || _advancing || _leaving || _background || !mounted) {
+      return false;
+    }
+    _autoSoftAttempted = true;
+    unawaited(_changeDecoder(MobileDecoderChoice.software, edition: edition));
+    return true;
+  }
+
   void _onDecoderLog(PlayerLog log) {
+    if (widget.videoOutput != null && widget.decoderChoice == MobileDecoderChoice.hardware &&
+        (log.prefix == 'vd' || log.prefix.startsWith('vd/') ||
+          log.prefix.startsWith('ffmpeg/video') || log.prefix == 'mediacodec') &&
+        (log.level == 'error' || log.level == 'warn') &&
+        MobileStartupRecovery.looksLikeHardwareFailure(log.text)) {
+      _nativeVideoDecodeFailure = true;
+    }
     if (MobileNetworkRecovery.engineRetry(log.prefix, log.text)) {
       _beginConnectionWait();
     }
@@ -1163,6 +1180,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (wasWaitingForConnection) _clearConnectionWait();
 
     final network = MobileStartupRecovery.networkFailure(message);
+    if (!network && _opened &&
+        (_dolby?.videoDecoderFailed == true ||
+          (_actualDecoder == MobileDecoderChoice.hardware &&
+           MobileStartupRecovery.looksLikeHardwareFailure(message))) &&
+        _tryAutomaticSoftware()) {
+      return;
+    }
     if (_nativeActive &&
         !network &&
         MobileStartupRecovery.looksLikeHardwareFailure(message)) {
@@ -1314,6 +1338,39 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         const Duration(milliseconds: 800),
         () => unawaited(_retrySameOriginalInSoftware(
             failedAt: failedAt, failedRenderSignature: renderSignature)));
+  }
+
+  Future<void> _refreshActualDecoder() async {
+    if (!_outputHasPicture || _readingActualDecoder) return;
+    final source = _source;
+    final alternate = _dolbyReady ? _dolby : null;
+    final native = _playback.native;
+    _readingActualDecoder = true;
+    try {
+      final actual = alternate != null
+          ? switch (alternate.actualVideoHardware) {
+              true => MobileDecoderChoice.hardware,
+              false => MobileDecoderChoice.software,
+              null => null,
+            }
+          : native == null ? null : switch ((await native
+              .getProperty('hwdec-current', waitForInitialization: false)
+              .timeout(const Duration(milliseconds: 450))).trim().toLowerCase()) {
+              'mediacodec' || 'mediacodec-copy' => MobileDecoderChoice.hardware,
+              'no' => MobileDecoderChoice.software,
+              _ => null,
+            };
+      if (_outputHasPicture && identical(source, _source) &&
+          identical(native, _playback.native) &&
+          identical(alternate, _dolbyReady ? _dolby : null) &&
+          actual != null && actual != _actualDecoder) {
+        setState(() => _actualDecoder = actual);
+      }
+    } catch (_) {
+      // No evidence means neither button is highlighted.
+    } finally {
+      _readingActualDecoder = false;
+    }
   }
 
   Future<void> _readLiveHardwareDecoder() async {
@@ -1582,6 +1639,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           (error is JellyfinNoPlaybackPath && selected != null &&
               await audio.supportsTrack(selected, plan?.container) == false);
       if (!mounted || _leaving) return;
+      if (!audioIssue &&
+          (error is MobileOriginalUnsupported || error is JellyfinNoPlaybackPath) &&
+          _tryAutomaticSoftware(
+            edition: plan?.mediaSourceId ?? widget.decoderMediaSourceId,
+          )) {
+        return;
+      }
       if (audioIssue && plan != null && await chooseAnother(plan, audio)) {
         source = retriedWithAudio!;
       } else {
@@ -1661,6 +1725,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       final ready = await _nativeOpening!;
       if (!mounted || _leaving) return;
       if (!ready) {
+        if (_nativeVideoDecodeFailure && !_nativeNetworkFailure &&
+            _tryAutomaticSoftware()) {
+          return;
+        }
         throw JellyfinApiException(_qualityStartupFailure ??
             '无法启动 Vidzer 画质处理。未自动切换。');
       }
@@ -1721,6 +1789,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         await _nativeHdr?.detach();
         if (!mounted || _leaving) return;
         setState(() => _nativeVisible = false);
+        if (_nativeVideoDecodeFailure && !_nativeNetworkFailure &&
+            _tryAutomaticSoftware()) {
+          return;
+        }
         throw JellyfinApiException(_nativeNetworkFailure
             ? 'HDR 画质处理无法读取原片。'
             : mpvSoftware ? '未取得 FFmpeg 软解的 HDR 画面。未切回 SDR。'
@@ -1746,6 +1818,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (!mounted || _leaving) return;
       if (ready != DolbyStartup.ready) {
         var terminal = _dolby?.terminalFailure ?? ready;
+        var decoderFailed = _dolby?.videoDecoderFailed == true;
         if (_dolby != null || _dolbyVisible) await _useMpvAfterDolby();
         if (!mounted || _leaving) return;
         if (terminal == DolbyStartup.audioUnsupported && _explicitAudio == null) {
@@ -1762,6 +1835,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               return;
             }
             terminal = _dolby?.terminalFailure ?? alternate;
+            decoderFailed = _dolby?.videoDecoderFailed == true;
             await _useMpvAfterDolby();
             if (terminal == DolbyStartup.network || terminal == DolbyStartup.sourceRejected) {
               throw const JellyfinApiException('换音轨后无法读取当前片源。');
@@ -1781,6 +1855,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             return;
           }
           if (!mounted || _leaving) return;
+          if (_nativeVideoDecodeFailure && !_nativeNetworkFailure &&
+              _tryAutomaticSoftware()) {
+            return;
+          }
           throw JellyfinApiException(_qualityStartupFailure ??
               'Vidzer 未能还原 P5 色彩。');
         }
@@ -1807,6 +1885,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             }
             _source = source;
           }
+        }
+        if (terminal == DolbyStartup.unsupported && decoderFailed &&
+            _tryAutomaticSoftware()) {
+          return;
         }
         if (_vidzerRouting && !converting && terminal == DolbyStartup.unsupported &&
             source.hdrRoute?.output.dolbyProfile == null &&
@@ -1865,6 +1947,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         await frame.timeout(const Duration(seconds: 10));
       } on TimeoutException {
         await _player.stop();
+        if (_nativeVideoDecodeFailure && !_nativeNetworkFailure &&
+            _tryAutomaticSoftware()) {
+          return;
+        }
         throw JellyfinApiException(software
             ? '软件解码未取得首帧。未切换解码方式。'
             : '画质处理未取得首帧。未切换解码方式。');
@@ -2252,6 +2338,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     });
     if (!_startingPlayback) _initialPlaybackDeadline?.cancel();
     _observePlaybackOutput();
+    unawaited(_refreshActualDecoder());
     if (_watchHdmi && _playback.native != null) {
       unawaited(_refreshMpvAudio());
       _mpvAudioWatch = Timer.periodic(
@@ -2878,8 +2965,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     await _advanceEpisode(surface, next);
   }
 
-  Future<void> _changeDecoder(MobileDecoderChoice target) async {
-    if (_advancing || _leaving || _background || target == widget.decoderChoice) return;
+  Future<void> _changeDecoder(MobileDecoderChoice target, {String? edition}) async {
+    if (_advancing || _leaving || _background) return;
+    if (target == widget.decoderChoice && _actualDecoder == target && _error == null) {
+      return;
+    }
     _advancing = true;
     final current = _position;
     final resume = _source == null
@@ -2893,7 +2983,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         settled,
         decoderChoice: target,
         resumeAt: resume,
-        mediaSourceId: _source?.plan.mediaSourceId ?? widget.decoderMediaSourceId,
+        mediaSourceId: edition ?? _source?.plan.mediaSourceId ?? widget.decoderMediaSourceId,
         episodeTracks: _episodeTracks,
         continueFullscreen: fullscreen,
       ));
@@ -3077,7 +3167,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             playbackStatus: _playbackStatus(),
             decoderPicker: !compact && widget.videoOutput != null
                 ? MobileDecoderPicker(
-                    selected: widget.decoderChoice,
+                    selected: _error == null ? _actualDecoder : null,
                     onSelected: (value) => unawaited(_changeDecoder(value)),
                   )
                 : null,

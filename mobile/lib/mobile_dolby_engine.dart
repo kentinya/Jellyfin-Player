@@ -89,6 +89,8 @@ class MobileDolbyEngine extends PlatformPlayer {
   bool _closed = false;
   bool dolbyDecoderConfirmed = false;
   bool hdr10BaseConfirmed = false;
+  bool? actualVideoHardware;
+  bool videoDecoderFailed = false;
   bool _expectHdr10Base = false;
   bool recovering = false;
   DolbyStartup? terminalFailure;
@@ -119,6 +121,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       return;
     }
     if (call.method == 'failure') {
+      if (call.arguments == 'videoDecoder') videoDecoderFailed = true;
       final result = switch (call.arguments) {
         'network' => DolbyStartup.network,
         'source' => DolbyStartup.sourceRejected,
@@ -142,6 +145,7 @@ class MobileDolbyEngine extends PlatformPlayer {
     }
     if (call.method != 'state' || call.arguments is! Map) return;
     final data = call.arguments as Map;
+    actualVideoHardware = data['videoHardware'] as bool?;
     final videos = (data['width'] as int? ?? 0, data['height'] as int? ?? 0);
     final params = VideoParams(
       dw: videos.$1,

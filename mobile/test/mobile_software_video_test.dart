@@ -109,7 +109,7 @@ void main() {
   test('manual software has no size veto and no server conversion', () async {
     final request = <Map<String, dynamic>>[];
     final track = stream(width: 3840, height: 2160, fps: 60);
-    expect(software().allows(MediaTrackInfo.fromJson(track)), isFalse);
+    expect(software().allows(MediaTrackInfo.fromJson(track)), isTrue);
     final result = await negotiateMobileSource(
       _api(track, request), _movie,
       software: software(),
@@ -145,28 +145,18 @@ void main() {
       () {
     final caps = software();
     expect(caps.codecs, {'av1', 'hevc', 'h264', 'vp9', 'mpeg2video', 'mpeg4'});
-    expect(software(lowRam: true).codecs, isEmpty);
-    expect(software(cores: 2).codecs, isEmpty);
+    expect(software(lowRam: true).codecs, caps.codecs);
+    expect(software(cores: 2).codecs, caps.codecs);
   });
 
-  test('cpu fallback budget avoids 4K, 60fps, HDR, and heavy AV1', () {
-    final caps = software();
-    expect(caps.allows(MediaTrackInfo.fromJson(stream())), isTrue);
-    expect(
-        caps.allows(MediaTrackInfo.fromJson(stream(width: 3840, height: 2160))),
-        isFalse);
-    expect(caps.allows(MediaTrackInfo.fromJson(stream(fps: 60))), isFalse);
-    expect(caps.allows(MediaTrackInfo.fromJson(stream(range: 'HLG'))), isFalse);
-    expect(caps.allows(MediaTrackInfo.fromJson(stream(range: 'Unknown'))),
-        isFalse);
-    expect(
-        caps.allows(
-            MediaTrackInfo.fromJson(stream(codec: 'av1', profile: 'main'))),
-        isFalse);
-    expect(
-        caps.allows(MediaTrackInfo.fromJson(
-            stream(codec: 'av1', profile: 'main', width: 1280, height: 720))),
-        isTrue);
+  test('software decoder inventory does not veto high resolution or fps', () {
+    final caps = software(lowRam: true, cores: 2);
+    expect(caps.allows(MediaTrackInfo.fromJson(
+      stream(codec: 'av1', profile: 'main', width: 3840, height: 2160,
+          fps: 60, range: 'Unknown'),
+    )), isTrue);
+    expect(caps.allows(MediaTrackInfo.fromJson(stream(range: 'HLG'))), isTrue);
+    expect(caps.allows(MediaTrackInfo.fromJson(stream(codec: 'vvc'))), isFalse);
   });
 
   test('confirmed HEVC hardware wins over the available CPU decoder', () async {
@@ -193,24 +183,16 @@ void main() {
     expect(requests.single['EnableTranscoding'], isFalse);
   });
 
-  test(
-      'larger unsupported source respects both strict and compatibility policies',
-      () async {
-    final large = stream(width: 3840, height: 2160);
-    await expectLater(
-        negotiateMobileSource(_api(large, [], compatible: true), _movie,
-            capabilities: const _Hardware(),
-            extraVideo: const _Hardware(),
-            software: software()),
-        throwsA(isA<JellyfinApiException>()));
+  test('4K HEVC remains eligible for local soft decode when hard is absent', () async {
+    final requests = <Map<String, dynamic>>[];
     final result = await negotiateMobileSource(
-        _api(large, [], compatible: true), _movie,
+        _api(stream(width: 3840, height: 2160, fps: 60), requests), _movie,
         capabilities: const _Hardware(),
         extraVideo: const _Hardware(),
-        software: software(),
-        mode: MobileSourceMode.originalPreferred);
-    expect(result.delivery, VideoDelivery.videoTranscode);
-    expect(result.softwareDecode, isFalse);
+        software: software(lowRam: true, cores: 2));
+    expect(result.delivery, VideoDelivery.directPlay);
+    expect(result.softwareDecode, isTrue);
+    expect(requests.single['EnableTranscoding'], isFalse);
   });
 
   test('VP9 Profile 2 SDR uses confirmed 10-bit hardware even at 4K', () async {

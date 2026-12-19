@@ -349,12 +349,6 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                             right: r,
                             child: _header(),
                           ),
-                          if (widget.decoderPicker case final picker?)
-                            Positioned(
-                              left: l + 4,
-                              bottom: bottom + (widget.ready ? 83 : 12),
-                              child: picker,
-                            ),
                           if (widget.ready) ...[
                             if (widget.playbackStatus == null)
                               Positioned(
@@ -449,6 +443,10 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
               ],
             ),
           ),
+          if (widget.decoderPicker case final picker?) ...[
+            const SizedBox(width: 6),
+            picker,
+          ],
           if (widget.enterPictureInPicture case final enter?)
             _roundButton(
               tooltip: '画中画',

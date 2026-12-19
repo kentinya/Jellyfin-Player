@@ -35,7 +35,8 @@ void viewport(WidgetTester t, Size size) {
 }
 
 Widget chrome(Player player,
-        {bool fullscreen = false, bool small = false, VoidCallback? enter, Widget? status}) =>
+        {bool fullscreen = false, bool small = false, VoidCallback? enter,
+         Widget? status, Widget? decoder}) =>
     MaterialApp(
       home: Scaffold(
         body: MobileVideoChrome(
@@ -46,6 +47,7 @@ Widget chrome(Player player,
           fullscreen: fullscreen,
           pictureInPicture: small,
           playbackStatus: status,
+          decoderPicker: decoder,
           enterPictureInPicture: enter,
           back: () {},
           toggleFullscreen: () {},
@@ -64,6 +66,24 @@ Widget chrome(Player player,
     );
 
 void main() {
+  testWidgets('decoder control is by the title and hidden in PiP', (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine();
+    final player = Player(platformPlayer: engine);
+    const control = SizedBox(width: 90, height: 36,
+        key: ValueKey('test-header-decoder'));
+    final finder = find.byKey(const ValueKey('test-header-decoder'));
+    await t.pumpWidget(chrome(player, fullscreen: true, decoder: control));
+    final name = t.getCenter(find.byKey(title));
+    final decoder = t.getCenter(finder);
+    expect(decoder.dx, greaterThan(name.dx));
+    expect((decoder.dy - name.dy).abs(), lessThan(32));
+    await t.pumpWidget(chrome(player, small: true, decoder: control));
+    expect(finder, findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
   testWidgets('PiP entry is explicit and small window hides player controls',
       (t) async {
     viewport(t, const Size(390, 844));

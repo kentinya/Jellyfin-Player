@@ -4,9 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:media_kit/media_kit.dart';
 
-import 'mobile_device_video.dart';
-
-/// This is permission to try a small original locally, not a benchmark.
+/// Decoder inventory permits a local attempt; it does not predict performance.
 class MobileSoftwareVideo {
   const MobileSoftwareVideo.disabled() : codecs = const {};
 
@@ -15,9 +13,7 @@ class MobileSoftwareVideo {
     required int cores,
     required int totalBytes,
     required bool lowRam,
-  }) : codecs = cores < 4 || totalBytes < 3072 * 1024 * 1024 || lowRam
-           ? const {}
-           : _parse(raw);
+  }) : codecs = _parse(raw);
 
   MobileSoftwareVideo._manual(this.codecs);
 
@@ -68,20 +64,9 @@ class MobileSoftwareVideo {
           ),
         );
       }
-      final (info, list) = await (
-        _channel
-            .invokeMapMethod<String, Object?>('videoMemorySnapshot')
-            .timeout(const Duration(milliseconds: 350)),
-        native
-            .getProperty('decoder-list')
-            .timeout(const Duration(milliseconds: 650)),
-      ).wait;
-      return MobileSoftwareVideo.fromInventory(
-        list,
-        cores: info?['processors'] as int? ?? 0,
-        totalBytes: info?['totalBytes'] as int? ?? 0,
-        lowRam: info?['lowRam'] != false || info?['lowMemory'] != false,
-      );
+      final list = await native.getProperty('decoder-list')
+          .timeout(const Duration(milliseconds: 850));
+      return MobileSoftwareVideo._manual(_parse(list));
     } catch (_) {
       return const MobileSoftwareVideo.disabled();
     }
@@ -133,30 +118,6 @@ class MobileSoftwareVideo {
   };
   Set<String> get legacy => codecs.intersection(const {'mpeg2video', 'mpeg4'});
 
-  bool allows(MediaTrackInfo track) {
-    final name = codec(track);
-    if (!ordinarySdr(track) || !codecs.contains(name)) return false;
-    final width = track.width, height = track.height, fps = track.frameRate;
-    final maxPixels = name == 'av1' ? 1280 * 720 : 1920 * 1080;
-    if (width == null ||
-        height == null ||
-        width <= 0 ||
-        height <= 0 ||
-        width > 1920 ||
-        height > 1920 ||
-        width * height > maxPixels ||
-        fps == null ||
-        !fps.isFinite ||
-        fps <= 0 ||
-        fps > 30.1 ||
-        (track.bitRate ?? 0) > 16000000) {
-      return false;
-    }
-    return switch (name) {
-      'hevc' => hevcProfile(track) != null,
-      'vp8' || 'vp9' || 'av1' => extraVideoMode(track) != null,
-      'h264' => (track.bitDepth ?? 8) <= 10,
-      _ => (track.bitDepth ?? 8) == 8,
-    };
-  }
+  // Codec presence permits a local attempt; it does not predict performance.
+  bool allows(MediaTrackInfo track) => acceptsManual(track);
 }

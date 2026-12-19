@@ -246,6 +246,7 @@ private class DolbyMediaSurface(
     private var manualAudioOff = false
     private var preserveOriginalTracks = false
     private var subtitleRetried = false
+    private var videoUnsupportedSent = false
     private var audioRetried = false
     private var openGeneration = 0
     private var foreground = true
@@ -363,7 +364,7 @@ private class DolbyMediaSurface(
                         }
                         .firstOrNull { it.name == decoderName }
                         ?.hardwareAccelerated
-                }.getOrNull() ?: if (strictSurface) true else null
+                }.getOrNull()
                 nativeMain10Decoder = expectHdr10Base && runCatching {
                     MediaCodecSelector.DEFAULT.getDecoderInfos(MimeTypes.VIDEO_H265, false, false)
                         .any { codec -> codec.name == decoderName && codec.hardwareAccelerated &&
@@ -400,6 +401,13 @@ private class DolbyMediaSurface(
                 publish()
             }
             override fun onTracksChanged(tracks: Tracks) {
+                if (strictSurface && !softwareVideo && !videoUnsupportedSent) {
+                    val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                    if (videoGroups.isNotEmpty() && videoGroups.none { it.isSupported }) {
+                        videoUnsupportedSent = true
+                        channel.invokeMethod("failure", "videoDecoder")
+                    }
+                }
                 audio = choices(tracks, C.TRACK_TYPE_AUDIO)
                 if (expectBaseTrueHd && !trueHdSelectedOnce) {
                     val options = audio.filter {
@@ -458,6 +466,15 @@ private class DolbyMediaSurface(
                     refused || status != null ||
                         error.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..
                             PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE -> "source"
+                    error.errorCode in setOf(
+                        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                        PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                        PlaybackException.ERROR_CODE_DECODING_FAILED,
+                        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    ) && (error !is ExoPlaybackException ||
+                        error.rendererFormat?.sampleMimeType?.startsWith("video/") == true ||
+                        error.rendererName?.contains("VideoRenderer") == true) -> "videoDecoder"
                     else -> "decoder"
                 }
                 if (!strictSurface && kind == "network" && retryNetworkOnce()) return
@@ -500,6 +517,7 @@ private class DolbyMediaSurface(
                         preserveOriginalTracks = !serverHls &&
                             call.argument<Boolean>("originalLocalTracks") == true
                         subtitleRetried = false
+                        videoUnsupportedSent = false
                         serverDeclaredSdr = false
                         pqFailed = false
                         pqShown = false

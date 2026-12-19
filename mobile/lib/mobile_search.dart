@@ -74,10 +74,10 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
         _term,
         parentId: widget.library?.id,
         types: widget.library?.isMovies == true
-            ? 'Movie'
+            ? 'Movie,Video'
             : widget.library?.isSeries == true
                 ? 'Series,Episode'
-                : 'Movie,Series,Episode',
+                : 'Movie,Series,Episode,Video',
         startIndex: start,
         limit: _limit,
       );

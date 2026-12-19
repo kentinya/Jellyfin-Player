@@ -3,8 +3,13 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 /// Metadata for the chosen original edition, never the player's live output.
 class MobileMediaInfoPanel extends StatelessWidget {
-  const MobileMediaInfoPanel({super.key, required this.plan});
+  const MobileMediaInfoPanel({
+    super.key,
+    required this.plan,
+    this.heading = '当前片源 · Jellyfin 元数据',
+  });
   final PlaybackPlan? plan;
+  final String heading;
 
   static const _unknown = '未报告';
   static final _safeField = RegExp(r'^[A-Za-z0-9][A-Za-z0-9 ._+(),-]{0,47}$');
@@ -48,7 +53,7 @@ class MobileMediaInfoPanel extends StatelessWidget {
       shrinkWrap: true,
       padding: const EdgeInsets.fromLTRB(14, 4, 14, 13),
       children: [
-        Text('当前片源 · Jellyfin 元数据',
+        Text(heading,
             style: Theme.of(context).textTheme.bodySmall),
         if (chosen == null)
           const Padding(

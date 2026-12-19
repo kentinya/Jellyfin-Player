@@ -73,7 +73,8 @@ class JellyfinItem {
     );
   }
 
-  bool get playable => type == 'Movie' || type == 'Episode' || type == 'Audio';
+  bool get playable =>
+      type == 'Movie' || type == 'Episode' || type == 'Video' || type == 'Audio';
   bool get isAudio => type == 'Audio';
   bool get hasResume => playable && playbackPositionTicks > 0 &&
       (runTimeTicks == null || playbackPositionTicks < runTimeTicks! * .95);
@@ -551,9 +552,11 @@ class JellyfinApi {
       'EnableUserData': 'true',
       'EnableTotalRecordCount': '$count',
       'Fields': 'Overview,ProductionYear,RunTimeTicks,Genres',
-      if (kind == VideoLibraryKind.movie && played != null)
+      if ((kind == VideoLibraryKind.movie || kind == VideoLibraryKind.movieAndVideo) &&
+          played != null)
         'IsPlayed': '$played',
-      if (kind == VideoLibraryKind.movie && genreId != null)
+      if ((kind == VideoLibraryKind.movie || kind == VideoLibraryKind.movieAndVideo) &&
+          genreId != null)
         'GenreIds': genreId,
       if (kind == VideoLibraryKind.episode)
         'IsMissing': 'false',
@@ -583,6 +586,35 @@ class JellyfinApi {
       'EnableImages': 'false',
     });
     return _itemsFromResponse(result);
+  }
+
+  /// Original source metadata without playback negotiation or a stream URL.
+  Future<List<PlaybackPlan>> fetchMediaSpecifications(JellyfinItem item) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final data = await _request(
+      'Items/${Uri.encodeComponent(item.id)}/PlaybackInfo',
+      query: {'UserId': id},
+    );
+    final raw = data['MediaSources'];
+    if (raw is! List) {
+      throw const JellyfinApiException('服务器未返回媒体规格',
+        kind: JellyfinFailureKind.invalidResponse);
+    }
+    return [
+      for (final source in raw.whereType<Map<String, dynamic>>())
+        if (source['Id'] is String && (source['Id'] as String).isNotEmpty)
+          PlaybackPlan(
+            item: item,
+            mediaSourceId: source['Id'] as String,
+            container: source['Container']?.toString(),
+            bitrate: (source['Bitrate'] as num?)?.toInt(),
+            tracks: (source['MediaStreams'] as List<dynamic>? ?? const [])
+                .whereType<Map<String, dynamic>>()
+                .map(MediaTrackInfo.fromJson)
+                .toList(growable: false),
+          ),
+    ];
   }
 
   /// Browse music independently of the mixed, capped home listing.
@@ -1565,7 +1597,9 @@ class QuickConnectCredentials {
 
 enum VideoLibraryKind {
   movie('Movie'), series('Series'), episode('Episode'),
-  mixed('Movie,Series,MusicAlbum,Audio');
+  mixed('Movie,Series,MusicAlbum,Audio'),
+  movieAndVideo('Movie,Video'),
+  mixedVideos('Movie,Series,Video');
   const VideoLibraryKind(this.apiName);
   final String apiName;
   List<String> get types => apiName.split(',');

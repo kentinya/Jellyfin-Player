@@ -10,6 +10,7 @@ import 'mobile_advanced_audio.dart';
 import 'mobile_catalog.dart';
 import 'mobile_decoder_choice.dart';
 import 'mobile_home.dart';
+import 'mobile_media_info.dart';
 import 'mobile_lan_http.dart';
 
 export 'mobile_lan_http.dart' show mobileServer;
@@ -1155,6 +1156,65 @@ class _DetailsState extends State<_Details> {
   late Future<List<JellyfinItem>> _episodes =
       widget.api.fetchSeriesEpisodes(widget.item.id);
 
+  Future<void> _openSpecifications(JellyfinItem item) async {
+    var request = widget.api.fetchMediaSpecifications(item);
+    var selected = 0;
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheet) => FractionallySizedBox(
+        heightFactor: .84,
+        child: SafeArea(
+          top: false,
+          child: StatefulBuilder(builder: (context, refresh) {
+            return FutureBuilder<List<PlaybackPlan>>(
+              future: request,
+              builder: (context, snapshot) {
+                final plans = snapshot.data ?? const <PlaybackPlan>[];
+                return Column(children: [
+                  Text('媒体规格', style: Theme.of(context).textTheme.titleLarge),
+                  const SizedBox(height: 8),
+                  if (snapshot.connectionState != ConnectionState.done)
+                    const Expanded(child: Center(child: CircularProgressIndicator()))
+                  else if (snapshot.hasError)
+                    Expanded(child: Center(child: TextButton(
+                      onPressed: () => refresh(() {
+                        selected = 0;
+                        request = widget.api.fetchMediaSpecifications(item);
+                      }),
+                      child: const Text('媒体规格读取失败，点此重试'),
+                    )))
+                  else if (plans.isEmpty)
+                    const Expanded(child: Center(child: Text('服务器未报告媒体规格')))
+                  else ...[
+                    if (plans.length > 1)
+                      DropdownButton<int>(
+                        value: selected,
+                        onChanged: (index) {
+                          if (index != null) refresh(() => selected = index);
+                        },
+                        items: [
+                          for (var i = 0; i < plans.length; i++)
+                            DropdownMenuItem(value: i, child: Text('版本 ${i + 1}')),
+                        ],
+                      ),
+                    Expanded(child: MobileMediaInfoPanel(
+                      key: ValueKey(selected),
+                      plan: plans[selected],
+                      heading: '原始片源 · Jellyfin 元数据',
+                    )),
+                  ],
+                ]);
+              },
+            );
+          }),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
@@ -1193,6 +1253,12 @@ class _DetailsState extends State<_Details> {
                   icon: const Icon(Icons.play_arrow_rounded),
                   label: Text(item.hasResume ? '继续播放' : '播放'),
                 ),
+                if (item.type != 'Audio')
+                  OutlinedButton.icon(
+                    onPressed: () => _openSpecifications(item),
+                    icon: const Icon(Icons.info_outline_rounded),
+                    label: const Text('媒体规格'),
+                  ),
                 if (widget.trial case final trial?)
                   OutlinedButton(
                     onPressed: () => trial(item),
@@ -1231,16 +1297,21 @@ class _DetailsState extends State<_Details> {
                   title: Text(episode.name),
                   subtitle: Text(episode.subtitle),
                   onTap: () => widget.play(episode),
-                  trailing: widget.trial == null
-                      ? null
-                      : PopupMenuButton<String>(
-                          tooltip: '剧集播放选项',
-                          onSelected: (_) => widget.trial?.call(episode),
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                                value: 'hdr10', child: Text('HDR10 试播')),
-                          ],
-                        ),
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    IconButton(
+                      tooltip: '媒体规格',
+                      onPressed: () => _openSpecifications(episode),
+                      icon: const Icon(Icons.info_outline_rounded),
+                    ),
+                    if (widget.trial != null)
+                      PopupMenuButton<String>(
+                        tooltip: '剧集播放选项',
+                        onSelected: (_) => widget.trial?.call(episode),
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'hdr10', child: Text('HDR10 试播')),
+                        ],
+                      ),
+                  ]),
                 );
               },
             );

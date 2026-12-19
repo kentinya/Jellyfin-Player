@@ -1559,7 +1559,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         : settings.pathFor(sdrSource: !source.plan.isHdr);
     final useVidzerRenderer = _vidzerRouting && !software &&
         (source.hdrRoute?.localProcessed == true ||
-            (filterWithMpv && outputPath != MobileVideoOutputPath.pictureProcessingToHdr));
+            (filterWithMpv && outputPath != MobileVideoOutputPath.pictureProcessingToHdr) ||
+            (!settings.pictureProcessing && source.hdrRoute?.toneMapToSdr == true));
     final usesMedia3Audio = !software && !useVidzerRenderer &&
         outputPath != MobileVideoOutputPath.pictureProcessing &&
         outputPath != MobileVideoOutputPath.pictureProcessingToHdr &&
@@ -1595,12 +1596,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     if (useVidzerRenderer) {
       _nativeOpening = _tryDolbyQuality(source,
-          gpuNext: true, applyFilters: filterWithMpv);
+          gpuNext: true, applyFilters: filterWithMpv,
+          directDecode: !filterWithMpv);
       final ready = await _nativeOpening!;
       if (!mounted || _leaving) return;
       if (!ready) {
         throw const JellyfinApiException(
-            'Vidzer 未完成硬解回拷、色彩还原或显示输出。未切换到 Media3。');
+            'Vidzer 未完成指定硬解模式、色彩还原或显示输出。未自动切换。');
       }
       await _finishOpening(source);
       return;
@@ -1691,7 +1693,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           final p5 = await original(caps: mpvAudio, edition: source.plan.mediaSourceId,
               forceLocalP5: true);
           if (!mounted || _leaving) return;
-          _nativeOpening = _tryDolbyQuality(p5, gpuNext: true, applyFilters: false);
+          _nativeOpening = _tryDolbyQuality(p5, gpuNext: true, applyFilters: false,
+              directDecode: true);
           if (await _nativeOpening!) {
             if (mounted && !_leaving) await _finishOpening(p5);
             return;
@@ -1796,7 +1799,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<bool> _tryDolbyQuality(MobileVideoSource original,
-      {bool gpuNext = false, bool applyFilters = true}) async {
+      {bool gpuNext = false, bool applyFilters = true,
+       bool directDecode = false}) async {
     final base = mobileDolbyCompatibleBase(original.hdrRoute?.source) ??
         original.hdrRoute?.output ?? MobileHdrFormat.sdrBase;
     final engine = _playback.native;
@@ -1887,7 +1891,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         if (!_background && _nativeCurrent) await _player.play();
       }
     }, gpuNext: gpuNext, dolbyProfile: dolbyProfile, displayModes: displayModes,
-        allow8BitDolby: source.hdrRoute?.source == MobileHdrSourceKind.dv82);
+        allow8BitDolby: source.hdrRoute?.source == MobileHdrSourceKind.dv82,
+        directDecode: directDecode);
     if (ready && _nativeCurrent) {
       setState(() {
         _nativeActive = true;
@@ -1955,6 +1960,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     }
     if (route.toneMapToSdr) {
+      if (_vidzerRouting) {
+        _nativeOpening = _tryDolbyQuality(source, gpuNext: true,
+            applyFilters: false, directDecode: true);
+        if (await _nativeOpening!) return DolbyStartup.ready;
+        return _nativeNetworkFailure ? DolbyStartup.network : DolbyStartup.unsupported;
+      }
       final mapped = await _tryLocalSdr(source, hardwareOnly: true);
       if (mapped) return DolbyStartup.ready;
       return _sdrNetworkFailure ? DolbyStartup.network : DolbyStartup.unsupported;

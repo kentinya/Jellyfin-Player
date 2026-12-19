@@ -40,6 +40,7 @@ class MobileDolbyQuality {
     List<String> displayModes = const ['pq'],
     bool gpuNext = false,
     bool allow8BitDolby = false,
+    bool directDecode = false,
   }) async {
     if (!gpuNext && !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
       return false;
@@ -63,7 +64,7 @@ class MobileDolbyQuality {
           outputTransfer = acquired;
           final settings = {
             'options/vo': 'libmpv',
-            'options/hwdec': 'mediacodec-copy',
+            'options/hwdec': directDecode ? 'mediacodec' : 'mediacodec-copy',
             'options/hwdec-software-fallback': 'no',
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
             'options/target-trc': hdrOutput ? acquired : 'srgb',
@@ -95,7 +96,8 @@ class MobileDolbyQuality {
             ]);
             final processed = gpuNext
                 ? acceptsProcessedFrame(dolbyProfile, '${state[0]}', '${state[1]}',
-                    '${state[3]}', '${state[4]}', allow8BitDolby: allow8BitDolby)
+                    '${state[3]}', '${state[4]}', allow8BitDolby: allow8BitDolby,
+                    directDecode: directDecode)
                 : acceptsFrame(input, '${state[0]}', '${state[1]}',
                     '${state[2]}', '${state[3]}');
             if (_live && state[5] == true && processed) {
@@ -116,12 +118,13 @@ class MobileDolbyQuality {
 
   static bool acceptsProcessedFrame(
     int? profile, String vo, String hwdec, String pixelFormat, String frameProfile,
-    {bool allow8BitDolby = false}
-  ) => vo.trim() == 'libmpv' && hwdec.trim() == 'mediacodec-copy' &&
+    {bool allow8BitDolby = false, bool directDecode = false}
+  ) => vo.trim() == 'libmpv' &&
+      hwdec.trim() == (directDecode ? 'mediacodec' : 'mediacodec-copy') &&
       pixelFormat.trim().isNotEmpty &&
       (profile == null ||
           (int.tryParse(frameProfile.trim()) == profile &&
-              (allow8BitDolby || RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
+              (allow8BitDolby || (directDecode && pixelFormat.trim() == 'mediacodec') || RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
                   .hasMatch(pixelFormat.trim().toLowerCase()))));
 
   static bool acceptsFrame(

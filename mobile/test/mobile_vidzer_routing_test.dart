@@ -11,6 +11,15 @@ void main() {
     expect(mobileProcessedDisplayModes(null, false, {2, 3}), ['sdr']);
   });
 
+  test('no-filter route requires direct MediaCodec and Dolby data', () {
+    bool accepts(String mode, String profile) => MobileDolbyQuality
+        .acceptsProcessedFrame(5, 'libmpv', mode, 'mediacodec', profile,
+            directDecode: true);
+    expect(accepts('mediacodec', '5'), isTrue);
+    expect(accepts('mediacodec-copy', '5'), isFalse);
+    expect(accepts('mediacodec', ''), isFalse);
+  });
+
   test('P5 copy rejects rendered frames without Dolby metadata', () {
     bool accepts(String profile, String mode, String pixels) =>
         MobileDolbyQuality.acceptsProcessedFrame(5, 'libmpv', mode, pixels, profile);

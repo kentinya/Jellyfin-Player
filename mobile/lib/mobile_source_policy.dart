@@ -381,6 +381,10 @@ class MobileOriginalUnsupported extends JellyfinApiException {
   const MobileOriginalUnsupported(super.message);
 }
 
+class MobileAudioOriginalUnsupported extends JellyfinApiException {
+  const MobileAudioOriginalUnsupported(super.message);
+}
+
 Future<MobileVideoSource> negotiateMobileSource(
   JellyfinApi api,
   JellyfinItem item, {
@@ -394,6 +398,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   bool sdrCompatibilityOnly = false,
   bool manualSoftware = false,
   String? mediaSourceId,
+  int? audioStreamIndex,
   Duration? resumeAt,
   void Function(List<PlaybackPlan>)? onSourceMetadata,
   MobileSoftwareVideo software = const MobileSoftwareVideo.disabled(),
@@ -513,7 +518,8 @@ Future<MobileVideoSource> negotiateMobileSource(
       canProbeHdr10 &&
       displays.contains(MobileHdrFormat.hdr10.displayType);
   final advertisedAudio = media3TrueHd
-      ? MobileAudioCapabilities.fromDecoders({...audio.codecs, 'truehd'})
+      ? MobileAudioCapabilities.fromDecoders(
+          {...audio.codecs, 'truehd'}, media3: audio.media3)
       : audio;
 
   Map<String, Object?> originalProfile({bool scopedDolby81 = false}) =>
@@ -553,6 +559,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       maxStreamingBitrate: mode.maxStreamingBitrate,
       preferDirectWithEmbeddedPgs: mode == MobileSourceMode.originalPreferred,
       mediaSourceId: mediaSourceId,
+      audioStreamIndex: audioStreamIndex,
       startAt: resumeAt,
       onSourceMetadata: onSourceMetadata,
       deviceProfile: originalProfile(),
@@ -627,7 +634,7 @@ Future<MobileVideoSource> negotiateMobileSource(
           kind == MobileHdrSourceKind.dv81 &&
           container == 'mkv' &&
           audio.selectedCodec(plan) == 'truehd' &&
-          audio.hasKnownIncompatibleAudio(plan) &&
+          (audio.media3 || audio.hasKnownIncompatibleAudio(plan)) &&
           (plan.directUrl?.scheme == 'https' ||
               mobileLanSessions[api]?.permits(plan.directUrl!) == true);
       for (final output in hdrOutputOrder(kind, codec: codec)) {
@@ -749,11 +756,10 @@ Future<MobileVideoSource> negotiateMobileSource(
       if (blockedHdr) {
         throw const MobileOriginalUnsupported('当前 HDR 原片没有受支持的播放路径。');
       }
-      throw JellyfinApiException(
-        unsupported.isNotEmpty
-            ? '强制原画：本机未确认支持该片源的视频规格。可换一个版本，或选择原画优先尝试兼容流。'
-            : '强制原画：本机不能解码该版本的音轨。可换一个版本，或选择原画优先尝试兼容流。',
-      );
+      if (unsupported.isNotEmpty) {
+        throw const MobileOriginalUnsupported('本机未确认支持该片源的视频规格。');
+      }
+      throw const MobileAudioOriginalUnsupported('当前播放器不能解码这条音轨。');
     }
   }
 
@@ -831,6 +837,7 @@ MobileVideoSource selectMobileSource(
   Map<String, MobileHdrRoute> hdrRoutes = const {},
   Set<String> softwareSources = const {},
   bool requireEncodedAudio = false,
+  Set<String> verifiedHdrVideoCopy = const {},
 }) {
   MobileVideoSource? best;
   var bestRank = 99;
@@ -891,10 +898,15 @@ MobileVideoSource selectMobileSource(
         !_hasExplicitAacEncode(server)) {
       continue;
     }
-    // Never knowingly copy HDR into the SDR Android profile. If Jellyfin
-    // cannot confirm that this path re-encodes HDR, do not claim compatibility.
+    // Only the explicit AAC-encode/video-copy helper can offer a verified
+    // HDR audio-only stream. The ordinary SDR compatibility path stays closed.
+    final hdrAudioOnly = plan.isHdr && !videoUnsupported &&
+        delivery == VideoDelivery.audioTranscode &&
+        verifiedHdrVideoCopy.contains(plan.mediaSourceId) &&
+        hdrRoutes.containsKey(plan.mediaSourceId) &&
+        _hasExplicitAacEncode(server);
     if ((plan.isHdr || videoUnsupported) &&
-        delivery != VideoDelivery.videoTranscode) {
+        delivery != VideoDelivery.videoTranscode && !hdrAudioOnly) {
       continue;
     }
     final rank = switch (delivery) {
@@ -920,6 +932,7 @@ MobileVideoSource selectMobileSource(
       serverPath: true,
       deliveryReasons: plan.serverDeliveryReasons,
       sourceCount: editions,
+      hdrRoute: hdrAudioOnly ? hdrRoutes[plan.mediaSourceId] : null,
       softwareDecode: (delivery == VideoDelivery.remux ||
               delivery == VideoDelivery.audioTranscode) &&
           softwareSources.contains(plan.mediaSourceId),

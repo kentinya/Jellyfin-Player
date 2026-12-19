@@ -82,6 +82,7 @@ private class DolbyMediaSurface(
     @Volatile private var strictSurface = false
     @Volatile private var processingSdr = false
     private var expectServerSdr = false
+    private var expectServerAudioOnly = false
     private var serverDeclaredSdr = false
     @Volatile private var pqBridge: SdrPqBridge? = null
     private var pqHolderCallback: SurfaceHolder.Callback? = null
@@ -444,11 +445,13 @@ private class DolbyMediaSurface(
                         val url = Uri.parse(raw)
                         val relay = call.argument<Boolean>("lanRelay") == true
                         val serverSdr = call.argument<Boolean>("expectServerSdr") == true
+                        val serverAudioOnly = call.argument<Boolean>("serverAudioOnly") == true
+                        val serverHls = serverSdr || serverAudioOnly
                         if (relay) {
                             require(url.scheme == "http" && url.host == "127.0.0.1" &&
                                 url.port in 1..65535 && url.userInfo == null &&
                                 url.encodedQuery == null && url.fragment == null &&
-                                (if (serverSdr) Regex("^/media/[a-f0-9]{48}[.]m3u8$")
+                                (if (serverHls) Regex("^/media/[a-f0-9]{48}[.]m3u8$")
                                  else Regex("^/media/[a-f0-9]{48}$"))
                                     .matches(url.encodedPath.orEmpty()))
                         } else {
@@ -458,7 +461,8 @@ private class DolbyMediaSurface(
                         closePq()
                         strictSurface = call.argument<Boolean>("strictSurface") == true
                         processingSdr = strictSurface && call.argument<Boolean>("sdrToHdr") == true
-                        require(!serverSdr || (strictSurface && !processingSdr))
+                        require(!serverHls || (strictSurface && !processingSdr))
+                        expectServerAudioOnly = serverAudioOnly
                         expectServerSdr = serverSdr
                         serverDeclaredSdr = false
                         pqFailed = false
@@ -524,7 +528,7 @@ private class DolbyMediaSurface(
                         val start = call.argument<Number>("start")?.toLong() ?: 0L
                         val play = call.argument<Boolean>("play") == true
                         val startPlayer = {
-                            val mediaSource = if (expectServerSdr) {
+                            val mediaSource = if (expectServerSdr || expectServerAudioOnly) {
                                 HlsMediaSource.Factory(upstream).createMediaSource(media)
                             } else {
                                 ProgressiveMediaSource.Factory(upstream).createMediaSource(media)
@@ -947,7 +951,11 @@ private class DolbyMediaSurface(
         val trueHdPcmWritten = ffmpegTrueHdDecoder && audioOutputSink?.writtenMode == "pcm" &&
             audio.any { it.group.isTrackSelected(it.index) &&
                 it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_TRUEHD }
-        val audioReady = (!expectHdr10Base || unmutedOnce || trueHdPcmWritten) &&
+        val serverAacSelected = !expectServerAudioOnly ||
+            audio.any { it.group.isTrackSelected(it.index) &&
+                it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_AAC }
+        val audioReady = serverAacSelected &&
+            (!expectHdr10Base || unmutedOnce || trueHdPcmWritten) &&
             player.playbackState == Player.STATE_READY && !audioFailureSent &&
             (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })
         if (recoverPosition != null && !repreparePending && (shownDolby || shownHdr10Base) && audioReady) {

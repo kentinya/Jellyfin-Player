@@ -229,6 +229,18 @@ class MainActivity : FlutterActivity() {
             "app.jellyfincinema/android_video_capabilities"
         ).setMethodCallHandler { call, result ->
             val method = call.method
+            if (method == "media3AudioInventory") {
+                result.success(Media3AudioInventory.inventory())
+                return@setMethodCallHandler
+            }
+            if (method == "media3AudioTrackSupport") {
+                result.success(Media3AudioInventory.support(
+                    call.argument<String>("codec").orEmpty(),
+                    call.argument<Int>("sampleRate") ?: 0,
+                    call.argument<Int>("channels") ?: 0,
+                ))
+                return@setMethodCallHandler
+            }
             if (method == "media3TrueHdDecoder") {
                 result.success(runCatching {
                     FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_TRUEHD)

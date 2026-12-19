@@ -24,6 +24,7 @@ import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
 import 'mobile_decoder_choice.dart';
 import 'mobile_hdr_server_fallback.dart';
+import 'mobile_server_audio_fallback.dart';
 import 'mobile_dolby_engine.dart';
 import 'mobile_dolby_compatibility.dart';
 import 'mobile_media3_subtitles.dart';
@@ -146,6 +147,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<DolbyStartup>? _dolbyOpening;
   MobileDolbyEngine? _dolby;
   MobileMedia3Subtitles? _media3Subtitles;
+  MediaTrackInfo? _explicitAudio;
   bool _dolbyVisible = false, _dolbyReady = false;
   bool _sdrPending = false, _sdrVerified = false, _sdrNetworkFailure = false;
   int _dolbyViewGeneration = 0;
@@ -163,7 +165,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       bool strictSurface = false,
       bool sdrToHdr = false,
       bool pictureProcessing = false,
-      bool expectServerSdr = false}) async {
+      bool expectServerSdr = false,
+      bool serverAudioOnly = false}) async {
     _dolbySurface = Completer<MethodChannel?>();
     setState(() {
       ++_dolbyViewGeneration;
@@ -185,6 +188,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         sdrToHdr: sdrToHdr,
         pictureProcessing: pictureProcessing,
         expectServerSdr: expectServerSdr,
+        serverAudioOnly: serverAudioOnly,
         hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi &&
             source.hdrRoute?.media3Hdr10Base != true,
         onRecoveryChanged: (_) {
@@ -204,11 +208,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       await _openCurrentFile(source, startPaused: startPaused)
           .timeout(const Duration(seconds: 3));
       final result = await engine.waitForStartup(
-        timeout: Duration(seconds: expectServerSdr ? 20 : 9),
+        timeout: Duration(seconds: expectServerSdr || serverAudioOnly ? 20 : 9),
       );
       if (!mounted || _leaving) return DolbyStartup.unsupported;
       if (result != DolbyStartup.ready) return result;
-      if (!_episodeTracks.empty) await _restoreEpisodeTracks();
+      if (!_episodeTracks.empty || _explicitAudio != null) await _restoreEpisodeTracks();
       if (!mounted || _leaving) return DolbyStartup.unsupported;
       if (_background) await _player.pause();
       if (engine.terminalFailure case final failed?) return failed;
@@ -353,7 +357,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               targetGamma: values[4],
               targetPrimaries: values[5],
             )) {
-          if (!_episodeTracks.empty) await _restoreEpisodeTracks();
+          if (!_episodeTracks.empty || _explicitAudio != null) await _restoreEpisodeTracks();
           if (!current()) return false;
           setState(() {
             _sdrVerified = true;
@@ -1430,44 +1434,111 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _openConfiguredOutput(MobileVideoOutputSettings settings) async {
     final software = widget.decoderChoice == MobileDecoderChoice.software;
+    final preferMedia3 = !software && (!settings.pictureProcessing || settings.sdrToHdr);
     final (audio, availableSoftware, media3TrueHd) = await (
-      MobileAudioCapabilities.probe(_playback.primary),
+      preferMedia3
+          ? MobileAudioCapabilities.probeMedia3()
+          : MobileAudioCapabilities.probe(_playback.primary),
       software
           ? MobileSoftwareVideo.probe(_playback.primary, manual: true)
           : Future.value(const MobileSoftwareVideo.disabled()),
-      !software && !settings.pictureProcessing
+      preferMedia3
           ? MobileAudioCapabilities.media3HasTrueHd()
           : Future.value(false),
     ).wait;
     if (!mounted || _leaving) return;
     List<PlaybackPlan> metadata = const [];
+    Future<MobileVideoSource> original({
+      MobileAudioCapabilities? caps,
+      String? edition,
+      int? audioIndex,
+      bool allowNativeDolby = true,
+    }) => negotiateMobileSource(
+      widget.api,
+      widget.item,
+      mode: MobileSourceMode.originalOnly,
+      audio: caps ?? audio,
+      software: availableSoftware,
+      allowLocalHdrToneMap: _allowSdrToneMap,
+      allowMedia3TrueHd: (caps ?? audio).media3 && media3TrueHd,
+      allowNativeDolby: allowNativeDolby,
+      manualSoftware: software,
+      mediaSourceId: edition ?? widget.decoderMediaSourceId,
+      audioStreamIndex: audioIndex,
+      resumeAt: widget.decoderResume,
+      onSourceMetadata: (value) => metadata = value,
+    );
+
+    MobileVideoSource? retriedWithAudio;
+    Future<bool> chooseAnother(PlaybackPlan plan, MobileAudioCapabilities caps,
+        {bool allowNativeDolby = true}) async {
+      final chosen = await _chooseCompatibleAudio(plan, caps);
+      if (chosen == null || !mounted || _leaving) return false;
+      _explicitAudio = chosen;
+      retriedWithAudio = await original(caps: caps, edition: plan.mediaSourceId,
+          audioIndex: chosen.index, allowNativeDolby: allowNativeDolby);
+      return true;
+    }
+
     late MobileVideoSource source;
     try {
-      source = await negotiateMobileSource(
-        widget.api,
-        widget.item,
-        mode: MobileSourceMode.originalOnly,
-        audio: audio,
-        software: availableSoftware,
-        allowLocalHdrToneMap: _allowSdrToneMap,
-        allowMedia3TrueHd: media3TrueHd,
-        manualSoftware: software,
-        mediaSourceId: widget.decoderMediaSourceId,
-        resumeAt: widget.decoderResume,
-        onSourceMetadata: (value) => metadata = value,
-      );
+      source = await original();
     } on JellyfinApiException catch (error) {
-      final original = metadata.length == 1 ? metadata.single : null;
-      if (!settings.allowServerTranscode || software || original?.videoTrack == null ||
-          (error is! JellyfinNoPlaybackPath && error is! MobileOriginalUnsupported)) {
-        rethrow;
-      }
+      final plan = metadata.length == 1 ? metadata.single : null;
+      final selected = plan == null ? null : audio.selectedTrack(plan);
+      final audioIssue = error is MobileAudioOriginalUnsupported ||
+          (error is JellyfinNoPlaybackPath && selected != null &&
+              await audio.supportsTrack(selected, plan?.container) == false);
       if (!mounted || _leaving) return;
-      await _openServerSdr(original!);
-      return;
+      if (audioIssue && plan != null && await chooseAnother(plan, audio)) {
+        source = retriedWithAudio!;
+      } else {
+        if (!settings.allowServerTranscode || software || plan?.videoTrack == null ||
+            (error is! JellyfinNoPlaybackPath &&
+                error is! MobileOriginalUnsupported &&
+                error is! MobileAudioOriginalUnsupported)) {
+          rethrow;
+        }
+        if (!mounted || _leaving) return;
+        if (audioIssue && await _openServerAudioOnly(plan!)) {
+          return;
+        }
+        await _openServerSdr(plan!);
+        return;
+      }
     }
     if (!mounted || _leaving) return;
     _source = source;
+    final outputPath = settings.pathFor(sdrSource: !source.plan.isHdr);
+    final usesMedia3Audio = !software &&
+        outputPath != MobileVideoOutputPath.pictureProcessing &&
+        source.hdrRoute?.toneMapToSdr != true &&
+        !(source.hdrRoute?.source == MobileHdrSourceKind.dv7 &&
+            source.hdrRoute?.baseLayer == true);
+    final actualCaps = usesMedia3Audio == audio.media3
+        ? audio
+        : usesMedia3Audio
+            ? await MobileAudioCapabilities.probeMedia3()
+            : await MobileAudioCapabilities.probe(_playback.primary);
+    if (!mounted || _leaving) return;
+    final selected = actualCaps.selectedTrack(source.plan);
+    if (selected != null &&
+        await actualCaps.supportsTrack(selected, source.plan.container) == false) {
+      if (!mounted || _leaving) return;
+      if (await chooseAnother(source.plan, actualCaps,
+          allowNativeDolby: usesMedia3Audio)) {
+        source = retriedWithAudio!;
+        if (!mounted || _leaving) return;
+        _source = source;
+      } else if (!software && settings.allowServerTranscode) {
+        if (!mounted || _leaving) return;
+        if (await _openServerAudioOnly(source.plan)) return;
+        await _openServerSdr(source.plan);
+        return;
+      } else {
+        throw const JellyfinApiException('当前播放内核不支持这条音轨。');
+      }
+    }
     if (source.delivery != VideoDelivery.directPlay) {
       throw const JellyfinApiException('没有可直放的原片。');
     }
@@ -1513,10 +1584,34 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         final terminal = _dolby?.terminalFailure;
         if (_dolby != null || _dolbyVisible) await _useMpvAfterDolby();
         if (!mounted || _leaving) return;
+        if (terminal == DolbyStartup.audioUnsupported && _explicitAudio == null) {
+          if (await chooseAnother(source.plan, actualCaps)) {
+            if (!mounted || _leaving) return;
+            source = retriedWithAudio!;
+            _source = source;
+            _dolbyOpening = _tryDolby(source, strictSurface: true,
+                sdrToHdr: converting, pictureProcessing: settings.pictureProcessing);
+            final alternate = await _dolbyOpening!;
+            if (!mounted || _leaving) return;
+            if (alternate == DolbyStartup.ready) {
+              await _finishOpening(source);
+              return;
+            }
+            await _useMpvAfterDolby();
+            if (alternate == DolbyStartup.network || alternate == DolbyStartup.sourceRejected) {
+              throw const JellyfinApiException('换音轨后无法读取当前片源。');
+            }
+          }
+        }
+        if (!mounted || _leaving) return;
         if (!converting && terminal == DolbyStartup.unsupported &&
             mobileDolbyCompatibleBase(source.hdrRoute?.source) != null &&
             source.hdrRoute?.output.dolbyProfile != null) {
-          final compatible = await _negotiateDolbyBase(source, audio);
+          final fallbackAudio = source.hdrRoute?.source == MobileHdrSourceKind.dv7
+              ? await MobileAudioCapabilities.probe(_playback.primary)
+              : audio;
+          if (!mounted || _leaving) return;
+          final compatible = await _negotiateDolbyBase(source, fallbackAudio);
           if (!mounted || _leaving) return;
           if (compatible != null) {
             _source = compatible;
@@ -1537,6 +1632,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             settings.allowServerTranscode &&
             (terminal == DolbyStartup.unsupported ||
                 terminal == DolbyStartup.audioUnsupported)) {
+          if (terminal == DolbyStartup.audioUnsupported &&
+              await _openServerAudioOnly(source.plan)) {
+            return;
+          }
           await _openServerSdr(source.plan);
           return;
         }
@@ -1567,10 +1666,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       for (final option in options.entries) {
         await native.setProperty('options/${option.key}', option.value);
       }
-      _openingFile = _openCurrentFile(source, startPaused: !_episodeTracks.empty);
+      _openingFile = _openCurrentFile(source, startPaused: !_episodeTracks.empty || _explicitAudio != null);
       await _openingFile;
       if (!mounted || _leaving) return;
-      if (!_episodeTracks.empty) {
+      if (!_episodeTracks.empty || _explicitAudio != null) {
         await _restoreEpisodeTracks();
         if (!mounted || _leaving) return;
         if (!_background) await _player.play();
@@ -1637,6 +1736,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<DolbyStartup> _startDolbyCompatibility(MobileVideoSource source) async {
     final route = source.hdrRoute;
     if (route == null || !route.baseLayer) return DolbyStartup.unsupported;
+    if (route.toneMapToSdr || route.source == MobileHdrSourceKind.dv7) {
+      final caps = await MobileAudioCapabilities.probe(_playback.primary);
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      final track = caps.selectedTrack(source.plan);
+      if (track != null && await caps.supportsTrack(track, source.plan.container) == false) {
+        return DolbyStartup.audioUnsupported;
+      }
+    }
     if (route.toneMapToSdr) {
       final mapped = await _tryLocalSdr(source, hardwareOnly: true);
       if (mapped) return DolbyStartup.ready;
@@ -1672,6 +1779,109 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (!mounted || _leaving) return DolbyStartup.unsupported;
     if (result != DolbyStartup.ready) await _useMpvAfterDolby();
     return result;
+  }
+
+  Future<MediaTrackInfo?> _chooseCompatibleAudio(
+      PlaybackPlan original, MobileAudioCapabilities caps) async {
+    final selected = caps.selectedTrack(original);
+    final available = <MediaTrackInfo>[];
+    for (final track in original.tracks) {
+      if (track.type != 'Audio' || track.isExternal == true ||
+          track.index == null || track.index == selected?.index) {
+        continue;
+      }
+      if (await caps.supportsTrack(track, original.container) == true) {
+        available.add(track);
+      }
+    }
+    if (available.isEmpty || !mounted || _leaving) return null;
+    return showDialog<MediaTrackInfo>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('当前音轨不兼容，选择另一条'),
+        children: [
+          for (final track in available)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialog, track),
+              child: Text([
+                if (track.language?.isNotEmpty == true) track.language!,
+                if (track.codec?.isNotEmpty == true) track.codec!.toUpperCase(),
+                if (track.channelCount != null) '${track.channelCount} 声道',
+                '音轨 ${track.index}',
+              ].join(' · '')),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('不换音轨'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  AudioTrack? _explicitAudioMatch(Tracks tracks, MediaTrackInfo wanted) {
+    final codec = canonicalMobileAudioCodec(wanted.codec);
+    if (codec == null) return null;
+    final candidates = tracks.audio.where((track) =>
+        isRealTrack(track.id) &&
+        canonicalMobileAudioCodec(track.codec) == codec &&
+        (wanted.channelCount == null || track.channelscount == null ||
+            track.channelscount == wanted.channelCount) &&
+        (wanted.sampleRate == null || track.samplerate == null ||
+            track.samplerate == wanted.sampleRate)).toList();
+    if (candidates.length == 1) return candidates.single;
+    final language = wanted.language?.trim().toLowerCase();
+    final sameLanguage = candidates
+        .where((track) => language != null && track.language?.trim().toLowerCase() == language)
+        .toList();
+    if (sameLanguage.length == 1) return sameLanguage.single;
+    final title = wanted.title?.trim().toLowerCase();
+    final sameTitle = (sameLanguage.isEmpty ? candidates : sameLanguage)
+        .where((track) => title != null && track.title?.trim().toLowerCase() == title)
+        .toList();
+    return sameTitle.length == 1 ? sameTitle.single : null;
+  }
+
+  Future<MobileHdrRoute?> _serverAudioHdrRoute(PlaybackPlan original) async {
+    final track = original.videoTrack;
+    final kind = track == null ? null : hdrSourceKind(track);
+    if (track == null || kind == null) return null;
+    final caps = const AndroidHdrFormatCapabilities();
+    final displays = await caps.displayTypes();
+    for (final output in hdrOutputOrder(kind, codec: mobileHdrCodec(track))) {
+      if (kind == MobileHdrSourceKind.dv7 && output.dolbyProfile == null) continue;
+      if ((output.displayType == 0 || displays.contains(output.displayType)) &&
+          await caps.supports(output, track)) {
+        return MobileHdrRoute(kind, output);
+      }
+    }
+    return null;
+  }
+
+  Future<bool> _openServerAudioOnly(PlaybackPlan original) async {
+    final hdr = original.isHdr ? await _serverAudioHdrRoute(original) : null;
+    if (!mounted || _leaving || (original.isHdr && hdr == null)) return false;
+    final compatible = await negotiateServerAudioFallback(
+      widget.api, widget.item,
+      original: original,
+      route: hdr,
+      resumeAt: widget.decoderResume ?? _source?.resume ?? widget.item.resumeAt,
+    );
+    if (compatible == null || !mounted || _leaving) return false;
+    _explicitAudio = null; // The selected stream is now AAC in the server playlist.
+    _source = compatible;
+    _dolbyOpening = _tryDolby(compatible, strictSurface: true, serverAudioOnly: true);
+    final ready = await _dolbyOpening!;
+    if (!mounted || _leaving) return false;
+    if (ready == DolbyStartup.ready) {
+      await _finishOpening(compatible);
+      return true;
+    }
+    await _useMpvAfterDolby();
+    if (ready == DolbyStartup.network || ready == DolbyStartup.sourceRejected) {
+      throw const JellyfinApiException('无法读取服务器的音频兼容流，未切换视频编码。');
+    }
+    return false;
   }
 
   Future<void> _openServerSdr(PlaybackPlan original) async {
@@ -2203,7 +2413,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     }
     if (!mounted || _leaving) return;
-    final audio = _episodeTracks.audio(tracks);
+    final audio = _explicitAudio == null
+        ? _episodeTracks.audio(tracks)
+        : _explicitAudioMatch(tracks, _explicitAudio!);
     final subtitle = _episodeTracks.subtitle(tracks);
     try {
       if (audio != null) await _player.setAudioTrack(audio);

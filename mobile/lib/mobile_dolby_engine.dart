@@ -61,6 +61,7 @@ class MobileDolbyEngine extends PlatformPlayer {
     this.sdrToHdr = false,
     this.pictureProcessing = false,
     this.expectServerSdr = false,
+    this.serverAudioOnly = false,
   }) : super(configuration: const PlayerConfiguration()) {
     channel.setMethodCallHandler(_event);
   }
@@ -71,7 +72,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       strictSurface,
       sdrToHdr,
       pictureProcessing,
-      expectServerSdr;
+      expectServerSdr, serverAudioOnly;
   String? audioOutputMode;
   String? outputTransfer;
   MobileMedia3Diagnostics diagnostics = const MobileMedia3Diagnostics.empty();
@@ -260,6 +261,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       'play': play,
       if (strictSurface) 'strictSurface': true,
       if (expectServerSdr) 'expectServerSdr': true,
+      if (serverAudioOnly) 'serverAudioOnly': true,
       if (sdrToHdr) 'sdrToHdr': true,
       if (sdrToHdr && pictureProcessing) 'pictureProcessing': true,
       'dvProfile': playable.extras?['dvProfile'],

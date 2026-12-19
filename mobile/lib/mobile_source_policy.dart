@@ -180,7 +180,10 @@ Map<String, Object?> androidSourceProfile(
                     : 'LessThanEqual',
                 'Property': 'VideoBitDepth',
                 'Value': _av1Modes(extraVideoModes).last,
-                'IsRequired': true,
+                // With a local AV1 software decoder, absent metadata should
+                // not veto the original before either engine can read it.
+                // Jellyfin still checks any numeric depth it does report.
+                'IsRequired': !allowAv1HighSoftware,
               },
             ],
           },

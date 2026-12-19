@@ -252,6 +252,38 @@ void main() {
     expect(source.audioOnly, isFalse);
   });
 
+  test('AV1 High with Vorbis and unknown bit depth can negotiate original', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (body) {
+      final profile = body['DeviceProfile'] as Map;
+      final av1 = (profile['CodecProfiles'] as List).whereType<Map>()
+          .singleWhere((entry) => entry['Codec'] == 'av1');
+      final depth = (av1['Conditions'] as List).whereType<Map>().singleWhere(
+          (entry) => entry['Property'] == 'VideoBitDepth');
+      expect(depth['Value'], '10');
+      return [{
+        'Id': 'high-vorbis',
+        'Container': 'mkv',
+        'Bitrate': 89470000,
+        'SupportsDirectPlay': depth['IsRequired'] == false,
+        'MediaStreams': [
+          {'Type': 'Video', 'Codec': 'av1', 'Profile': 'High',
+            'Width': 3840, 'Height': 2160, 'RealFrameRate': 50,
+            'VideoRangeType': 'SDR'},
+          {'Type': 'Audio', 'Codec': 'vorbis', 'Index': 1},
+        ],
+      }];
+    });
+    final source = await negotiateMobileSource(api, _movie,
+        mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+        allowAv1HighSoftware: true, capabilities: _Caps(const {}),
+        extraVideo: const _ExtraCaps({}));
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.plan.videoTrack?.bitDepth, isNull);
+    expect(source.softwareDecode, isTrue);
+    expect(requests.single['EnableTranscoding'], isFalse);
+  });
+
   test('original attempt lets Jellyfin offer uncommon container and audio', () async {
     final requests = <Map<String, dynamic>>[];
     final api = _negotiator(requests, (body) => [{

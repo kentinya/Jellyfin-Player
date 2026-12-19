@@ -1944,7 +1944,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     }, gpuNext: gpuNext, dolbyProfile: dolbyProfile, displayModes: displayModes,
         allow8BitDolby: source.hdrRoute?.source == MobileHdrSourceKind.dv82,
-        trustDolbyFrameMetadata: source.hdrRoute?.source == MobileHdrSourceKind.dv81,
+        trustDolbyFrameMetadata: const {
+          MobileHdrSourceKind.dv5, MobileHdrSourceKind.dv81,
+        }.contains(source.hdrRoute?.source),
         directDecode: directDecode);
     if (ready && _nativeCurrent) {
       setState(() {

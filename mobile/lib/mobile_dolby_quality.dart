@@ -167,7 +167,7 @@ class MobileDolbyQuality {
       pixelFormat.trim().isNotEmpty &&
       (profile == null ||
           (colorMatrix.trim().toLowerCase() == 'dolbyvision' &&
-              (allow8BitDolby || (profile == 8 && trustDolbyFrameMetadata) ||
+              (allow8BitDolby || (const {5, 8}.contains(profile) && trustDolbyFrameMetadata) ||
                   (directDecode && pixelFormat.trim() == 'mediacodec') || RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
                   .hasMatch(pixelFormat.trim().toLowerCase()))));
 

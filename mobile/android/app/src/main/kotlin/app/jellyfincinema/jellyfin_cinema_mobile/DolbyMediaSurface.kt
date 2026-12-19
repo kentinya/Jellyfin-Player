@@ -90,6 +90,7 @@ private class DolbyMediaSurface(
     private var pqFailed = false
     @Volatile private var sdrInputExplicitlyTagged = false
     private var expectHdr10Base = false
+    private var expectBaseTrueHd = false
     private var nativeMain10Decoder = false
     private var ffmpegTrueHdDecoder = false
     private var trueHdSelectedOnce = false
@@ -170,7 +171,7 @@ private class DolbyMediaSurface(
                                 (expectedProfile != null &&
                                     codec.profileLevels.any { it.profile == expectedProfile }))
                     }.take(1).toList()
-                } else if (expectHdr10Base && mime == MimeTypes.AUDIO_TRUEHD) {
+                } else if (expectBaseTrueHd && mime == MimeTypes.AUDIO_TRUEHD) {
                     // This route is only admitted after checking the FFmpeg
                     // extension. Use its PCM output rather than bitstream.
                     emptyList()
@@ -378,7 +379,7 @@ private class DolbyMediaSurface(
             }
             override fun onTracksChanged(tracks: Tracks) {
                 audio = choices(tracks, C.TRACK_TYPE_AUDIO)
-                if (expectHdr10Base && !trueHdSelectedOnce) {
+                if (expectBaseTrueHd && !trueHdSelectedOnce) {
                     val options = audio.filter {
                         it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_TRUEHD
                     }
@@ -469,7 +470,8 @@ private class DolbyMediaSurface(
                         pqShown = false
                         sdrInputExplicitlyTagged = false
                         expectHdr10Base = call.argument<Boolean>("hdr10Base") == true
-                        if (expectHdr10Base) {
+                        expectBaseTrueHd = expectHdr10Base && call.argument<Boolean>("p7Hdr10Base") != true
+                        if (expectBaseTrueHd) {
                             require(FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_TRUEHD))
                         }
                         expectedProfile = if (expectHdr10Base || processingSdr) null else when (call.argument<Int>("dvProfile")) {
@@ -955,7 +957,7 @@ private class DolbyMediaSurface(
             audio.any { it.group.isTrackSelected(it.index) &&
                 it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_AAC }
         val audioReady = serverAacSelected &&
-            (!expectHdr10Base || unmutedOnce || trueHdPcmWritten) &&
+            (!expectBaseTrueHd || unmutedOnce || trueHdPcmWritten) &&
             player.playbackState == Player.STATE_READY && !audioFailureSent &&
             (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })
         if (recoverPosition != null && !repreparePending && (shownDolby || shownHdr10Base) && audioReady) {

@@ -93,7 +93,7 @@ kotlin {
 }
 
 dependencies {
-    val media3Version = "1.11.1"
+    val media3Version = if (System.getenv("CINEMA_MEDIA3_RC") == "true") "1.12.0-rc01" else "1.11.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-decoder:$media3Version")

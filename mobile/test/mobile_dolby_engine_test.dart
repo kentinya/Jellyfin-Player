@@ -85,6 +85,25 @@ void main() {
     expect(engine.outputTransfer, 'sdr');
   });
 
+  test('P7 HEVC base is negotiated separately from P8.1 TrueHD', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/p7.mkv',
+        extras: {'hdr10Base': true, 'p7Hdr10Base': true}));
+    expect(calls.single.arguments['hdr10Base'], true);
+    expect(calls.single.arguments['p7Hdr10Base'], true);
+    final startup = engine.waitForStartup();
+    await event('state', {
+      'hdr10Base': true,
+      'surfaceReady': true,
+      'audioReady': true,
+      'outputTransfer': 'pq',
+    });
+    expect(await startup, DolbyStartup.ready);
+    expect(engine.dolbyDecoderConfirmed, isFalse);
+  });
+
   test('explicit SDR conversion stops on missing HDR output', () async {
     await engine.dispose();
     calls.clear();

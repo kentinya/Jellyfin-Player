@@ -266,6 +266,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       if (sdrToHdr && pictureProcessing) 'pictureProcessing': true,
       'dvProfile': playable.extras?['dvProfile'],
       if (_expectHdr10Base) 'hdr10Base': true,
+      if (playable.extras?['p7Hdr10Base'] == true) 'p7Hdr10Base': true,
       if (playable.extras?['lanRelay'] == true) 'lanRelay': true,
       if (hdmiAudio) 'hdmiAudio': true,
     });

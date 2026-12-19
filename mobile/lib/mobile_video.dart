@@ -67,6 +67,7 @@ import 'mobile_player_panel.dart';
 // Keep the conservative/default profile available to the Android baseline test.
 final mobileVideoProfile = androidSourceProfile(MobileSourceMode.originalOnly);
 const _vidzerRouting = bool.fromEnvironment('CINEMA_VIDZER_ROUTING');
+const _media3P7Base = bool.fromEnvironment('CINEMA_MEDIA3_RC');
 
 class MobileVideoPage extends StatefulWidget {
   const MobileVideoPage({
@@ -1307,6 +1308,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       headers: media.headers,
       dolbyProfile: source.hdrRoute?.output.dolbyProfile,
       hdr10Base: source.hdrRoute?.media3Hdr10Base == true,
+      p7Hdr10Base: _media3P7Base && source.hdrRoute?.source == MobileHdrSourceKind.dv7 &&
+          source.hdrRoute?.baseLayer == true && source.hdrRoute?.toneMapToSdr != true,
       lanRelay: media.relay,
       play: !_background && !startPaused,
     );
@@ -1561,7 +1564,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         outputPath != MobileVideoOutputPath.pictureProcessing &&
         outputPath != MobileVideoOutputPath.pictureProcessingToHdr &&
         source.hdrRoute?.toneMapToSdr != true &&
-        !(source.hdrRoute?.source == MobileHdrSourceKind.dv7 &&
+        !(!_media3P7Base && source.hdrRoute?.source == MobileHdrSourceKind.dv7 &&
             source.hdrRoute?.baseLayer == true);
     final actualCaps = usesMedia3Audio == audio.media3
         ? audio
@@ -1698,7 +1701,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         if (!converting && terminal == DolbyStartup.unsupported &&
             mobileDolbyCompatibleBase(source.hdrRoute?.source) != null &&
             source.hdrRoute?.output.dolbyProfile != null) {
-          final fallbackAudio = source.hdrRoute?.source == MobileHdrSourceKind.dv7
+          final fallbackAudio = !_media3P7Base && source.hdrRoute?.source == MobileHdrSourceKind.dv7
               ? await MobileAudioCapabilities.probe(_playback.primary)
               : audio;
           if (!mounted || _leaving) return;
@@ -1943,7 +1946,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<DolbyStartup> _startDolbyCompatibility(MobileVideoSource source) async {
     final route = source.hdrRoute;
     if (route == null || !route.baseLayer) return DolbyStartup.unsupported;
-    if (route.toneMapToSdr || route.source == MobileHdrSourceKind.dv7) {
+    if (route.toneMapToSdr || (!_media3P7Base && route.source == MobileHdrSourceKind.dv7)) {
       final caps = await MobileAudioCapabilities.probe(_playback.primary);
       if (!mounted || _leaving) return DolbyStartup.unsupported;
       final track = caps.selectedTrack(source.plan);
@@ -1956,7 +1959,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (mapped) return DolbyStartup.ready;
       return _sdrNetworkFailure ? DolbyStartup.network : DolbyStartup.unsupported;
     }
-    if (route.source == MobileHdrSourceKind.dv7) {
+    if (!_media3P7Base && route.source == MobileHdrSourceKind.dv7) {
       final native = _playback.native;
       if (native == null ||
           !canTryNativeHdr(delivery: source.delivery, tracks: source.plan.tracks,

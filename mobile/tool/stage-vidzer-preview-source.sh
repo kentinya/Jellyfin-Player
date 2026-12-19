@@ -20,6 +20,12 @@ clone_tag() {
   git -c maintenance.auto=false clone -q --depth 1 --branch "$tag" "$@" "$url" "$checkout"
   printf '%s %s %s\n' "$name" "$url" "$(git -C "$checkout" rev-parse HEAD)" >> revisions.txt
   submodules="$(git -C "$checkout" submodule status --recursive)"
+  if grep -q '^-' <<<"$submodules"; then
+    # Some exact producer tags declare submodules even when the clone recipe
+    # did not initialize them. Copy the declared revisions, not empty paths.
+    git -C "$checkout" -c maintenance.auto=false submodule update --init --recursive --depth 1
+    submodules="$(git -C "$checkout" submodule status --recursive)"
+  fi
   if grep -Eq '^[+U-]' <<<"$submodules"; then
     echo "Corresponding source has a missing or mismatched submodule: $name" >&2
     return 1

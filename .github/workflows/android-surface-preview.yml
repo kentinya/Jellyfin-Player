@@ -50,6 +50,11 @@ jobs:
             "$manager" --sdk_root="$sdk" "ndk;27.3.13750724"
           fi
           bash tool/build-media3-audio.sh "$ndk" "$RUNNER_TEMP/media3-audio"
+      - name: Stage exact Vidzer corresponding source and notices
+        run: |
+          bash tool/stage-vidzer-preview-source.sh "$RUNNER_TEMP/media3-audio/corresponding-source" \
+            "build/android-release/Jellyfin-Cinema-1.1.0-Android-ARM64-Native-Source.tar.gz" \
+            "build/media3-audio/assets/licenses"
       - name: Build pinned ARM64 Media3 decoder extensions
         run: |
           set -euo pipefail
@@ -70,11 +75,6 @@ jobs:
           bash tool/build-media3-extensions.sh "$ndk" "$RUNNER_TEMP/cinema-media3-extensions"
       - name: Prepare official Vidzer ARM64 runtime
         run: bash tool/prepare-vidzer-preview.sh "$RUNNER_TEMP/cinema-vidzer"
-      - name: Stage exact Vidzer corresponding source and notices
-        run: |
-          bash tool/stage-vidzer-preview-source.sh "$RUNNER_TEMP/media3-audio/corresponding-source" \
-            "build/android-release/Jellyfin-Cinema-1.1.0-Android-ARM64-Native-Source.tar.gz" \
-            "build/media3-audio/assets/licenses"
       - name: Build and verify signed ARM64 release
         env:
           DISPOSABLE_SIGNING: 'false'

@@ -78,7 +78,7 @@ jobs:
           source "$RUNNER_TEMP/smoke-venv/bin/activate"
           pip install --disable-pip-version-check pillow
           f="$RUNNER_TEMP/android-smoke/sample.mp4"
-          ffmpeg -loglevel error -f lavfi -i color=magenta:size=240x270:rate=25 -f lavfi -i color=lime:size=240x270:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -filter_complex '[0:v][1:v]hstack,format=yuv420p[v]' -map '[v]' -map 2:a -t 18 -c:v libx264 -c:a aac -movflags +faststart "$f"
+          ffmpeg -loglevel error -f lavfi -i color=magenta:size=240x270:rate=25 -f lavfi -i color=lime:size=240x270:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -filter_complex '[0:v][1:v]hstack,format=yuv420p[v]' -map '[v]' -map 2:a -t 45 -c:v libx264 -c:a aac -movflags +faststart "$f"
           python tools/ci/android_original_smoke.py server >"$RUNNER_TEMP/android-smoke/fixture-server.log" 2>&1 &
           trap 'kill $!' EXIT
           python tools/ci/android_original_smoke.py test

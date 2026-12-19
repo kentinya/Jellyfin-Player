@@ -12,8 +12,8 @@ TRACKS = [
     dict(Type="Audio", Codec="aac", Channels=1, SampleRate=48000, Index=1),
 ]
 SOURCE = dict(Id=MID, Container="mp4", SupportsDirectPlay=True, SupportsDirectStream=False,
-              Bitrate=200000, MediaStreams=TRACKS, RunTimeTicks=180000000, DirectStreamUrl=None)
-MOVIE = dict(Id=MID, Name=NAME, Type="Movie", RunTimeTicks=180000000, MediaSources=[SOURCE])
+              Bitrate=200000, MediaStreams=TRACKS, RunTimeTicks=450000000, DirectStreamUrl=None)
+MOVIE = dict(Id=MID, Name=NAME, Type="Movie", RunTimeTicks=450000000, MediaSources=[SOURCE])
 LIB = dict(Id="movies", Name="Test Movies", Type="CollectionFolder", CollectionType="movies", IsFolder=True)
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -94,6 +94,21 @@ def tap(label, exact=False):
             shell("input","tap",str((x+z)//2),str((y+w)//2));return
         except (subprocess.SubprocessError,ET.ParseError): time.sleep(0.5)
     raise AssertionError("missing UI control "+label)
+def tap_login_field(index, password=False):
+    deadline=time.monotonic()+35
+    while time.monotonic()<deadline:
+        try:
+            fields=[n for n in ui().iter("node")
+                    if n.get("package")==APP and
+                    n.get("class")=="android.widget.EditText" and
+                    n.get("enabled")=="true"]
+            if len(fields)==3 and ((fields[index].get("password")=="true")==password):
+                x,y,z,w=map(int,re.findall(r"\d+",fields[index].get("bounds","")))
+                shell("input","tap",str((x+z)//2),str((y+w)//2));return
+        except (subprocess.SubprocessError,ET.ParseError):
+            pass
+        time.sleep(.4)
+    raise AssertionError("login fields not available")
 def screenshot(name="screen"):
     data=adb("exec-out","screencap","-p")
     (P/(name+".png")).write_bytes(data)
@@ -104,14 +119,14 @@ def check():
     shell("wm","density","400")
     shell("am","start","-W","-n",APP+"/app.jellyfincinema.jellyfin_cinema_mobile.MainActivity")
     time.sleep(2)
-    tap("服务器地址")
+    tap_login_field(0)
     shell("input","text","http://10.0.2.2:8096")
     shell("input","keyevent","4")
     tap("信任并记住")
-    tap("账号")
+    tap_login_field(1)
     shell("input","text","smoke")
     shell("input","keyevent","4")
-    tap("密码")
+    tap_login_field(2, password=True)
     shell("input","text","fixture")
     shell("input","keyevent","4")
     tap("登录",exact=True)
@@ -119,15 +134,18 @@ def check():
     tap(NAME)
     if not any(e["type"]=="negotiation" for e in events()):
         tap("播放")
-    deadline=time.monotonic()+25
+    deadline=time.monotonic()+43
     pixels_seen=False
     while time.monotonic()<deadline:
-        rgb=Image.open(BytesIO(screenshot())).convert("RGB")
+        captured=screenshot()
+        rgb=Image.open(BytesIO(captured)).convert("RGB")
         thumb=rgb.resize((160,90))
         pts=[thumb.getpixel((i,j)) for i in range(25,135) for j in range(23,68)]
         pink=sum(r>140 and g<80 and b>130 for r,g,b in pts)
         green=sum(g>140 and r<95 and b<95 for r,g,b in pts)
-        pixels_seen |= pink>350 and green>350
+        if pink>350 and green>350 and not pixels_seen:
+            (P/"first-rendered-fixture.png").write_bytes(captured)
+            pixels_seen=True
         es=events()
         if pixels_seen and any(e["type"]=="session" and (e.get("position") or 0)>10000000 for e in es): break
         time.sleep(1)

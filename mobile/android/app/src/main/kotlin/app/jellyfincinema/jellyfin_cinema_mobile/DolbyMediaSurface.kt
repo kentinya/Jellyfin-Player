@@ -212,6 +212,10 @@ private class DolbyMediaSurface(
     private var firstFrame = false
     // Frame metadata arrives on Media3's playback thread, not the UI thread.
     @Volatile private var frameOutputTransfer: Int? = null
+    @Volatile private var frameOutputStandard: Int? = null
+    private var videoDecoderName: String? = null
+    private var videoDecoderHardware: Boolean? = null
+    private var videoFrameRate: Float? = null
     private var inputMime: String? = null
     private var nativeDolbyDecoder = false
     private var audio = emptyList<Choice>()
@@ -252,7 +256,9 @@ private class DolbyMediaSurface(
                     MimeTypes.AUDIO_DTS -> "dts"
                     MimeTypes.AUDIO_DTS_HD -> "dts-hd"
                     MimeTypes.AUDIO_DTS_EXPRESS -> "dts-express"
-                    else -> media3TextMime(f)?.substringAfter('/')
+                    else -> if (f.sampleMimeType?.startsWith("audio/") == true) {
+                        f.sampleMimeType?.substringAfter('/')
+                    } else media3TextMime(f)?.substringAfter('/')
                 },
                 "channels" to f.channelCount.takeIf { it > 0 },
                 "sampleRate" to f.sampleRate.takeIf { it > 0 },
@@ -274,6 +280,11 @@ private class DolbyMediaSurface(
                     runCatching { it.getInteger(MediaFormat.KEY_COLOR_TRANSFER) }.getOrNull()
                 } else null
             }
+            frameOutputStandard = output?.let {
+                if (it.containsKey(MediaFormat.KEY_COLOR_STANDARD)) {
+                    runCatching { it.getInteger(MediaFormat.KEY_COLOR_STANDARD) }.getOrNull()
+                } else null
+            }
             if (processingSdr) {
                 val transfer = frameOutputTransfer
                 if (transfer != null && transfer != MediaFormat.COLOR_TRANSFER_SDR_VIDEO) {
@@ -291,6 +302,7 @@ private class DolbyMediaSurface(
                 decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
             ) {
                 inputMime = format.sampleMimeType
+                videoFrameRate = format.frameRate.takeIf { it.isFinite() && it > 0f }
                 if (expectServerSdr) {
                     serverDeclaredSdr = format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_SDR ||
                         format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_GAMMA_2_2
@@ -315,6 +327,17 @@ private class DolbyMediaSurface(
                 initializedTimestampMs: Long,
                 initializationDurationMs: Long,
             ) {
+                videoDecoderName = decoderName
+                videoDecoderHardware = runCatching {
+                    sequenceOf(inputMime, MimeTypes.VIDEO_DOLBY_VISION, MimeTypes.VIDEO_H265,
+                        MimeTypes.VIDEO_H264, MimeTypes.VIDEO_VP9, MimeTypes.VIDEO_AV1)
+                        .filterNotNull().distinct()
+                        .flatMap { mime ->
+                            MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false).asSequence()
+                        }
+                        .firstOrNull { it.name == decoderName }
+                        ?.hardwareAccelerated
+                }.getOrNull() ?: if (strictSurface) true else null
                 nativeMain10Decoder = expectHdr10Base && runCatching {
                     MediaCodecSelector.DEFAULT.getDecoderInfos(MimeTypes.VIDEO_H265, false, false)
                         .any { codec -> codec.name == decoderName && codec.hardwareAccelerated &&
@@ -485,6 +508,10 @@ private class DolbyMediaSurface(
                             .build()
                         firstFrame = false
                         frameOutputTransfer = null
+                        frameOutputStandard = null
+                        videoDecoderName = null
+                        videoDecoderHardware = null
+                        videoFrameRate = null
                         inputMime = null
                         nativeDolbyDecoder = false
                         nativeMain10Decoder = false
@@ -697,6 +724,7 @@ private class DolbyMediaSurface(
         repreparePending = true
         firstFrame = false
         frameOutputTransfer = null
+        frameOutputStandard = null
         player.volume = 0f
         scheduleReprepare()
         publish()
@@ -944,6 +972,27 @@ private class DolbyMediaSurface(
                         (frameOutputTransfer == null && serverDeclaredSdr)))) &&
                 player.videoSize.width > 0 && player.videoSize.height > 0),
             "videoCodec" to inputMime,
+            "videoDecoderName" to videoDecoderName,
+            "videoHardware" to videoDecoderHardware,
+            "videoFrameRate" to videoFrameRate?.toDouble(),
+            "bufferedMs" to player.totalBufferedDuration.takeIf { it >= 0L },
+            "videoDroppedBuffers" to player.videoDecoderCounters?.let { counters ->
+                counters.ensureUpdated()
+                counters.droppedBufferCount
+            },
+            "decoderTransfer" to if (firstFrame) when (frameOutputTransfer) {
+                MediaFormat.COLOR_TRANSFER_ST2084 -> "pq"
+                MediaFormat.COLOR_TRANSFER_HLG -> "hlg"
+                MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> "sdr"
+                else -> null
+            } else null,
+            "decoderStandard" to if (firstFrame) when (frameOutputStandard) {
+                MediaFormat.COLOR_STANDARD_BT2020 -> "bt2020"
+                MediaFormat.COLOR_STANDARD_BT709 -> "bt709"
+                MediaFormat.COLOR_STANDARD_BT601_NTSC, MediaFormat.COLOR_STANDARD_BT601_PAL -> "bt601"
+                else -> null
+            } else null,
+            "pqSurfaceSubmitted" to (processingSdr && pqShown),
             "outputTransfer" to if (processingSdr) {
                 if (pqShown) "pq" else null
             } else if (firstFrame) when (frameOutputTransfer) {

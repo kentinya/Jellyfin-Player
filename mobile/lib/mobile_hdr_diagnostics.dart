@@ -128,6 +128,7 @@ class MobileHdrDiagnostics {
     'HDR10 原片试播',
     '原片动态范围（Jellyfin）',
     '解码后色彩（mpv）',
+    '解码后色彩（MediaCodec）',
     '滤镜后色彩（mpv）',
     '渲染目标色彩（mpv）',
     '链路观察',
@@ -193,7 +194,7 @@ class MobileHdrDiagnostics {
       };
 
   Map<String, String> get rows => {
-        '原片动态范围（Jellyfin）': _sourceLabel(source),
+        '原片动态范围（Jellyfin）': sourceLabel(source),
         '解码后色彩（mpv）': _colour(decoderGamma, decoderPrimaries),
         '滤镜后色彩（mpv）': _colour(filterGamma, filterPrimaries),
         '渲染目标色彩（mpv）': _colour(targetGamma, targetPrimaries),
@@ -205,7 +206,7 @@ class MobileHdrDiagnostics {
         '屏幕实际输出': '未确认（未取得安卓显示链路状态）',
       };
 
-  static String _sourceLabel(MediaTrackInfo? source) {
+  static String sourceLabel(MediaTrackInfo? source) {
     if (source == null) return unknown;
     if (source.isHdr) return source.hdrLabel;
     final type =

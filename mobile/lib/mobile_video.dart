@@ -1927,6 +1927,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<Map<String, String>> _readDiagnostics() async {
+    final alternate = _dolby;
+    if (_dolbyReady && alternate != null) return _readMedia3Diagnostics(alternate);
     final state = _player.state;
     final video = state.videoParams;
     final engine = _playback.native;
@@ -1948,13 +1950,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final hdr = MobileHdrDiagnostics.read(
       plan: plan,
       property: property,
-      surface: _dolbyReady
-          ? (_dolby?.hdr10BaseConfirmed == true
-              ? MobileHdrSurfacePath.media3Hdr10Base
-              : MobileHdrSurfacePath.media3Dolby)
-          : _nativeActive && !_nativeFailed
-              ? MobileHdrSurfacePath.nativeDirect
-              : MobileHdrSurfacePath.flutterTexture,
+      surface: _nativeActive && !_nativeFailed
+          ? MobileHdrSurfacePath.nativeDirect
+          : MobileHdrSurfacePath.flutterTexture,
     );
     final audio = MobileAudioDiagnostics.read(
       property: property,
@@ -1982,7 +1980,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (_source?.hdrRoute case final hdrRoute?)
         '当前 HDR 路径': _sdrVerified
             ? '${hdrRoute.label} · 非屏幕回读'
-            : (_nativeActive && !_nativeFailed) || _dolbyReady
+            : _nativeActive && !_nativeFailed
                 ? '${hdrRoute.label} · 屏幕输出未回读'
                 : '${hdrRoute.label} · 已走通用渲染，不保证 HDR 输出',
       if (_source case final source? when source.deliveryReasons.isNotEmpty)
@@ -1991,7 +1989,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '视频编码': state.track.video.codec?.toUpperCase() ?? unknown,
       ...audioReadback.rows,
       '本次音频输出偏好': widget.audioOutput.label,
-      if (_dolbyReady) '播放器音频输出（Media3）': _dolby?.audioOutputMode ?? '未确认',
       '当前硬解': properties[0] == 'no' ? '未使用' : properties[0] ?? unknown,
       '当前渲染器': properties[1] ?? unknown,
       ...colour.rows,
@@ -2002,6 +1999,41 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '前向缓存': cache != null && cache.isFinite && cache >= 0
           ? '${cache.toStringAsFixed(1)} 秒'
           : unknown,
+      '播放速度': '${state.rate}×',
+    };
+  }
+
+  Future<Map<String, String>> _readMedia3Diagnostics(MobileDolbyEngine engine) async {
+    final plan = _plan;
+    final display = await AndroidHdrDisplayCapabilities.read();
+    if (!_canUseTools || !identical(engine, _dolby) || !identical(plan, _plan)) {
+      return const {};
+    }
+    final state = engine.state;
+    final video = state.videoParams;
+    final audio = state.track.audio;
+    final sourceRange = MobileHdrDiagnostics.sourceLabel(
+        MobileHdrDiagnostics.selectSourceTrack(plan));
+    final output = engine.audioOutputMode;
+    final codec = audio.codec?.trim();
+    final channels = audio.channelscount;
+    final sampleRate = audio.samplerate;
+    final w = video.w, h = video.h;
+    return {
+      '协商的送流方式': _deliveryLabel,
+      if (_source case final source? when source.deliveryReasons.isNotEmpty)
+        '服务器请求的原因': source.deliveryReasons.join(' · '),
+      if (w != null && h != null && w > 0 && h > 0) '内核解码尺寸': '$w × $h',
+      ...engine.diagnostics.values,
+      if (sourceRange != MobileHdrDiagnostics.unknown)
+        '原片动态范围（Jellyfin）': sourceRange,
+      if (display != null) '当前屏幕支持的 HDR 格式': display.label,
+      if (codec != null && codec.isNotEmpty)
+        '当前送入的音轨编码': codec.toUpperCase(),
+      if (channels != null && channels > 0) '当前音轨声道（Media3）': '$channels',
+      if (sampleRate != null && sampleRate > 0)
+        '当前音轨采样率（Media3）': '$sampleRate Hz',
+      if (output != null) '播放器音频输出（Media3）': output,
       '播放速度': '${state.rate}×',
     };
   }
@@ -2270,6 +2302,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         },
         readChapters: _readChapters,
         readDiagnostics: _readDiagnostics,
+        readMediaInfo: () => _plan,
         pictureQuality: _pictureTuning,
         readSmoothness: _readSmoothness,
         setAudioDelay: _setCurrentAudioDelay,

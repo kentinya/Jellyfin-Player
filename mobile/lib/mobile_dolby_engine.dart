@@ -8,6 +8,8 @@ import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'mobile_media3_diagnostics.dart';
+
 const mobileDolbyAudioError = '当前音轨无法解码或输出，可尝试切换音轨。';
 
 const _dolbySurfaceType = 'app.jellyfincinema/dolby_surface';
@@ -72,6 +74,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       expectServerSdr;
   String? audioOutputMode;
   String? outputTransfer;
+  MobileMedia3Diagnostics diagnostics = const MobileMedia3Diagnostics.empty();
   final _startup = Completer<DolbyStartup>();
   bool _closed = false;
   bool dolbyDecoderConfirmed = false;
@@ -213,6 +216,7 @@ class MobileDolbyEngine extends PlatformPlayer {
     dolbyDecoderConfirmed = data['dolby'] == true;
     hdr10BaseConfirmed = data['hdr10Base'] == true;
     outputTransfer = data['outputTransfer'] as String?;
+    diagnostics = MobileMedia3Diagnostics.fromState(data);
     playingController.add(state.playing);
     completedController.add(state.completed);
     bufferingController.add(state.buffering);

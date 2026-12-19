@@ -1,8 +1,19 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_dolby_quality.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 
 void main() {
+  test('an ARM64 tagged handle survives the signed method-channel round trip', () {
+    const tagged = 0xb400000012345678;
+    const codec = StandardMessageCodec();
+    final decoded = codec.decodeMessage(codec.encodeMessage(tagged)) as int;
+    expect(decoded.isNegative, isTrue);
+    expect(decoded, tagged);
+    expect(MobileDolbyQuality.hasNativeHandle(decoded), isTrue);
+    expect(MobileDolbyQuality.hasNativeHandle(0), isFalse);
+  });
+
   test('a non-network player error does not abort the quality first-frame check', () {
     expect(MobileDolbyQuality.abortOnPlayerError(networkFailure: false), isFalse);
     expect(MobileDolbyQuality.abortOnPlayerError(networkFailure: true), isTrue);

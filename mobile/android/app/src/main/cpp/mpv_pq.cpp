@@ -43,7 +43,7 @@ extern "C" JNIEXPORT jlong JNICALL BIND(createRender)(JNIEnv*, jobject, jlong pl
     RenderParam args[]{{kApiType, type}, {kGlInit, &gl},
                        {kRenderer, gpuNext ? next : gpu}, {kEnd, nullptr}};
     mpv_render_context* context = nullptr;
-    return api().create(&context, reinterpret_cast<mpv_handle*>(player), args) < 0
+    return api().create(&context, reinterpret_cast<mpv_handle*>(static_cast<uintptr_t>(player)), args) < 0
         ? 0 : reinterpret_cast<jlong>(context);
 }
 extern "C" JNIEXPORT jint JNICALL BIND(drawRender)(JNIEnv*, jobject, jlong render,

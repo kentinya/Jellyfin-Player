@@ -136,7 +136,8 @@ private class HdrTrialSurface(
                         ?: listOf("pq")
                     val gpuNext = params?.get("gpuNext") == true
                     val display = view.display
-                    if (destroyed || lostLease || mpvFailed || handle == null || handle <= 0) {
+                    // Preserve all address bits, including Android's ARM64 heap tag.
+                    if (destroyed || lostLease || mpvFailed || handle == null || handle == 0L) {
                         result.success(false)
                     } else if (mpvReady != null) {
                         result.success(mpvReady)

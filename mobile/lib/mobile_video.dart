@@ -1839,20 +1839,26 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       {bool gpuNext = false, bool applyFilters = true,
        bool directDecode = false}) async {
     _qualityStartupFailure = null;
+    bool cannotStart(String reason) {
+      _qualityStartupFailure = '$reason。未自动切换。';
+      return false;
+    }
     final base = mobileDolbyCompatibleBase(original.hdrRoute?.source) ??
         original.hdrRoute?.output ?? MobileHdrFormat.sdrBase;
     final engine = _playback.native;
-    if (engine == null ||
-        original.delivery != VideoDelivery.directPlay ||
-        (!gpuNext && base != MobileHdrFormat.hdr10 && base != MobileHdrFormat.hlg)) {
-      return false;
+    if (engine == null) return cannotStart('未取得 Vidzer 播放器');
+    if (original.delivery != VideoDelivery.directPlay) {
+      return cannotStart('画质处理要求直放原片');
+    }
+    if (!gpuNext && base != MobileHdrFormat.hdr10 && base != MobileHdrFormat.hlg) {
+      return cannotStart('片源没有可用的 HDR 基础层');
     }
     final caps = await MobileAudioCapabilities.probe(_playback.primary);
     if (!mounted || _leaving) return false;
     final selected = caps.selectedTrack(original.plan);
     if (selected != null &&
         await caps.supportsTrack(selected, original.plan.container) == false) {
-      return false; // Do not discard a native-only audio track to add filters.
+      return cannotStart('Vidzer 不支持当前音轨，不能启动画质处理');
     }
     if (!mounted || _leaving) return false;
     final MobileVideoSource? compatible;
@@ -1861,12 +1867,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           ? original
           : await _negotiateDolbyBase(original, caps);
     } on JellyfinApiException {
-      return false;
+      return cannotStart('未取得可处理的杜比基础层片源');
     }
     final source = compatible;
-    if (!mounted || _leaving || source == null ||
-        (!gpuNext && source.hdrRoute?.output != base)) {
-      return false;
+    if (!mounted || _leaving) return false;
+    if (source == null || (!gpuNext && source.hdrRoute?.output != base)) {
+      return cannotStart('未取得可处理的片源');
     }
     final displays = gpuNext
         ? await const AndroidHdrFormatCapabilities().displayTypes()
@@ -1877,7 +1883,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final dolbyProfile = videoTrack?.isDolbyVision == true
         ? videoTrack?.dolbyVisionProfile : null;
     final handle = await _playback.primary.handle;
-    if (!mounted || _leaving || handle <= 0) return false;
+    if (!mounted || _leaving) return false;
+    if (!MobileDolbyQuality.hasNativeHandle(handle)) {
+      return cannotStart('Vidzer 播放器未返回原生句柄');
+    }
 
     _nativeFailed = false;
     _nativeNetworkFailure = false;
@@ -1895,7 +1904,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _nativeVisible = false;
         _dolbyQualityAttempt = false;
       });
-      return false;
+      return cannotStart('Android 未创建画质处理显示窗口');
     }
     final quality = MobileDolbyQuality(
       channel: channel,

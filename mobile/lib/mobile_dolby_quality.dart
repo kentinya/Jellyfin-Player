@@ -30,6 +30,10 @@ class MobileDolbyQuality {
 
   bool get _live => current() && !_lost && _close == null;
 
+  // Android ARM64 heap pointers may carry a top-byte tag. The signed
+  // platform-channel integer is only a carrier; only zero means null.
+  static bool hasNativeHandle(int handle) => handle != 0;
+
   String? outputTransfer;
   String failure = '未取得画质渲染窗口';
 

@@ -44,13 +44,15 @@ bool isNativeHdrPath(String? output, String? hardwareDecoder) =>
 /// Android EGL bridge, which owns the validated 10-bit PQ output.
 List<(String, String)> mpvPictureToHdrOptions(
   MobileHdrSurfaceHandle surface,
-  List<(String, String)> pictureOptions,
-) => [
+  List<(String, String)> pictureOptions, {
+  bool manualSoftware = false,
+}) => [
   ('vo', 'null'),
   ('android-surface-size', '${surface.width}x${surface.height}'),
   ('wid', '${surface.window}'),
   ('gpu-context', 'android'),
-  ('hwdec', 'mediacodec-copy'),
+  ('hwdec', manualSoftware ? 'no' : 'mediacodec-copy'),
+  ('vid', 'auto'),
   ('hwdec-software-fallback', 'no'),
   ...pictureOptions,
   ('target-prim', 'bt.709'),

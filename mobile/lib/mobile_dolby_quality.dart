@@ -51,6 +51,7 @@ class MobileDolbyQuality {
     bool gpuNext = false,
     bool allow8BitDolby = false,
     bool trustDolbyFrameMetadata = false,
+    bool manualSoftware = false,
     bool directDecode = false,
   }) async {
     if (!gpuNext && !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
@@ -82,7 +83,8 @@ class MobileDolbyQuality {
             // Media Kit initializes vid=no; our render API surface doesn't
             // attach its VideoController, which normally enables video.
             'vid': 'auto',
-            'options/hwdec': directDecode ? 'mediacodec' : 'mediacodec-copy',
+            'options/hwdec': manualSoftware ? 'no' :
+                directDecode ? 'mediacodec' : 'mediacodec-copy',
             'options/hwdec-software-fallback': 'no',
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
             'options/target-trc': hdrOutput ? acquired : 'srgb',
@@ -102,6 +104,10 @@ class MobileDolbyQuality {
           if (!_live) return false;
           if ((await read('vid')).trim() != 'auto') {
             failure = 'Vidzer 无法启用视频轨';
+            return false;
+          }
+          if (manualSoftware && (await read('options/hwdec')).trim() != 'no') {
+            failure = 'Vidzer 未能关闭硬解';
             return false;
           }
           _opened = true;
@@ -125,17 +131,20 @@ class MobileDolbyQuality {
                 ? acceptsProcessedFrame(dolbyProfile, '${state[0]}', '${state[1]}',
                     '${state[3]}', '${state[4]}', allow8BitDolby: allow8BitDolby,
                     trustDolbyFrameMetadata: trustDolbyFrameMetadata,
-                    directDecode: directDecode)
+                    manualSoftware: manualSoftware, directDecode: directDecode)
                 : acceptsFrame(input, '${state[0]}', '${state[1]}',
                     '${state[2]}', '${state[3]}');
             final decoder = '${state[1]}'.trim();
-            final expected = directDecode ? 'mediacodec' : 'mediacodec-copy';
+            final expected = manualSoftware ? 'FFmpeg 软解' :
+                directDecode ? 'mediacodec' : 'mediacodec-copy';
+            final decoderMatches = manualSoftware
+                ? const {'', 'no'}.contains(decoder) : decoder == expected;
             final pixel = '${state[3]}'.trim();
             final matrix = '${state[4]}'.trim().toLowerCase();
             final safeMatrix = const {
               'dolbyvision', 'bt.2020-ncl', 'bt.2020-cl', 'bt.709', 'bt.601',
             }.contains(matrix) ? matrix : '未报告';
-            failure = decoder != expected || pixel.isEmpty
+            failure = !decoderMatches || pixel.isEmpty
                 ? '未取得 $expected 的视频帧'
                 : state[5] != true
                     ? '硬解已出帧，GPU 未提交画面'
@@ -161,9 +170,10 @@ class MobileDolbyQuality {
   static bool acceptsProcessedFrame(
     int? profile, String vo, String hwdec, String pixelFormat, String colorMatrix,
     {bool allow8BitDolby = false, bool trustDolbyFrameMetadata = false,
-      bool directDecode = false}
+      bool manualSoftware = false, bool directDecode = false}
   ) => vo.trim() == 'libmpv' &&
-      hwdec.trim() == (directDecode ? 'mediacodec' : 'mediacodec-copy') &&
+      (manualSoftware ? const {'', 'no'}.contains(hwdec.trim()) :
+        hwdec.trim() == (directDecode ? 'mediacodec' : 'mediacodec-copy')) &&
       pixelFormat.trim().isNotEmpty &&
       (profile == null ||
           (colorMatrix.trim().toLowerCase() == 'dolbyvision' &&

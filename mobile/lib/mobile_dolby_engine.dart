@@ -15,8 +15,11 @@ const mobileDolbyAudioError = '当前音轨无法解码或输出，可尝试切�
 const _dolbySurfaceType = 'app.jellyfincinema/dolby_surface';
 
 class MobileDolbySurface extends StatelessWidget {
-  const MobileDolbySurface({super.key, required this.onReady});
+  const MobileDolbySurface({
+    super.key, required this.onReady, this.softwareVideo = false,
+  });
   final ValueChanged<MethodChannel> onReady;
+  final bool softwareVideo;
 
   @override
   Widget build(BuildContext context) => PlatformViewLink(
@@ -26,6 +29,8 @@ class MobileDolbySurface extends StatelessWidget {
             id: params.id,
             viewType: _dolbySurfaceType,
             layoutDirection: TextDirection.ltr,
+            creationParams: {'softwareVideo': softwareVideo},
+            creationParamsCodec: const StandardMessageCodec(),
             onFocus: () => params.onFocusChanged(true),
           )
           ..addOnPlatformViewCreatedListener(params.onPlatformViewCreated)

@@ -100,6 +100,7 @@ class MobileNativeHdrSession {
     required this.onLost,
     this.codec = 'hevc',
     this.pq = false,
+    this.manualSoftware = false,
     this.pictureOptions = const [],
     this.acquireLimit = const Duration(milliseconds: 2200),
     this.verifyLimit = const Duration(seconds: 6),
@@ -113,8 +114,9 @@ class MobileNativeHdrSession {
   final bool Function() current, decodedFrame;
   final VoidCallback onLost;
   final String codec;
-  final bool pq;
+  final bool pq, manualSoftware;
   final List<(String, String)> pictureOptions;
+  String? _savedVideoTrack;
   final Duration acquireLimit, verifyLimit, poll;
 
   bool _leased = false, _lost = false, _closing = false, _ready = false;
@@ -167,8 +169,9 @@ class MobileNativeHdrSession {
 
       _lastSize = (surface.width, surface.height);
       final options = pq
-          ? mpvPictureToHdrOptions(surface, pictureOptions)
+          ? mpvPictureToHdrOptions(surface, pictureOptions, manualSoftware: manualSoftware)
           : nativeHdrOptions(surface, codec: codec);
+      if (pq) _savedVideoTrack = (await read('options/vid')).trim();
       for (final (key, value) in options) {
         if (!_live) return false;
         await write(key, value);
@@ -182,6 +185,8 @@ class MobileNativeHdrSession {
               true) {
         return false;
       }
+      if (pq && ((await read('options/vid')).trim() != 'auto' ||
+          (manualSoftware && (await read('options/hwdec')).trim() != 'no'))) return false;
       await write('mute', 'yes');
       if (!_live || (await read('mute')).trim() != 'yes') return false;
       await open();
@@ -191,7 +196,8 @@ class MobileNativeHdrSession {
         final hwdec = await read('hwdec-current');
         final ready = pq
             ? vo.trim() == 'gpu' &&
-                hwdec.trim() == 'mediacodec-copy' &&
+                (manualSoftware ? const {'', 'no'}.contains(hwdec.trim()) :
+                    hwdec.trim() == 'mediacodec-copy') &&
                 await bridge.invokeMethod<bool>('pqShown')
                     .timeout(const Duration(milliseconds: 450)) == true
             : isNativeHdrPath(vo, hwdec);
@@ -261,6 +267,9 @@ class MobileNativeHdrSession {
       if (int.tryParse((await read('options/wid')).trim()) != 0 ||
           (await read('options/vo')).trim() != 'null') {
         return false;
+      }
+      if (_savedVideoTrack case final previous? when previous.isNotEmpty) {
+        await write('vid', previous);
       }
       await write('mute', 'no');
       await bridge

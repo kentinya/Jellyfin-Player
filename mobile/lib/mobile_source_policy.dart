@@ -399,6 +399,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   bool allowLocalHdrToneMap = false,
   bool sdrCompatibilityOnly = false,
   bool manualSoftware = false,
+  bool media3Software = false,
   String? mediaSourceId,
   int? audioStreamIndex,
   Duration? resumeAt,
@@ -575,7 +576,9 @@ Future<MobileVideoSource> negotiateMobileSource(
               final kind = hdrSourceKind(video);
               if ((allowMpvP5 || processWithMpv) &&
                   kind == MobileHdrSourceKind.dv5 &&
-                  await capabilities.supportsHevc(video)) {
+                  (manualSoftware
+                      ? local.acceptsManual(video)
+                      : await capabilities.supportsHevc(video))) {
                 return originalProfile(scopedDolby81: true);
               }
               // Only this exact edition with explicit Profile 8 + BL1 is
@@ -639,11 +642,14 @@ Future<MobileVideoSource> negotiateMobileSource(
       final requestLocalP5 = allowMpvP5 && kind == MobileHdrSourceKind.dv5 &&
           !(allowNativeDolby && displays.contains(1) &&
               await extendedHdr.supports(MobileHdrFormat.dolby5, video));
-      if (!manualSoftware && (processWithMpv || requestLocalP5)) {
-        final hardware = codec == 'hevc'
-            ? await capabilities.supportsHevc(video)
-            : await extraVideo.supports(video);
-        if (hardware) {
+      if (processWithMpv || requestLocalP5) {
+        final decodable = manualSoftware
+            ? local.acceptsManual(video)
+            : codec == 'hevc'
+                ? await capabilities.supportsHevc(video)
+                : await extraVideo.supports(video);
+        if (decodable) {
+          if (manualSoftware) softwareSources.add(plan.mediaSourceId);
           hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(
             kind,
             displays.contains(2) && kind != MobileHdrSourceKind.dv82
@@ -655,7 +661,18 @@ Future<MobileVideoSource> negotiateMobileSource(
         }
       }
       if (manualSoftware) {
-        continue; // Process the compatible base, not native HDR.
+        if (media3Software && local.acceptsManual(video)) {
+          final format = switch (kind) {
+            MobileHdrSourceKind.hdr10 => MobileHdrFormat.hdr10,
+            MobileHdrSourceKind.hlg => MobileHdrFormat.hlg,
+            _ => null,
+          };
+          if (format != null && displays.contains(format.displayType)) {
+            hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(kind, format);
+            softwareSources.add(plan.mediaSourceId);
+          }
+        }
+        continue;
       }
       final needsMedia3TrueHd = media3TrueHd &&
           kind == MobileHdrSourceKind.dv81 &&

@@ -2,6 +2,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_media3_diagnostics.dart';
 
 void main() {
+  test('manual Media3 software distinguishes a system codec from an extension', () {
+    MobileMedia3Diagnostics soft(String name) => MobileMedia3Diagnostics.fromState({
+      'videoSoftwareMode': true,
+      'videoHardware': false,
+      'videoDecoderName': name,
+    });
+    expect(soft('c2.android.av1.decoder').values['视频解码方式'], 'Android 系统软解');
+    expect(soft('libdav1d').values['视频解码方式'], 'Media3 软解扩展');
+    expect(soft('libvpx1.15.2').values['安卓视频表面'], 'Media3 软解扩展 → SurfaceView');
+  });
   test('normal direct playback reports Media3 values, not an assumed Dolby path', () {
     final fields = MobileMedia3Diagnostics.fromState({
       'videoCodec': 'video/hevc',

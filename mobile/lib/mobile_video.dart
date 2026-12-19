@@ -152,6 +152,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   MobileMedia3Subtitles? _media3Subtitles;
   MediaTrackInfo? _explicitAudio;
   bool _dolbyVisible = false, _dolbyReady = false;
+  bool _media3SoftwareVideo = false;
   bool _sdrPending = false, _sdrVerified = false, _sdrNetworkFailure = false;
   int _dolbyViewGeneration = 0;
   final _visibility = MobilePlaybackVisibility();
@@ -166,6 +167,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<DolbyStartup> _tryDolby(MobileVideoSource source,
       {bool startPaused = false,
       bool strictSurface = false,
+      bool softwareVideo = false,
       bool sdrToHdr = false,
       bool pictureProcessing = false,
       bool expectServerSdr = false,
@@ -173,6 +175,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _dolbySurface = Completer<MethodChannel?>();
     setState(() {
       ++_dolbyViewGeneration;
+      _media3SoftwareVideo = softwareVideo;
       _dolbyVisible = true;
     });
     final channel = await _dolbySurface!.future.timeout(
@@ -408,8 +411,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       MethodChannel('com.alexmercerind/media_kit_video');
 
   bool get _nativeFilteredPicture =>
-      _nativeActive && _dolbyQualityReady && !_nativeFailed &&
-      _dolbyQuality?.filtersEnabled == true;
+      _mpvPqReady || (_nativeActive && _dolbyQualityReady && !_nativeFailed &&
+      _dolbyQuality?.filtersEnabled == true);
 
   bool get _pictureCurrent =>
       mounted &&
@@ -526,7 +529,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       originalSize: _originalTextureSize,
       targetSize: _desiredTextureSize,
       resize: _resizePictureTexture,
-      renderer: _nativeFilteredPicture ? 'libmpv' : 'gpu',
+      renderer: _nativeFilteredPicture && !_mpvPqReady ? 'libmpv' : 'gpu',
       resizeTexture: !_nativeFilteredPicture,
     );
   }
@@ -559,7 +562,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<bool> _tryNative(
       MobileVideoSource source, NativePlayer engine, bool restoreTracks,
-      {bool pq = false}) async {
+      {bool pq = false, bool manualSoftware = false}) async {
     _nativeFailed = false;
     _nativeNetworkFailure = false;
     _nativeSurface = Completer<MethodChannel?>();
@@ -575,6 +578,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final session = MobileNativeHdrSession(
       bridge: channel,
       pq: pq,
+      manualSoftware: manualSoftware,
       pictureOptions: pq
           ? [for (final option in MobilePicturePreset.balanced.options.entries)
               (option.key.option, option.value)]
@@ -1504,15 +1508,19 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void> _openConfiguredOutput(MobileVideoOutputSettings settings) async {
     final software = widget.decoderChoice == MobileDecoderChoice.software;
     // Quality mode negotiates against mpv, not against Media3's audio decoders.
-    final filterWithMpv = _vidzerRouting && !software && settings.pictureProcessing;
-    final preferMedia3 = !software && !filterWithMpv;
+    final filterWithMpv = _vidzerRouting && settings.pictureProcessing;
+    final media3Software = software && !settings.pictureProcessing;
+    final mpvSoftware = software && settings.pictureProcessing;
+    final preferMedia3 = media3Software || (!software && !filterWithMpv);
     final (audio, availableSoftware, media3TrueHd) = await (
       preferMedia3
           ? MobileAudioCapabilities.probeMedia3()
           : MobileAudioCapabilities.probe(_playback.primary),
-      software
-          ? MobileSoftwareVideo.probe(_playback.primary, manual: true)
-          : Future.value(const MobileSoftwareVideo.disabled()),
+      media3Software
+          ? MobileSoftwareVideo.probeMedia3()
+          : mpvSoftware
+              ? MobileSoftwareVideo.probe(_playback.primary, manual: true)
+              : Future.value(const MobileSoftwareVideo.disabled()),
       preferMedia3
           ? MobileAudioCapabilities.media3HasTrueHd()
           : Future.value(false),
@@ -1531,12 +1539,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       mode: MobileSourceMode.originalOnly,
       audio: caps ?? audio,
       software: availableSoftware,
-      allowLocalHdrToneMap: _allowSdrToneMap,
+      allowLocalHdrToneMap: _allowSdrToneMap && !media3Software,
       allowMedia3TrueHd: (caps ?? audio).media3 && media3TrueHd,
-      allowNativeDolby: allowNativeDolby && !filterWithMpv && !forceLocalP5,
+      allowNativeDolby: allowNativeDolby && !software && !filterWithMpv && !forceLocalP5,
       processWithMpv: filterWithMpv,
       allowMpvP5: _vidzerRouting && !software,
       manualSoftware: software,
+      media3Software: media3Software,
       mediaSourceId: edition ?? widget.decoderMediaSourceId,
       audioStreamIndex: audioIndex,
       resumeAt: widget.decoderResume,
@@ -1599,11 +1608,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final outputPath = dolbySelected && !filterWithMpv
         ? MobileVideoOutputPath.directSurface
         : settings.pathFor(sdrSource: !source.plan.isHdr);
-    final useVidzerRenderer = _vidzerRouting && !software &&
+    final useVidzerRenderer = _vidzerRouting && !media3Software &&
         (source.hdrRoute?.localProcessed == true ||
             (filterWithMpv && outputPath != MobileVideoOutputPath.pictureProcessingToHdr) ||
             (!settings.pictureProcessing && source.hdrRoute?.toneMapToSdr == true));
-    final usesMedia3Audio = !software && !useVidzerRenderer &&
+    final usesMedia3Audio = !mpvSoftware && !useVidzerRenderer &&
         outputPath != MobileVideoOutputPath.pictureProcessing &&
         outputPath != MobileVideoOutputPath.pictureProcessingToHdr &&
         source.hdrRoute?.toneMapToSdr != true &&
@@ -1639,12 +1648,31 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (useVidzerRenderer) {
       _nativeOpening = _tryDolbyQuality(source,
           gpuNext: true, applyFilters: filterWithMpv,
-          directDecode: !filterWithMpv);
+          manualSoftware: mpvSoftware, directDecode: !filterWithMpv);
       final ready = await _nativeOpening!;
       if (!mounted || _leaving) return;
       if (!ready) {
         throw JellyfinApiException(_qualityStartupFailure ??
             '无法启动 Vidzer 画质处理。未自动切换。');
+      }
+      await _finishOpening(source);
+      return;
+    }
+    if (media3Software) {
+      _dolbyOpening = _tryDolby(source, strictSurface: true,
+          softwareVideo: true,
+          sdrToHdr: outputPath == MobileVideoOutputPath.sdrToHdr);
+      final ready = await _dolbyOpening!;
+      if (!mounted || _leaving) return;
+      if (ready != DolbyStartup.ready) {
+        await _useMpvAfterDolby();
+        throw JellyfinApiException(switch (ready) {
+          DolbyStartup.network || DolbyStartup.sourceRejected =>
+            '系统软解无法读取当前片源。',
+          DolbyStartup.audioUnsupported => '系统软解无法播放这条音轨。',
+          DolbyStartup.hdrProcessingUnavailable => '系统软解未能建立 HDR 输出。',
+          _ => 'Media3 未取得软件解码首帧。未切换到硬解或 libmpv。',
+        });
       }
       await _finishOpening(source);
       return;
@@ -1669,14 +1697,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           : '本机未能将 HDR 原片转为 SDR。可以在播放页手动选择软解。');
     }
     final path = outputPath;
-    if (!software && path == MobileVideoOutputPath.pictureProcessingToHdr) {
+    if (!media3Software && path == MobileVideoOutputPath.pictureProcessingToHdr) {
       final engine = _playback.native;
       if (engine == null) {
         throw const JellyfinApiException('当前环境不支持 mpv 画质处理和 HDR 输出。');
       }
       _mpvPqRequested = true;
       _nativeOpening = _tryNative(source, engine,
-          !_episodeTracks.empty || _explicitAudio != null, pq: true);
+          !_episodeTracks.empty || _explicitAudio != null, pq: true,
+          manualSoftware: mpvSoftware);
       final ready = await _nativeOpening!;
       if (!mounted || _leaving) return;
       if (!ready) {
@@ -1685,7 +1714,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         setState(() => _nativeVisible = false);
         throw JellyfinApiException(_nativeNetworkFailure
             ? 'HDR 画质处理无法读取原片。'
-            : '未取得 mediacodec-copy 解码的 HDR 画面。未切回 SDR。');
+            : mpvSoftware ? '未取得 FFmpeg 软解的 HDR 画面。未切回 SDR。'
+                : '未取得 mediacodec-copy 解码的 HDR 画面。未切回 SDR。');
       }
     } else if (!software && path != MobileVideoOutputPath.pictureProcessing) {
 
@@ -1844,7 +1874,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<bool> _tryDolbyQuality(MobileVideoSource original,
       {bool gpuNext = false, bool applyFilters = true,
-       bool directDecode = false}) async {
+       bool manualSoftware = false, bool directDecode = false}) async {
     _qualityStartupFailure = null;
     bool cannotStart(String reason) {
       _qualityStartupFailure = '$reason。未自动切换。';
@@ -1949,6 +1979,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         trustDolbyFrameMetadata: const {
           MobileHdrSourceKind.dv5, MobileHdrSourceKind.dv81,
         }.contains(source.hdrRoute?.source),
+        manualSoftware: manualSoftware,
         directDecode: mobileVidzerUsesDirectDecode(
           source.hdrRoute?.source, requested: directDecode,
         ));
@@ -3100,6 +3131,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               if (_dolbyVisible) ...[
                 MobileDolbySurface(
                   key: ValueKey(_dolbyViewGeneration),
+                  softwareVideo: _media3SoftwareVideo,
                   onReady: _dolbySurfaceReady,
                 ),
                 if (!_dolbyReady) const ColoredBox(color: Colors.black),

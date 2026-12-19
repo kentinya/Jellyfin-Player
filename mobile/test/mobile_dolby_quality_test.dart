@@ -4,6 +4,17 @@ import 'package:jellyfin_cinema_mobile/mobile_dolby_quality.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 
 void main() {
+  test('explicit FFmpeg soft mode does not accept a hardware decoder', () {
+    bool accepts(String decoder, String pixels, String matrix) =>
+        MobileDolbyQuality.acceptsProcessedFrame(
+          5, 'libmpv', decoder, pixels, matrix,
+          manualSoftware: true, trustDolbyFrameMetadata: true,
+        );
+    expect(accepts('no', 'yuv420p10le', 'dolbyvision'), isTrue);
+    expect(accepts('mediacodec-copy', 'p010le', 'dolbyvision'), isFalse);
+    expect(accepts('no', '', 'dolbyvision'), isFalse);
+    expect(accepts('no', 'yuv420p10le', 'bt.2020-ncl'), isFalse);
+  });
   testWidgets('custom renderer enables the Media Kit video track before loading',
       (tester) async {
     const channel = MethodChannel('quality-test');

@@ -43,6 +43,9 @@ android {
     sourceSets.named("main") {
         jniLibs.srcDir("../../build/media3-audio/jniLibs")
         assets.srcDir("../../build/media3-audio/assets")
+        java.srcDir("../../build/media3-extensions/java")
+        jniLibs.srcDir("../../build/media3-extensions/jniLibs")
+        assets.srcDir("../../build/media3-extensions/assets")
     }
 
     externalNativeBuild {
@@ -58,6 +61,8 @@ android {
         // matched directly to the pinned source/recipes in release checks.
         jniLibs.keepDebugSymbols += setOf(
             "**/libmpv.so", "**/libmediakitandroidhelper.so", "**/libffmpegJNI.so",
+            "**/libdav1dJNI.so", "**/libvpx.so", "**/libvpxV2JNI.so",
+            "**/libflacJNI.so", "**/libopusV2JNI.so", "**/libiamfJNI.so",
         )
     }
 
@@ -97,6 +102,13 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-decoder:$media3Version")
+    if (surfacePreview && System.getenv("CINEMA_MEDIA3_RC") == "true") {
+        implementation("androidx.media3:media3-extractor:$media3Version")
+        implementation(fileTree("../../build/media3-extensions/jars") {
+            include("*.jar")
+        })
+        compileOnly("com.google.errorprone:error_prone_annotations:2.41.0")
+    }
     compileOnly("org.checkerframework:checker-qual:3.13.0")
     compileOnly("org.jspecify:jspecify:1.0.0")
     implementation("androidx.media3:media3-ui:$media3Version")

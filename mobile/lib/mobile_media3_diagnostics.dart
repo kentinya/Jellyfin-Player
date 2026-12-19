@@ -27,9 +27,13 @@ class MobileMedia3Diagnostics {
     final frameRate = state['videoFrameRate'];
     final reportedSurface = state['pqSurfaceSubmitted'] == true;
     final nativeDolby = state['dolby'] == true;
+    final software = state['videoSoftwareMode'] == true && state['videoHardware'] == false;
+    final extension = software && (decoder == 'libdav1d' || decoder?.startsWith('libvpx') == true);
+    final decoderPath = extension ? 'Media3 软解扩展' : 'Android 系统软解';
     return MobileMedia3Diagnostics._({
       '播放器内核': 'Media3 / ExoPlayer',
       if (decoder != null) '视频解码器': decoder,
+      if (software) '视频解码方式': decoderPath,
       if (state['videoHardware'] is bool)
         '当前硬解': state['videoHardware'] == true ? '硬件解码' : '未使用',
       if (codec != null) '视频编码': _videoCodec(codec),
@@ -37,7 +41,8 @@ class MobileMedia3Diagnostics {
         '视频轨帧率': '${frameRate.toStringAsFixed(2)} fps',
       '当前渲染器': reportedSurface ? 'GPU → Android SurfaceView' : 'Android SurfaceView',
       '安卓视频表面': reportedSurface ? '应用提交 BT.2020 PQ（10 位）' :
-          nativeDolby ? 'MediaCodec 杜比解码 → SurfaceView' : 'MediaCodec → SurfaceView',
+          nativeDolby ? 'MediaCodec 杜比解码 → SurfaceView' :
+          software ? '$decoderPath → SurfaceView' : 'MediaCodec → SurfaceView',
       if (color.isNotEmpty) '解码后色彩（MediaCodec）': color.join(' · '),
       if (drops != null) '解码视频丢帧': '$drops',
       if (buffered != null) '已缓冲播放时长（Media3）':

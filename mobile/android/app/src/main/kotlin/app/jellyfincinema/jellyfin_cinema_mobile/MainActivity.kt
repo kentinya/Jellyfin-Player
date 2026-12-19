@@ -229,6 +229,10 @@ class MainActivity : FlutterActivity() {
             "app.jellyfincinema/android_video_capabilities"
         ).setMethodCallHandler { call, result ->
             val method = call.method
+            if (method == "media3SoftwareVideoInventory") {
+                result.success(Media3SoftwareVideo.inventory())
+                return@setMethodCallHandler
+            }
             if (method == "media3AudioInventory") {
                 result.success(Media3AudioInventory.inventory())
                 return@setMethodCallHandler

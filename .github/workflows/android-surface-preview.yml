@@ -1,4 +1,4 @@
-name: Android Vidzer Preview 21
+name: Android Vidzer Preview 22
 on:
   push:
     branches: [verify/android-hdr-compat]
@@ -50,6 +50,24 @@ jobs:
             "$manager" --sdk_root="$sdk" "ndk;27.3.13750724"
           fi
           bash tool/build-media3-audio.sh "$ndk" "$RUNNER_TEMP/media3-audio"
+      - name: Build pinned ARM64 Media3 decoder extensions
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ndk="$sdk/ndk/29.0.14206865"
+          if ! test -x "$ndk/ndk-build"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            test -n "$manager"
+            "$manager" --sdk_root="$sdk" "ndk;29.0.14206865"
+          fi
+          if ! command -v nasm >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y nasm
+          fi
+          python3 -m venv "$RUNNER_TEMP/media3-extensions-venv"
+          source "$RUNNER_TEMP/media3-extensions-venv/bin/activate"
+          python -m pip install meson==1.7.2 ninja==1.11.1.4
+          bash tool/build-media3-extensions.sh "$ndk" "$RUNNER_TEMP/cinema-media3-extensions"
       - name: Prepare official Vidzer ARM64 runtime
         run: bash tool/prepare-vidzer-preview.sh "$RUNNER_TEMP/cinema-vidzer"
       - name: Stage exact Vidzer corresponding source and notices
@@ -100,7 +118,7 @@ jobs:
             unset ANDROID_KEYSTORE_BASE64
           fi
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=APP_VERSION="$version (Vidzer Preview 21)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
+            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=APP_VERSION="$version (Vidzer Preview 22)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
               break
             fi
             if [[ "$attempt" = 3 ]] || ! grep -qiE 'status code 429|HTTP 429|Too Many Requests' "$RUNNER_TEMP/vidzer-apk-build.log"; then
@@ -114,7 +132,7 @@ jobs:
             --expected-sha256 "$expected" --version "$version" --version-code "$version_code" \
             --package app.jellyfincinema.jellyfin_cinema_mobile.surfacepreview
           mkdir -p build/android-release
-          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Vidzer-Preview-21.apk"
+          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Vidzer-Preview-22.apk"
           (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
       - name: Verify APK and native libraries
         env:
@@ -125,6 +143,19 @@ jobs:
           with zipfile.ZipFile('build/app/outputs/flutter-apk/app-' + os.environ['APK_MODE'] + '.apk') as apk:
               assert 'AndroidManifest.xml' in apk.namelist()
               assert 'lib/arm64-v8a/libffmpegJNI.so' in apk.namelist(), 'Missing Media3 software audio decoder'
+              assert 'assets/sonivox_wave_data.dat' in apk.namelist(), 'Missing MIDI waveform data'
+              for lib in ('libdav1dJNI.so', 'libvpx.so', 'libvpxV2JNI.so', 'libflacJNI.so',
+                          'libopusV2JNI.so', 'libiamfJNI.so'):
+                  native = apk.read('lib/arm64-v8a/' + lib)
+                  assert native == open('build/media3-extensions/jniLibs/arm64-v8a/' + lib, 'rb').read(), lib
+                  assert native[:6] == b'\x7fELF\x02\x01'
+                  assert struct.unpack_from('<H', native, 18)[0] == 183
+                  start, = struct.unpack_from('<Q', native, 32)
+                  step, total = struct.unpack_from('<HH', native, 54)
+                  load_segments = [struct.unpack_from('<IIQQQQQQ', native, start + i * step)
+                                   for i in range(total)]
+                  aligns = [seg[-1] for seg in load_segments if seg[0] == 1]
+                  assert aligns and min(aligns) >= 16384, lib + ' must support 16 KiB pages'
               assert any(name.endswith('licenses/ffmpeg-LGPL-2.1.txt') for name in apk.namelist())
               data = apk.read('lib/arm64-v8a/libffmpegJNI.so')
               assert data[:6] == b'\x7fELF\x02\x01' and struct.unpack_from('<H', data, 18)[0] == 183
@@ -150,10 +181,10 @@ jobs:
           fi
       - name: Hash APK and corresponding source
         run: |
-          (cd build/android-release && sha256sum -- *.apk *-Native-Source.tar.gz > SHA256SUMS-Android.txt)
+          (cd build/android-release && sha256sum -- *.apk *-Source.tar.gz > SHA256SUMS-Android.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-21
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-22
           path: mobile/build/android-release/
           if-no-files-found: error
           retention-days: 7

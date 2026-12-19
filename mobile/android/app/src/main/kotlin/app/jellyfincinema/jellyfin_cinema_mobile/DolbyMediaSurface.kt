@@ -37,6 +37,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
@@ -55,7 +56,8 @@ import javax.net.ssl.SSLException
 internal class DolbyMediaSurfaceFactory(private val messenger: BinaryMessenger) :
     PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, id: Int, args: Any?): PlatformView =
-        DolbyMediaSurface(context, messenger, id)
+        DolbyMediaSurface(context, messenger, id,
+            softwareVideo = (args as? Map<*, *>)?.get("softwareVideo") == true)
 }
 
 @OptIn(UnstableApi::class)
@@ -63,6 +65,7 @@ private class DolbyMediaSurface(
     context: Context,
     messenger: BinaryMessenger,
     id: Int,
+    private val softwareVideo: Boolean,
 ) : PlatformView {
     private val channel = MethodChannel(messenger, "app.jellyfincinema/dolby_surface/$id")
     private val main = Handler(Looper.getMainLooper())
@@ -129,6 +132,19 @@ private class DolbyMediaSurface(
     private val player = ExoPlayer.Builder(
         context,
         object : DefaultRenderersFactory(context) {
+            override fun buildVideoRenderers(
+                context: Context, extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
+                eventHandler: Handler, eventListener: VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>,
+            ) {
+                // Extensions belong only to explicitly requested video software mode.
+                super.buildVideoRenderers(context,
+                    if (softwareVideo) extensionRendererMode else EXTENSION_RENDERER_MODE_OFF,
+                    mediaCodecSelector, softwareVideo && enableDecoderFallback,
+                    eventHandler, eventListener, allowedVideoJoiningTimeMs, out)
+            }
+
             override fun buildAudioSink(
                 context: Context, enableFloatOutput: Boolean,
                 enableAudioOutputPlaybackParams: Boolean,
@@ -157,10 +173,12 @@ private class DolbyMediaSurface(
             // Use the system renderer first. The official FFmpeg extension
             // supplies PCM when the current device/route cannot play a track.
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .setEnableDecoderFallback(false)
+            .setEnableDecoderFallback(softwareVideo)
             .setMediaCodecSelector { mime, secure, tunnel ->
                 val candidates = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnel)
-                if (strictSurface && mime.startsWith("video/")) {
+                if (softwareVideo && mime.startsWith("video/")) {
+                    candidates.filter { it.softwareOnly && !it.hardwareAccelerated }
+                } else if (strictSurface && mime.startsWith("video/")) {
                     // Choose exactly one hardware decoder. For a Dolby stream
                     // use only the admitted profile, never a Dolby substitute.
                     candidates.asSequence().filter { codec ->
@@ -332,7 +350,9 @@ private class DolbyMediaSurface(
                 initializationDurationMs: Long,
             ) {
                 videoDecoderName = decoderName
-                videoDecoderHardware = runCatching {
+                videoDecoderHardware = if (softwareVideo) {
+                    if (Media3SoftwareVideo.confirmed(inputMime, decoderName)) false else null
+                } else runCatching {
                     sequenceOf(inputMime, MimeTypes.VIDEO_DOLBY_VISION, MimeTypes.VIDEO_H265,
                         MimeTypes.VIDEO_H264, MimeTypes.VIDEO_VP9, MimeTypes.VIDEO_AV1)
                         .filterNotNull().distinct()
@@ -978,6 +998,7 @@ private class DolbyMediaSurface(
             "dolby" to shownDolby,
             "hdr10Base" to shownHdr10Base,
             "surfaceReady" to (strictSurface &&
+                (!softwareVideo || videoDecoderHardware == false) &&
                 (if (processingSdr) pqShown else firstFrame) &&
                 (!expectServerSdr || (inputMime == MimeTypes.VIDEO_H264 &&
                     (frameOutputTransfer == MediaFormat.COLOR_TRANSFER_SDR_VIDEO ||
@@ -986,6 +1007,7 @@ private class DolbyMediaSurface(
             "videoCodec" to inputMime,
             "videoDecoderName" to videoDecoderName,
             "videoHardware" to videoDecoderHardware,
+            "videoSoftwareMode" to softwareVideo,
             "videoFrameRate" to videoFrameRate?.toDouble(),
             "bufferedMs" to player.totalBufferedDuration.takeIf { it >= 0L },
             "videoDroppedBuffers" to player.videoDecoderCounters?.let { counters ->

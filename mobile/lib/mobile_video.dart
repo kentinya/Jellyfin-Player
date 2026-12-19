@@ -1761,7 +1761,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<bool> _tryDolbyQuality(MobileVideoSource original) async {
     final base = mobileDolbyCompatibleBase(original.hdrRoute?.source);
     final engine = _playback.native;
-    if (engine == null || original.delivery != VideoDelivery.directPlay ||
+    if (engine == null || base == null ||
+        original.delivery != VideoDelivery.directPlay ||
         (base != MobileHdrFormat.hdr10 && base != MobileHdrFormat.hlg)) {
       return false;
     }
@@ -1781,8 +1782,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     } on JellyfinApiException {
       return false;
     }
-    if (!mounted || _leaving || compatible == null ||
-        compatible.hdrRoute?.output != base) return false;
+    final source = compatible;
+    if (!mounted || _leaving || source == null || source.hdrRoute?.output != base) {
+      return false;
+    }
     final handle = await _playback.primary.handle;
     if (!mounted || _leaving || handle <= 0) return false;
 
@@ -1822,13 +1825,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       onLost: _nativeLost,
     );
     _dolbyQuality = quality;
-    _source = compatible;
+    _source = source;
     final ready = await quality.start(base, {
       for (final option in MobilePicturePreset.balanced.options.entries)
         option.key.option: option.value,
     }, () async {
       final restore = !_episodeTracks.empty || _explicitAudio != null;
-      _openingFile = _openCurrentFile(compatible, startPaused: restore);
+      _openingFile = _openCurrentFile(source, startPaused: restore);
       await _openingFile!.timeout(const Duration(seconds: 9));
       if (restore && _nativeCurrent) {
         await _restoreEpisodeTracks();

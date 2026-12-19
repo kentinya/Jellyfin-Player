@@ -61,10 +61,17 @@ class MobileTrackButton extends StatelessWidget {
       context,
       title: _label,
       anchor: anchor,
+      headerAction: _audioMenu && audio.isNotEmpty
+          ? (sheet) => IconButton(
+                tooltip: current.audio.id == 'no' ? '恢复音轨' : '关闭音轨',
+                icon: Icon(current.audio.id == 'no' ? Icons.volume_up_outlined :
+                    Icons.volume_off_outlined, size: 19),
+                onPressed: () => Navigator.pop(sheet,
+                    current.audio.id == 'no' ? AudioTrack.auto() : AudioTrack.no()),
+              )
+          : null,
       entries: (sheet) => _audioMenu
           ? [
-              _option(sheet, AudioTrack.no(), '关闭音轨',
-                  current.audio.id == 'no'),
               if (audio.isEmpty)
                 const ListTile(dense: true, title: Text('当前没有可选的本地音轨'))
               else ...[
@@ -265,6 +272,7 @@ Future<T?> _showCompactMenu<T>(
   BuildContext context, {
   required String title,
   required MobilePlayerAnchor? anchor,
+  Widget Function(BuildContext)? headerAction,
   required List<Widget> Function(BuildContext) entries,
 }) {
   Widget content(BuildContext sheet) => Column(
@@ -279,6 +287,7 @@ Future<T?> _showCompactMenu<T>(
                 child:
                     Text(title, style: Theme.of(sheet).textTheme.titleMedium),
               ),
+              if (headerAction != null) headerAction(sheet),
               IconButton(
                 tooltip: '关闭选择面板',
                 icon: const Icon(Icons.close_rounded, size: 19),

@@ -77,13 +77,18 @@ void main() {
 
     await _open(tester, '音轨');
     expect(active('中文'), isTrue);
-    await tester.tap(find.byTooltip('关闭选择面板'));
+    await tester.tap(find.byTooltip('关闭音轨'));
     await tester.pumpAndSettle();
+    expect(selected.last, 'audio:no');
+    await _open(tester, '音轨');
+    await tester.tap(find.byTooltip('恢复音轨'));
+    await tester.pumpAndSettle();
+    expect(selected.last, 'audio:auto');
     await _open(tester, '字幕');
     expect(find.text('英语'), findsNothing);
     await tester.tap(find.text('关闭字幕'));
     await tester.pumpAndSettle();
-    expect(selected, ['audio:2', 'subtitle:no']);
+    expect(selected, ['audio:2', 'audio:no', 'audio:auto', 'subtitle:no']);
     await _open(tester, '字幕');
     expect(active('关闭字幕'), isTrue);
   });
@@ -99,7 +104,7 @@ void main() {
       subtitle: (_) async => fail('Must not change subtitles'),
     ));
     await _open(tester, '音轨');
-    expect(find.text('没有检测到内封音轨'), findsOneWidget);
+    expect(find.text('当前没有可选的本地音轨'), findsOneWidget);
     expect(find.text('这部片没有可选的内封字幕'), findsNothing);
     await tester.tap(find.byTooltip('关闭选择面板'));
     await tester.pumpAndSettle();

@@ -45,6 +45,21 @@ cp "$media/libraries/decoder_midi/src/main/assets/sonivox_wave_data.dat" "$out/a
 # dav1d and libvpx are the official video extensions on this tag.
 a="$media/libraries/decoder_av1/src/main"
 clone_pinned "$a/jni/cpu_features" google/cpu_features v0.9.0 ba4bffa86cbb5456bdb34426ad22b9551278e2c0
+# cpu_features 0.9.0 checks only __ARM_NEON__, but AArch64 Clang
+# advertises __ARM_NEON. Keep the upstream ARMv7 runtime check intact.
+neon_header="$a/jni/cpu_features/include/cpu_features_macros.h"
+clang="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang++"
+neon_macros() {
+  "$clang" -E -dM -x c++ -include "$neon_header" /dev/null
+}
+before="$(neon_macros)"
+grep -qx '#define __ARM_NEON 1' <<< "$before"
+grep -qx '#define CPU_FEATURES_COMPILED_ANY_ARM_NEON 0' <<< "$before"
+grep -Fxq '#if defined(__ARM_NEON__)' "$neon_header"
+sed -i 's/^#if defined(__ARM_NEON__)$/#if defined(__ARM_NEON) || defined(__ARM_NEON__)/' "$neon_header"
+after="$(neon_macros)"
+grep -qx '#define CPU_FEATURES_COMPILED_ANY_ARM_NEON 1' <<< "$after"
+printf '%s\n' 'Media3 dav1d: ARM64 Clang NEON detection verified (0 -> 1).'
 clone_pinned "$a/jni/dav1d" videolan/dav1d 1.5.4 54706fc6bc0cdecab7e9593974a4039cc038fca7
 cp "$a/jni/build_dav1d.sh" "$a/jni/build_dav1d_arm64.sh"
 sed -i 's/^for android_abi in .*; do$/for android_abi in arm64-v8a; do/' "$a/jni/build_dav1d_arm64.sh"

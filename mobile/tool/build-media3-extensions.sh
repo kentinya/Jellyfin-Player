@@ -67,7 +67,7 @@ copy_notices "$v/jni/libvpx" libvpx
 f="$media/libraries/decoder_flac/src/main"
 clone_pinned "$f/jni/libflac" xiph/flac 1.5.0 1507800de4b70e21be71f38caa0d9079d0bc6e45
 cmake_jni "$f/jni" flacJNI -DBUILD_SHARED_LIBS=OFF -DBUILD_CXXLIBS=OFF \
-  -DBUILD_PROGRAMS=OFF -DBUILD_DOCS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DWITH_OGG=OFF
+  -DBUILD_PROGRAMS=OFF -DBUILD_DOCS=OFF -DINSTALL_MANPAGES=OFF -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DWITH_OGG=OFF
 copy_notices "$f/jni/libflac" FLAC
 o="$media/libraries/decoder_opus/src/main"
 clone_pinned "$o/jni/libopus" xiph/opus v1.6.1 22244de5a79bd1d6d623c32e72bf1954b56235be

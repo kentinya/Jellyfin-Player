@@ -33,6 +33,7 @@ Map<String, Object?> androidSourceProfile(
   bool allowHdr10 = false,
   Set<String> extendedHdrRanges = const {},
   Set<String> av1HdrRanges = const {},
+  bool allowAv1HighSoftware = false,
   Set<String> vp9HdrRanges = const {},
   Set<String> legacyCodecs = const {},
 }) =>
@@ -168,9 +169,9 @@ Map<String, Object?> androidSourceProfile(
             'Conditions': [
               _rangeCondition(av1HdrRanges),
               {
-                'Condition': 'Equals',
+                'Condition': allowAv1HighSoftware ? 'EqualsAny' : 'Equals',
                 'Property': 'VideoProfile',
-                'Value': 'main',
+                'Value': allowAv1HighSoftware ? 'main|high' : 'main',
                 'IsRequired': true,
               },
               {
@@ -363,6 +364,12 @@ Future<MobileVideoSource> negotiateMobileHdr10Trial(
   );
 }
 
+bool mobileAv1HighSdr(MediaTrackInfo? track) =>
+    track != null &&
+    MobileSoftwareVideo.codec(track) == 'av1' &&
+    track.profile?.trim().toLowerCase() == 'high' &&
+    !track.isHdr;
+
 class MobileVideoSource {
   /// An original with a known audio track and no video needs no video renderer.
   bool get audioOnly =>
@@ -431,6 +438,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   bool sdrCompatibilityOnly = false,
   bool manualSoftware = false,
   bool media3Software = false,
+  bool allowAv1HighSoftware = false,
   bool allowAllOriginalTracks = false,
   String? mediaSourceId,
   int? audioStreamIndex,
@@ -510,6 +518,11 @@ Future<MobileVideoSource> negotiateMobileSource(
     final videos = plan.tracks.where((track) => track.type == 'Video').toList();
     for (final track in videos) {
       final name = MobileSoftwareVideo.codec(track);
+      if (mobileAv1HighSdr(track) && allowAllOriginalTracks) {
+        if (!allowAv1HighSoftware || videos.length != 1) return true;
+        if (rememberSoftware) softwareSources.add(plan.mediaSourceId);
+        continue;
+      }
       if (manualSoftware) {
         if (!local.acceptsManual(track)) return true;
         if (rememberSoftware) softwareSources.add(plan.mediaSourceId);
@@ -564,7 +577,8 @@ Future<MobileVideoSource> negotiateMobileSource(
         extraVideoModes: {
           ...extraModes,
           ...local.extraModes,
-          if (av1HdrRanges.isNotEmpty) 'av1-10',
+          if (av1HdrRanges.isNotEmpty || allowAv1HighSoftware) 'av1-10',
+          if (allowAv1HighSoftware) 'av1-8',
           if (vp9HdrRanges.isNotEmpty) 'vp9-10',
         },
         audio: advertisedAudio,
@@ -584,6 +598,7 @@ Future<MobileVideoSource> negotiateMobileSource(
           if (scopedDolby81) 'DOVI',
         },
         av1HdrRanges: av1HdrRanges,
+        allowAv1HighSoftware: allowAv1HighSoftware,
         vp9HdrRanges: vp9HdrRanges,
       );
 

@@ -226,6 +226,32 @@ void main() {
     expect(requests.single['EnableTranscoding'], isFalse);
   });
 
+  test('AV1 High MP4 without audio uses local software on the original', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [{
+      'Id': 'av1-high-mp4',
+      'Container': 'mp4',
+      'SupportsDirectPlay': true,
+      'MediaStreams': [
+        {'Type': 'Video', 'Codec': 'av1', 'Profile': 'High',
+          'BitDepth': 10, 'VideoRangeType': 'SDR'},
+      ],
+    }]);
+    final source = await negotiateMobileSource(api, _movie,
+        mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+        allowAv1HighSoftware: true, capabilities: _Caps(const {}),
+        extraVideo: const _ExtraCaps({}));
+    final profile = requests.single['DeviceProfile'] as Map;
+    final av1 = (profile['CodecProfiles'] as List).whereType<Map>()
+        .singleWhere((entry) => entry['Codec'] == 'av1');
+    expect((av1['Conditions'] as List).whereType<Map>().singleWhere(
+        (entry) => entry['Property'] == 'VideoProfile')['Value'], 'main|high');
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.softwareDecode, isTrue);
+    expect(source.audioOnly, isFalse);
+  });
+
   test('original attempt lets Jellyfin offer uncommon container and audio', () async {
     final requests = <Map<String, dynamic>>[];
     final api = _negotiator(requests, (body) => [{

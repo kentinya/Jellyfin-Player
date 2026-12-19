@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      PREVIEW_RUN: '50531440905'
-      PREVIEW_SHA: '1b26bb649f202f2132e702ee09de9fc1672cee13'
+      PREVIEW_RUN: '50533238167'
+      PREVIEW_SHA: 'a52e9a5a3e8a4eff509f7eb61a0060032f42eb76'
       PREVIEW_ARTIFACT: 'Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37'
     steps:
       - uses: actions/checkout@v4

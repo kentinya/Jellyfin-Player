@@ -11,7 +11,20 @@ void main() {
     expect(mobileProcessedDisplayModes(null, false, {2, 3}), ['sdr']);
   });
 
-  test('no-filter route requires direct MediaCodec and Dolby data', () {
+  test('local P5 uses copy without picture filters and can choose an SDR window', () {
+    expect(mobileVidzerUsesDirectDecode(MobileHdrSourceKind.dv5,
+        requested: true), isFalse);
+    expect(mobileVidzerUsesDirectDecode(MobileHdrSourceKind.dv81,
+        requested: true), isTrue);
+    expect(mobileVidzerUsesDirectDecode(MobileHdrSourceKind.dv81,
+        requested: false), isFalse);
+    expect(mobileProcessedDisplayModes(MobileHdrSourceKind.dv5, true, {2, 3}),
+        ['pq', 'hlg', 'sdr']);
+    expect(MobileDolbyQuality.acceptsProcessedFrame(5, 'libmpv',
+        'mediacodec-copy', 'p010le', 'bt.2020-ncl'), isFalse);
+  });
+
+  test('the direct decoder verifier still rejects missing Dolby data', () {
     bool accepts(String mode, String profile) => MobileDolbyQuality
         .acceptsProcessedFrame(5, 'libmpv', mode, 'mediacodec', profile,
             directDecode: true);

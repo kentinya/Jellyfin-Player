@@ -1706,7 +1706,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       if (!mounted || _leaving) return;
       if (ready != DolbyStartup.ready) {
-        final terminal = _dolby?.terminalFailure;
+        var terminal = _dolby?.terminalFailure ?? ready;
         if (_dolby != null || _dolbyVisible) await _useMpvAfterDolby();
         if (!mounted || _leaving) return;
         if (terminal == DolbyStartup.audioUnsupported && _explicitAudio == null) {
@@ -1722,8 +1722,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               await _finishOpening(source);
               return;
             }
+            terminal = _dolby?.terminalFailure ?? alternate;
             await _useMpvAfterDolby();
-            if (alternate == DolbyStartup.network || alternate == DolbyStartup.sourceRejected) {
+            if (terminal == DolbyStartup.network || terminal == DolbyStartup.sourceRejected) {
               throw const JellyfinApiException('换音轨后无法读取当前片源。');
             }
           }
@@ -1735,13 +1736,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           final p5 = await original(caps: mpvAudio, edition: source.plan.mediaSourceId,
               forceLocalP5: true);
           if (!mounted || _leaving) return;
-          _nativeOpening = _tryDolbyQuality(p5, gpuNext: true, applyFilters: false,
-              directDecode: true);
+          _nativeOpening = _tryDolbyQuality(p5, gpuNext: true, applyFilters: false);
           if (await _nativeOpening!) {
             if (mounted && !_leaving) await _finishOpening(p5);
             return;
           }
-          throw const JellyfinApiException('Vidzer 未能还原 P5 色彩。');
+          if (!mounted || _leaving) return;
+          throw JellyfinApiException(_qualityStartupFailure ??
+              'Vidzer 未能还原 P5 色彩。');
         }
         if (!converting && terminal == DolbyStartup.unsupported &&
             mobileDolbyCompatibleBase(source.hdrRoute?.source) != null &&
@@ -1947,7 +1949,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         trustDolbyFrameMetadata: const {
           MobileHdrSourceKind.dv5, MobileHdrSourceKind.dv81,
         }.contains(source.hdrRoute?.source),
-        directDecode: directDecode);
+        directDecode: mobileVidzerUsesDirectDecode(
+          source.hdrRoute?.source, requested: directDecode,
+        ));
     if (ready && _nativeCurrent) {
       setState(() {
         _nativeActive = true;

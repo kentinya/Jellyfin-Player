@@ -250,7 +250,7 @@ void main() {
          savedToken: 'demo', savedUserId: 'viewer', savedUsername: 'viewer');
     addTearDown(api.dispose);
     final source = await negotiateMobileSource(api, _movie,
-        mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+        mode: MobileSourceMode.originalOnly,
         capabilities: _Caps({}), extraVideo: const _ExtraCaps({}),
         extendedHdr: const _Hdr10Output(),
         mediaSourceId: 'compatible-av1', audioStreamIndex: 2);
@@ -267,6 +267,65 @@ void main() {
     expect(source.hdrRoute?.output, MobileHdrFormat.hdr10);
     expect(source.hdrRoute?.baseLayer, isTrue);
   });
+  test('fixed original profile is identical across devices before local HEVC checks',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [
+          {
+            'Id': 'hevc-source',
+            'Container': 'mkv',
+            'SupportsDirectPlay': true,
+            'MediaStreams': [
+              {'Type': 'Video', 'Codec': 'hevc', 'Profile': 'Main',
+                'VideoRangeType': 'SDR'},
+            ],
+          },
+        ]);
+    final supported = await negotiateMobileSource(api, _movie,
+        useFixedOriginalProfile: true,
+        capabilities: _Caps({'main'}), extraVideo: const _ExtraCaps({}));
+    expect(supported.delivery, VideoDelivery.directPlay);
+    await expectLater(
+      negotiateMobileSource(api, _movie,
+          useFixedOriginalProfile: true,
+          capabilities: _Caps({}), extraVideo: const _ExtraCaps({})),
+      throwsA(isA<MobileOriginalUnsupported>()),
+    );
+    expect(requests, hasLength(2));
+    expect(requests[0]['DeviceProfile'], requests[1]['DeviceProfile']);
+    expect(requests.every((r) => r['EnableTranscoding'] == false &&
+        r['EnableDirectStream'] == false), isTrue);
+    final profile = requests.first['DeviceProfile'] as Map;
+    expect(profile['CodecProfiles'], isEmpty);
+    expect(profile['TranscodingProfiles'], isEmpty);
+    expect(profile['DirectPlayProfiles'], [
+      {'Type': 'Video', 'Container': '', 'VideoCodec': '', 'AudioCodec': ''},
+      {'Type': 'Audio', 'Container': '', 'AudioCodec': ''},
+    ]);
+  });
+
+  test('a fixed profile does not bypass a Jellyfin direct play refusal', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [
+          {
+            'Id': 'denied',
+            'Container': 'mkv',
+            'SupportsDirectPlay': false,
+            'SupportsDirectStream': true,
+            'MediaStreams': [
+              {'Type': 'Video', 'Codec': 'h264', 'VideoRangeType': 'SDR'},
+            ],
+          },
+        ]);
+    await expectLater(
+      negotiateMobileSource(api, _movie, useFixedOriginalProfile: true,
+          capabilities: _Caps({}), extraVideo: const _ExtraCaps({})),
+      throwsA(isA<JellyfinNoPlaybackPath>()),
+    );
+    expect(requests, hasLength(1));
+    expect(requests.single['EnableTranscoding'], isFalse);
+  });
+
   test('original TS with AAC only does not require a video renderer', () async {
     final requests = <Map<String, dynamic>>[];
     final api = _negotiator(requests, (_) => [{
@@ -302,10 +361,8 @@ void main() {
         allowAv1HighSoftware: true, capabilities: _Caps(const {}),
         extraVideo: const _ExtraCaps({}));
     final profile = requests.single['DeviceProfile'] as Map;
-    final av1 = (profile['CodecProfiles'] as List).whereType<Map>()
-        .singleWhere((entry) => entry['Codec'] == 'av1');
-    expect((av1['Conditions'] as List).whereType<Map>().singleWhere(
-        (entry) => entry['Property'] == 'VideoProfile')['Value'], 'main|high');
+    expect(profile['CodecProfiles'], isEmpty);
+    expect(profile['DirectPlayProfiles'][0]['VideoCodec'], isEmpty);
     expect(requests.single['EnableTranscoding'], isFalse);
     expect(source.delivery, VideoDelivery.directPlay);
     expect(source.softwareDecode, isTrue);
@@ -362,7 +419,7 @@ void main() {
     final profile = requests.single['DeviceProfile']['DirectPlayProfiles'][0] as Map;
     expect(profile['Container'], '');
     expect(profile['AudioCodec'], '');
-    expect(profile['VideoCodec'], 'h264');
+    expect(profile['VideoCodec'], '');
     expect(requests.single['EnableTranscoding'], isFalse);
     expect(source.delivery, VideoDelivery.directPlay);
     expect(source.audioOnly, isFalse);

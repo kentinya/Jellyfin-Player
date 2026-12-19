@@ -564,7 +564,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<bool> _tryNative(
       MobileVideoSource source, NativePlayer engine, bool restoreTracks,
-      {bool pq = false, bool manualSoftware = false, bool applyPqFilters = true}) async {
+      {bool pq = false, bool manualSoftware = false}) async {
     _nativeFailed = false;
     _nativeNetworkFailure = false;
     _nativeSurface = Completer<MethodChannel?>();
@@ -581,7 +581,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       bridge: channel,
       pq: pq,
       manualSoftware: manualSoftware,
-      pictureOptions: pq && applyPqFilters
+      pictureOptions: pq
           ? [for (final option in MobilePicturePreset.balanced.options.entries)
               (option.key.option, option.value)]
           : const [],
@@ -1596,7 +1596,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           : Future.value(const MobileSoftwareVideo.disabled()),
     ).wait;
     if (!mounted || _leaving) return;
-    final canDecodeAv1High =
+    final hasVidzerAv1Decoder =
         (mpvSoftware ? availableSoftware : vidzerSoftware).codecs.contains('av1');
     List<PlaybackPlan> metadata = const [];
     Future<MobileVideoSource> original({
@@ -1618,7 +1618,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       allowMpvP5: _vidzerRouting && !software,
       manualSoftware: software,
       media3Software: media3Software,
-      allowAv1HighSoftware: canDecodeAv1High,
+      allowAv1HighSoftware: hasVidzerAv1Decoder,
       allowAllOriginalTracks: _vidzerRouting,
       mediaSourceId: edition ?? widget.decoderMediaSourceId,
       audioStreamIndex: audioIndex,
@@ -1693,36 +1693,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final outputPath = dolbySelected && !filterWithMpv
         ? MobileVideoOutputPath.directSurface
         : settings.pathFor(sdrSource: !source.plan.isHdr);
-    final useAv1HighSoftware = _vidzerRouting && source.softwareDecode &&
-        mobileAv1HighSdr(source.plan.videoTrack);
-    if (useAv1HighSoftware) {
-      final convertToHdr = outputPath == MobileVideoOutputPath.sdrToHdr ||
-          outputPath == MobileVideoOutputPath.pictureProcessingToHdr;
-      final engine = _playback.native;
-      if (engine == null) {
-        throw const JellyfinApiException('未取得 AV1 High 软件解码器。');
-      }
-      if (convertToHdr) _mpvPqRequested = true;
-      _nativeOpening = convertToHdr
-          ? _tryNative(source, engine,
-              !_episodeTracks.empty || _explicitAudio != null,
-              pq: true, manualSoftware: true, applyPqFilters: filterWithMpv)
-          : _tryDolbyQuality(source, gpuNext: true,
-              applyFilters: filterWithMpv, manualSoftware: true);
-      final ready = await _nativeOpening!;
-      if (!mounted || _leaving) return;
-      if (!ready) {
-        if (convertToHdr) {
-          await _nativeHdr?.detach();
-          if (!mounted || _leaving) return;
-          setState(() => _nativeVisible = false);
-        }
-        throw JellyfinApiException(_qualityStartupFailure ??
-            'AV1 High 软件解码未取得画面。');
-      }
-      await _finishOpening(source);
-      return;
-    }
     final useVidzerRenderer = _vidzerRouting && !media3Software &&
         (source.hdrRoute?.localProcessed == true ||
             (filterWithMpv && outputPath != MobileVideoOutputPath.pictureProcessingToHdr) ||
@@ -1787,7 +1757,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         await _useMpvAfterDolby();
         if (!mounted || _leaving) return;
         final tryVidzerAv1 = ready == DolbyStartup.unsupported &&
-            _vidzerRouting && canDecodeAv1High &&
+            _vidzerRouting && hasVidzerAv1Decoder &&
             outputPath == MobileVideoOutputPath.directSurface &&
             source.plan.tracks.any((track) => MobileSoftwareVideo.codec(track) == 'av1');
         if (tryVidzerAv1) {
@@ -1945,7 +1915,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             _source = source;
           }
         }
-        if (terminal == DolbyStartup.unsupported && decoderFailed &&
+        // AV1 High is admitted for local playback, but never preselect
+        // Vidzer. After a Media3 hardware attempt fails, enter the same
+        // software retry used by the other formats.
+        if (terminal == DolbyStartup.unsupported &&
+            (decoderFailed || (!converting && hasVidzerAv1Decoder &&
+                mobileAv1HighSdr(source.plan.videoTrack))) &&
             _tryAutomaticSoftware()) {
           return;
         }

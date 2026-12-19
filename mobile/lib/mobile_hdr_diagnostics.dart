@@ -57,6 +57,8 @@ class AndroidHdrDisplayCapabilities {
 enum MobileHdrSurfacePath {
   flutterTexture('MediaKit → Flutter 纹理（非屏幕回读）'),
   nativeDirect('MediaCodec → Android SurfaceView（非屏幕回读）'),
+  vidzerGpu('Vidzer libmpv gpu-next → Android EGL 窗口（非屏幕回读）'),
+  mpvGpuToPq('libmpv GPU → HDR 转换 → Android EGL 窗口（非屏幕回读）'),
   media3Dolby('Media3 → Dolby Vision 解码器 → Android SurfaceView（非屏幕回读）'),
   media3Hdr10Base('Media3 → HEVC Main 10 → Android SurfaceView（非屏幕回读）');
 
@@ -133,6 +135,7 @@ class MobileHdrDiagnostics {
     '渲染目标色彩（mpv）',
     '链路观察',
     '安卓视频表面',
+    '窗口输出',
     '当前屏幕支持的 HDR 格式',
     '屏幕实际输出',
   ];

@@ -2556,9 +2556,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final hdr = MobileHdrDiagnostics.read(
       plan: plan,
       property: property,
-      surface: _nativeActive && !_nativeFailed
-          ? MobileHdrSurfacePath.nativeDirect
-          : MobileHdrSurfacePath.flutterTexture,
+      surface: _dolbyQualityReady && _nativeActive && !_nativeFailed
+          ? MobileHdrSurfacePath.vidzerGpu
+          : _mpvPqReady
+              ? MobileHdrSurfacePath.mpvGpuToPq
+              : _nativeActive && !_nativeFailed
+                  ? MobileHdrSurfacePath.nativeDirect
+                  : MobileHdrSurfacePath.flutterTexture,
     );
     final audio = MobileAudioDiagnostics.read(
       property: property,

@@ -70,6 +70,9 @@ private class HdrTrialSurface(
     private var pqInput: android.view.Surface? = null
     private var pqShown = false
     private var pqFailed = false
+    private var mpvPq: MpvPqRenderer? = null
+    private var mpvReady = false
+    private var mpvFailed = false
 
     private fun startPq(holder: SurfaceHolder) {
         val display = view.display ?: return
@@ -125,7 +128,41 @@ private class HdrTrialSurface(
                         )
                     }
                 }
-                "pqShown" -> result.success(pq && pqShown && !pqFailed && !lostLease)
+                "acquireMpvPq" -> {
+                    val handle = (call.arguments as? Number)?.toLong()
+                    val display = view.display
+                    if (destroyed || lostLease || mpvFailed || handle == null || handle <= 0) {
+                        result.success(false)
+                    } else if (mpvReady) {
+                        result.success(true)
+                    } else {
+                        if (pq && mpvPq == null && display != null && view.holder.surface.isValid) {
+                            mpvPq = MpvPqRenderer(handle, view.holder.surface, display,
+                                ready = { ok -> mpvReady = ok; mpvFailed = !ok },
+                                shown = { pqShown = true },
+                                lost = {
+                                    mpvFailed = true
+                                    pqShown = false
+                                    invalidateLease()
+                                },
+                            )
+                        }
+                        result.success(null)
+                    }
+                }
+                "releaseMpvPq" -> {
+                    mpvReady = false
+                    pqShown = false
+                    lostLease = true
+                    val renderer = mpvPq
+                    if (renderer == null) result.success(null)
+                    else renderer.close {
+                        mpvPq = null
+                        if (destroyed) channel.setMethodCallHandler(null)
+                        result.success(null)
+                    }
+                }
+                "pqShown" -> result.success(pq && pqShown && !pqFailed && !mpvFailed && !lostLease)
                 "valid" -> result.success(!destroyed && !lostLease && reference != 0L && view.holder.surface.isValid)
                 "release" -> {
                     val idToRelease = reference
@@ -150,7 +187,7 @@ private class HdrTrialSurface(
     }
 
     private fun invalidateLease() {
-        if (reference != 0L && !lostLease) {
+        if ((reference != 0L || mpvPq != null) && !lostLease) {
             lostLease = true
             channel.invokeMethod("surfaceLost", null)
         }
@@ -169,7 +206,12 @@ private class HdrTrialSurface(
         // Surface is not a license to delete a global ref under the decoder.
         if (reference == 0L) {
             closePq()
-            channel.setMethodCallHandler(null)
+            val renderer = mpvPq
+            if (renderer == null) channel.setMethodCallHandler(null)
+            else renderer.close {
+                // Dart may still request release as part of route disposal.
+                mpvPq = null
+            }
         }
     }
 }

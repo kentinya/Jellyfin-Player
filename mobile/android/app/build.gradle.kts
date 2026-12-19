@@ -45,6 +45,10 @@ android {
         assets.srcDir("../../build/media3-audio/assets")
     }
 
+    externalNativeBuild {
+        cmake { path = file("src/main/cpp/CMakeLists.txt") }
+    }
+
     buildFeatures {
         resValues = true
     }

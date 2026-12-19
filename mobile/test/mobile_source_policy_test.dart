@@ -207,6 +207,25 @@ Map<String, Object?> _hdr({String range = 'HDR10', String? serverPath}) => {
     };
 
 void main() {
+  test('original TS with AAC only does not require a video renderer', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [{
+      'Id': 'aac-only-ts',
+      'Container': 'ts',
+      'SupportsDirectPlay': true,
+      'MediaStreams': [
+        {'Type': 'Audio', 'Codec': 'aac', 'Index': 0},
+      ],
+    }]);
+    final source = await negotiateMobileSource(api, _movie,
+        mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+        capabilities: _Caps(const {}), extraVideo: const _ExtraCaps({}));
+    expect(source.audioOnly, isTrue);
+    expect(source.url.queryParameters['static'], 'true');
+    expect(source.url.queryParameters['mediaSourceId'], 'aac-only-ts');
+    expect(requests.single['EnableTranscoding'], isFalse);
+  });
+
   test('original attempt lets Jellyfin offer uncommon container and audio', () async {
     final requests = <Map<String, dynamic>>[];
     final api = _negotiator(requests, (body) => [{
@@ -228,6 +247,7 @@ void main() {
     expect(profile['VideoCodec'], 'h264');
     expect(requests.single['EnableTranscoding'], isFalse);
     expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.audioOnly, isFalse);
     expect(source.url.host, 'example.test');
     expect(source.url.queryParameters['static'], 'true');
   });

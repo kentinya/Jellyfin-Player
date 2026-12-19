@@ -1,4 +1,4 @@
-name: Android Vidzer Preview 24
+name: Android Vidzer Preview 25
 on:
   push:
     branches: [verify/android-hdr-compat]
@@ -118,7 +118,7 @@ jobs:
             unset ANDROID_KEYSTORE_BASE64
           fi
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=APP_VERSION="$version (Vidzer Preview 24)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
+            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=APP_VERSION="$version (Vidzer Preview 25)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
               break
             fi
             if [[ "$attempt" = 3 ]] || ! grep -qiE 'status code 429|HTTP 429|Too Many Requests' "$RUNNER_TEMP/vidzer-apk-build.log"; then
@@ -132,7 +132,7 @@ jobs:
             --expected-sha256 "$expected" --version "$version" --version-code "$version_code" \
             --package app.jellyfincinema.jellyfin_cinema_mobile.surfacepreview
           mkdir -p build/android-release
-          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Vidzer-Preview-24.apk"
+          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Vidzer-Preview-25.apk"
           (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
       - name: Verify APK and native libraries
         env:
@@ -187,7 +187,7 @@ jobs:
           du -mh -- *.apk *-Source.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-24
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-25
           path: |
             mobile/build/android-release/*.apk
             mobile/build/android-release/SHA256SUMS-Android.txt
@@ -196,44 +196,10 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-24-Sources
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-25-Sources
           path: |
             mobile/build/android-release/*-Source.tar.gz
             mobile/build/android-release/SHA256SUMS-Sources.txt
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
-
-  preview-23-apk-only:
-    name: Repack the already signed Preview 23 without sources
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-23
-          repository: kentinya/Jellyfin-Player
-          run-id: 50471517217
-          github-token: ${{ github.token }}
-          path: preview-23-original
-      - name: Verify against the original APK checksum
-        run: |
-          set -euo pipefail
-          apk=Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-23.apk
-          cd preview-23-original
-          grep -F "  $apk" SHA256SUMS-Android.txt | sha256sum --check -
-          mkdir -p ../preview-23-apk
-          cp -- "$apk" ../preview-23-apk/
-          cd ../preview-23-apk
-          sha256sum -- "$apk" > SHA256SUMS-Android.txt
-          printf '%s\n' 'Original run: 50471517217' \
-            'Original artifact: 17302739876' \
-            'Original commit: b7af3424aa5005ad55aff4a8dc290455c1d3d9b2' > BUILD.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-23-APK-only
-          path: preview-23-apk/
           compression-level: 0
           if-no-files-found: error
           retention-days: 7

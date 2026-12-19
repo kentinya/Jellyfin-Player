@@ -364,6 +364,12 @@ Future<MobileVideoSource> negotiateMobileHdr10Trial(
 }
 
 class MobileVideoSource {
+  /// An original with a known audio track and no video needs no video renderer.
+  bool get audioOnly =>
+      delivery == VideoDelivery.directPlay &&
+      plan.videoTrack == null &&
+      plan.tracks.any((track) => track.type == 'Audio');
+
   const MobileVideoSource._({
     required this.plan,
     required this.url,

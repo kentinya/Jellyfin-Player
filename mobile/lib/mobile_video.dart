@@ -907,8 +907,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Timer? _initialPlaybackDeadline;
   static const _noFirstFrame = '播放器未收到视频画面。请返回后重试，或切换播放策略。';
 
+  bool get _audioOnly => _source?.audioOnly == true;
+
   bool get _awaitingFirstFrame =>
-      !_firstTextureFrame && !_nativeActive && !_dolbyReady && !_sdrVerified;
+      !_audioOnly && !_firstTextureFrame && !_nativeActive && !_dolbyReady && !_sdrVerified;
 
   bool get _startingPlayback => !_opened || _awaitingFirstFrame || _sdrPending;
 
@@ -1665,6 +1667,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     if (!mounted || _leaving) return;
     _source = source;
+    if (source.audioOnly) {
+      await _openAudioOnly(source);
+      return;
+    }
     final dolbyProfile = source.hdrRoute?.source;
     final dolbySelected = dolbyProfile == MobileHdrSourceKind.dv5 ||
         mobileDolbyCompatibleBase(dolbyProfile) != null;
@@ -2329,6 +2335,29 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     await _finishOpening(compatible);
   }
 
+  Future<void> _openAudioOnly(MobileVideoSource source) async {
+    final restore = !_episodeTracks.empty || _explicitAudio != null;
+    _openingFile = _openCurrentFile(source, startPaused: restore);
+    await _openingFile;
+    if (!mounted || _leaving) return;
+    bool hasAudio(Tracks tracks) => tracks.audio.any((t) => isRealTrack(t.id));
+    if (!hasAudio(_player.state.tracks)) {
+      try {
+        await _player.stream.tracks.firstWhere(hasAudio)
+            .timeout(const Duration(seconds: 9));
+      } on TimeoutException {
+        await _player.stop();
+        throw const JellyfinApiException('已打开原片，但播放器没有读到可用的音轨。');
+      }
+    }
+    if (!mounted || _leaving) return;
+    if (restore) {
+      await _restoreEpisodeTracks();
+      if (mounted && !_leaving && !_background) await _player.play();
+    }
+    await _finishOpening(source);
+  }
+
   Future<void> _finishOpening(MobileVideoSource source) async {
     final plan = source.plan;
     if (!mounted || _leaving) return;
@@ -2376,7 +2405,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         return;
       }
       setState(() {
-        _error = _source == null ? '等待服务器返回可播片源超时。请返回后重试。' : _noFirstFrame;
+        _error = _source == null
+            ? '等待服务器返回可播片源超时。请返回后重试。'
+            : _audioOnly ? '等待原片音轨超时。请返回后重试。' : _noFirstFrame;
       });
     });
     try {
@@ -2408,6 +2439,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             );
       if (!mounted || _leaving) return;
       _source = source;
+      if (!widget.hdr10Trial && source.audioOnly) {
+        await _openAudioOnly(source);
+        return;
+      }
       var dolbyPlaying = false;
       if (source.hdrRoute?.usesMedia3 == true) {
         if (!await _visibility.whenVisible() || !mounted || _leaving) return;
@@ -2836,7 +2871,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _restoreEpisodeTracks() async {
-    bool loaded(Tracks tracks) => tracks.video.any((t) => isRealTrack(t.id));
+    bool loaded(Tracks tracks) => _audioOnly
+        ? tracks.audio.any((t) => isRealTrack(t.id))
+        : tracks.video.any((t) => isRealTrack(t.id));
     var tracks = _player.state.tracks;
     if (!loaded(tracks)) {
       try {
@@ -3155,7 +3192,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           MobileVideoChrome(
             player: _player,
             title: widget.item.name,
-            eyebrow: widget.hdr10Trial
+            eyebrow: _audioOnly
+                ? '仅音频 · 原片'
+                : widget.hdr10Trial
                 ? 'HDR10 原片试播 · 屏幕输出未验证'
                 : widget.item.type == 'Episode'
                     ? [widget.item.seriesName, widget.item.subtitle]
@@ -3165,7 +3204,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             ready: _canUseTools,
             fullscreen: _videoFullscreen,
             playbackStatus: _playbackStatus(),
-            decoderPicker: !compact && widget.videoOutput != null
+            decoderPicker: !compact && !_audioOnly && widget.videoOutput != null
                 ? MobileDecoderPicker(
                     selected: _error == null ? _actualDecoder : null,
                     onSelected: (value) => unawaited(_changeDecoder(value)),
@@ -3196,7 +3235,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                     surface, MobilePlayerAnchor.capture(button))),
                 )),
               _trackButton(MobileTrackKind.audio),
-              _trackButton(MobileTrackKind.subtitle),
+              if (!_audioOnly) _trackButton(MobileTrackKind.subtitle),
               _optionsButton(),
             ],
           ),

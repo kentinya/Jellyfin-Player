@@ -1,4 +1,4 @@
-name: Android HDR Compatibility Preview 8
+name: Android Vidzer Preview 9
 on:
   push:
     branches: [verify/android-hdr-compat]
@@ -40,15 +40,13 @@ jobs:
             "$manager" --sdk_root="$sdk" "ndk;27.3.13750724"
           fi
           bash tool/build-media3-audio.sh "$ndk" "$RUNNER_TEMP/media3-audio"
-      - name: Include application and runtime notices
+      - name: Prepare official Vidzer ARM64 runtime
+        run: bash tool/prepare-vidzer-preview.sh "$RUNNER_TEMP/cinema-vidzer"
+      - name: Stage exact Vidzer corresponding source and notices
         run: |
-          cp ../LICENSE build/media3-audio/assets/licenses/Jellyfin-Cinema-GPL-3.0.txt
-          cp android/ANDROID_NATIVE_NOTICES.md build/media3-audio/assets/licenses/Android-Native-Notices.md
-          archive="$RUNNER_TEMP/cinema-mediakit-native-licenses.tar.gz"
-          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
-            'https://github.com/immuch360/libmpv-builds/releases/download/libmpv-android-20261112-1/libmpv-android-20261112-1-licenses.tar.gz' -o "$archive"
-          echo "897d7d9dd838105038810e8a0aff69f59fb6cc9a2d639349819e445a0e00cfb9  $archive" | sha256sum --check
-          tar -xzf "$archive" --no-same-owner -C build/media3-audio/assets/licenses
+          bash tool/stage-vidzer-preview-source.sh "$RUNNER_TEMP/media3-audio/corresponding-source" \
+            "build/android-release/Jellyfin-Cinema-1.1.0-Android-ARM64-Native-Source.tar.gz" \
+            "build/media3-audio/assets/licenses"
       - name: Build and verify signed ARM64 release
         env:
           DISPOSABLE_SIGNING: 'false'
@@ -91,14 +89,14 @@ jobs:
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
             unset ANDROID_KEYSTORE_BASE64
           fi
-          flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=APP_VERSION="$version (HDR Compatibility Preview 8)"
+          flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=APP_VERSION="$version (Vidzer Preview 9)"
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           apk=build/app/outputs/flutter-apk/app-release.apk
           python3 tool/verify-release-apk.py --sdk "$sdk" --apk "$apk" \
             --expected-sha256 "$expected" --version "$version" --version-code "$version_code" \
             --package app.jellyfincinema.jellyfin_cinema_mobile.surfacepreview
           mkdir -p build/android-release
-          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-HDR-Compatibility-Preview-8.apk"
+          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Vidzer-Preview-9.apk"
           (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
       - name: Verify APK and native libraries
         env:
@@ -117,12 +115,14 @@ jobs:
               segments = [struct.unpack_from('<IIQQQQQQ', data, phoff + i * entry_size) for i in range(count)]
               aligns = [s[-1] for s in segments if s[0] == 1]  # PT_LOAD
               assert aligns and min(aligns) >= 16384, 'FFmpeg JNI must support 16 KiB pages'
-              native_pins = {
-                  'libmpv.so': 'adf83fde58a9f6751ce6e83b9b187f651425d53ec0e20da04deb8dfb4aa775e1',
-                  'libmediakitandroidhelper.so': 'ab55b1d34665dba8fa7a451e82c466ee71b9698e7da6c9a3cb68a7c0ee7610d4',
-              }
-              for name, sha256 in native_pins.items():
-                  assert hashlib.sha256(apk.read('lib/arm64-v8a/' + name)).hexdigest() == sha256, name
+              with zipfile.ZipFile(os.path.join(os.environ['RUNNER_TEMP'], 'cinema-vidzer', 'arm64.jar')) as vidzer:
+                  for lib in ('libmpv.so', 'libmediakitandroidhelper.so'):
+                      name = 'lib/arm64-v8a/' + lib
+                      expected = vidzer.read(name)
+                      assert apk.read(name) == expected, lib + ' differs from pinned Vidzer JAR'
+                      print(lib, hashlib.sha256(expected).hexdigest())
+                  assert b'mpv 0.42.0' in vidzer.read('lib/arm64-v8a/libmpv.so') or b'35efcf53d' in vidzer.read('lib/arm64-v8a/libmpv.so')
+              assert 'lib/arm64-v8a/libcinema_mpv_pq.so' in apk.namelist()
               assert data == open('build/media3-audio/jniLibs/arm64-v8a/libffmpegJNI.so', 'rb').read()
               for document in ['Jellyfin-Cinema-GPL-3.0.txt', 'Android-Native-Notices.md']:
                   assert 'assets/licenses/' + document in apk.namelist(), document
@@ -130,17 +130,12 @@ jobs:
           if [ "$APK_MODE" = debug ]; then
             sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
           fi
-      - name: Stage matched Android native source
-        env:
-          RELEASE_TAG: v1.1.0
+      - name: Hash APK and corresponding source
         run: |
-          version="${RELEASE_TAG#v}"
-          bash tool/stage-android-native-source.sh "$RUNNER_TEMP/media3-audio/corresponding-source" \
-            "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Native-Source.tar.gz"
           (cd build/android-release && sha256sum -- *.apk *-Native-Source.tar.gz > SHA256SUMS-Android.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-HDR-Compatibility-Preview-8
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-9
           path: mobile/build/android-release/
           if-no-files-found: error
           retention-days: 7

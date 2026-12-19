@@ -34,12 +34,12 @@ jobs:
       - name: Install Android API 37 for Media3 RC
         run: |
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if ! test -r "$sdk/platforms/android-37/android.jar"; then
+          if ! test -r "$sdk/platforms/android-37.0/android.jar"; then
             manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
             test -n "$manager" || { echo "Android sdkmanager not found"; exit 1; }
-            "$manager" --sdk_root="$sdk" "platforms;android-37"
+            "$manager" --sdk_root="$sdk" "platforms;android-37.0"
           fi
-          test -r "$sdk/platforms/android-37/android.jar"
+          test -r "$sdk/platforms/android-37.0/android.jar"
       - name: Build ARM64 Media3 software audio decoder
         run: |
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"

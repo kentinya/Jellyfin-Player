@@ -42,17 +42,30 @@ testpath='/tmp/jf37-smoke/fixture'
 libraries=obj('Library/VirtualFolders')
 if not any(x.get('Name')=='smoke-fixtures' for x in libraries):
  opt={'LibraryOptions':{'Enabled':True,'EnableRealtimeMonitor':False,'EnableInternetProviders':False,
-         'DisabledLocalMetadataReaders':[],'MetadataFetchers':[],'ImageFetchers':[]}}
- q=urllib.parse.urlencode({'name':'smoke-fixtures','collectionType':'movies','paths':testpath,'refreshLibrary':'true'})
+         'PathInfos':[{'Path':testpath}], 'DisabledLocalMetadataReaders':[],
+         'MetadataFetchers':[],'ImageFetchers':[]}}
+ q=urllib.parse.urlencode({'name':'smoke-fixtures','collectionType':'movies','paths':testpath,'refreshLibrary':'false'})
  obj('Library/VirtualFolders?'+q,opt)
+libraries=obj('Library/VirtualFolders')
+entry=next(x for x in libraries if x.get('Name')=='smoke-fixtures')
+assert testpath in (entry.get('Locations') or []), [entry.get('Name'),entry.get('Locations')]
+obj('Library/Refresh',{})
 ids={}
-for attempt in range(60):
- q=urllib.parse.urlencode({'Recursive':'true','UserId':uid,'IncludeItemTypes':'Movie,Video,Audio','Fields':'Path'})
- arr=obj('Items?'+q).get('Items',[])
- ids={pathlib.Path(x['Path']).name:x['Id'] for x in arr if x.get('Path')}
- if all(n in ids for n in ('CIH264.mp4','CIAV1Single.mp4','CIAV1WebM.webm','CIAV1Main.mp4')):break
+want=('CIH264.mp4','CIAV1Single.mp4','CIAV1WebM.webm','CIAV1Main.mp4')
+for attempt in range(65):
+ query={'Recursive':'true','UserId':uid,'Fields':'Path'}
+ parent=entry.get('ItemId')
+ if parent:query['ParentId']=parent
+ arr=obj('Items?'+urllib.parse.urlencode(query)).get('Items',[])
+ by_name={pathlib.Path(n).stem:n for n in want}
+ for x in arr:
+  if x.get('Path'): ids[pathlib.Path(x['Path']).name]=x['Id']
+  if x.get('Name') in by_name:ids[by_name[x['Name']]]=x['Id']
+ if all(n in ids for n in want):break
  time.sleep(.65)
-print('fixtures indexed',list(ids))
+print('fixtures indexed',list(ids),'items returned',len(arr),
+      'sample names',[x.get('Name') for x in arr[:8]])
+assert all(n in ids for n in want)
 profile={'Name':'Jellyfin Cinema Android · Original','MaxStreamingBitrate':200000000,'MaxStaticBitrate':200000000,
 'DirectPlayProfiles':[{'Type':'Video','Container':'','VideoCodec':'','AudioCodec':''},{'Type':'Audio','Container':'','AudioCodec':''}],'CodecProfiles':[],'TranscodingProfiles':[],'SubtitleProfiles':[]}
 for name in ('CIH264.mp4','CIAV1Single.mp4','CIAV1WebM.webm','CIAV1Main.mp4'):

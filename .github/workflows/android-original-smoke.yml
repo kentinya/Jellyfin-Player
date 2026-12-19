@@ -16,15 +16,24 @@ jobs:
       PREVIEW_ARTIFACT: 'Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37'
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - name: Boot a hosted Android device
         run: |
           set -eu
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
-          sdkmanager 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64' >/dev/null
-          echo no | avdmanager create avd --force --name cinema-smoke --package 'system-images;android-35;google_apis;x86_64'
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          test -n "$manager"
+          "$manager" --sdk_root="$sdk" 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64' >/dev/null
+          export PATH="$sdk/platform-tools:$PATH"
+          echo "$sdk/platform-tools" >>"$GITHUB_PATH"
+          echo no | "$(dirname "$manager")/avdmanager" create avd --force --name cinema-smoke --package 'system-images;android-35;google_apis;x86_64'
           mkdir -p "$RUNNER_TEMP/android-smoke"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd cinema-smoke -no-window -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 >"$RUNNER_TEMP/android-smoke/emulator.log" 2>&1 </dev/null &
+          nohup "$sdk/emulator/emulator" -avd cinema-smoke -no-window -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 >"$RUNNER_TEMP/android-smoke/emulator.log" 2>&1 </dev/null &
           timeout 180 adb wait-for-device
           for i in $(seq 1 90); do
             if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi

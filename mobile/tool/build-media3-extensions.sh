@@ -54,10 +54,14 @@ copy_notices "$a/jni/cpu_features" cpu_features
 copy_notices "$a/jni/dav1d" dav1d
 v="$media/libraries/decoder_vp9/src/main"
 clone_pinned "$v/jni/libvpx" webmproject/libvpx v1.15.2 d168454ecd099805c675d4a98c66f4891373302a
-(cd "$v/jni"; bash ./generate_libvpx_android_configs.sh)
-"$ndk/ndk-build" -j4 APP_ABI=arm64-v8a NDK_PROJECT_PATH="$v" \
-  APP_BUILD_SCRIPT="$v/jni/Android.mk" NDK_APPLICATION_MK="$v/jni/Application.mk" \
-  NDK_LIBS_OUT="$work/vpx-lib" NDK_OUT="$work/vpx-obj"
+# Upstream's relative include assumes ndk-build is run from the JNI folder.
+sed -i 's@^include libvpx.mk$@include $(WORKING_DIR)/libvpx.mk@' "$v/jni/Android.mk"
+(cd "$v/jni"
+  CC=clang CXX=clang++ bash ./generate_libvpx_android_configs.sh
+  "$ndk/ndk-build" -j4 APP_ABI=arm64-v8a NDK_PROJECT_PATH="$v" \
+    APP_BUILD_SCRIPT="$v/jni/Android.mk" NDK_APPLICATION_MK="$v/jni/Application.mk" \
+    NDK_LIBS_OUT="$work/vpx-lib" NDK_OUT="$work/vpx-obj"
+)
 cp "$work/vpx-lib/arm64-v8a/"{libvpx.so,libvpxV2JNI.so} "$lib/"
 copy_notices "$v/jni/libvpx" libvpx
 f="$media/libraries/decoder_flac/src/main"

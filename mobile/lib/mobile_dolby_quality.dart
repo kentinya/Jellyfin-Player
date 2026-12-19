@@ -35,6 +35,7 @@ class MobileDolbyQuality {
   static bool hasNativeHandle(int handle) => handle != 0;
 
   String? outputTransfer;
+  bool filtersEnabled = false;
   String failure = '未取得画质渲染窗口';
 
   /// The player error stream also carries audio and transient codec logs.
@@ -49,11 +50,13 @@ class MobileDolbyQuality {
     List<String> displayModes = const ['pq'],
     bool gpuNext = false,
     bool allow8BitDolby = false,
+    bool trustDolbyFrameMetadata = false,
     bool directDecode = false,
   }) async {
     if (!gpuNext && !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
       return false;
     }
+    filtersEnabled = gpuNext && pictureOptions.isNotEmpty;
     channel.setMethodCallHandler((call) async {
       if (call.method == 'surfaceLost' && _close == null) {
         _lost = true;
@@ -121,17 +124,24 @@ class MobileDolbyQuality {
             final processed = gpuNext
                 ? acceptsProcessedFrame(dolbyProfile, '${state[0]}', '${state[1]}',
                     '${state[3]}', '${state[4]}', allow8BitDolby: allow8BitDolby,
+                    trustDolbyFrameMetadata: trustDolbyFrameMetadata,
                     directDecode: directDecode)
                 : acceptsFrame(input, '${state[0]}', '${state[1]}',
                     '${state[2]}', '${state[3]}');
             final decoder = '${state[1]}'.trim();
             final expected = directDecode ? 'mediacodec' : 'mediacodec-copy';
             final pixel = '${state[3]}'.trim();
+            final matrix = '${state[4]}'.trim().toLowerCase();
+            final safeMatrix = const {
+              'dolbyvision', 'bt.2020-ncl', 'bt.2020-cl', 'bt.709', 'bt.601',
+            }.contains(matrix) ? matrix : '未报告';
             failure = decoder != expected || pixel.isEmpty
                 ? '未取得 $expected 的视频帧'
                 : state[5] != true
                     ? '硬解已出帧，GPU 未提交画面'
-                    : 'GPU 已出画，未通过片源色彩检查';
+                    : dolbyProfile != null && matrix != 'dolbyvision'
+                        ? 'GPU 已提交画面，但视频帧未报告杜比色彩数据（$safeMatrix）'
+                        : 'GPU 已提交画面，但片源格式未通过检查';
             if (_live && state[5] == true && processed) {
               await write('mute', _saved['mute'] ?? 'no');
               return _live;
@@ -150,13 +160,15 @@ class MobileDolbyQuality {
 
   static bool acceptsProcessedFrame(
     int? profile, String vo, String hwdec, String pixelFormat, String colorMatrix,
-    {bool allow8BitDolby = false, bool directDecode = false}
+    {bool allow8BitDolby = false, bool trustDolbyFrameMetadata = false,
+      bool directDecode = false}
   ) => vo.trim() == 'libmpv' &&
       hwdec.trim() == (directDecode ? 'mediacodec' : 'mediacodec-copy') &&
       pixelFormat.trim().isNotEmpty &&
       (profile == null ||
           (colorMatrix.trim().toLowerCase() == 'dolbyvision' &&
-              (allow8BitDolby || (directDecode && pixelFormat.trim() == 'mediacodec') || RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
+              (allow8BitDolby || (profile == 8 && trustDolbyFrameMetadata) ||
+                  (directDecode && pixelFormat.trim() == 'mediacodec') || RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
                   .hasMatch(pixelFormat.trim().toLowerCase()))));
 
   static bool acceptsFrame(

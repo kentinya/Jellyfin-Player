@@ -20,6 +20,17 @@ void main() {
     expect(accepts('mediacodec', ''), isFalse);
   });
 
+  test('P8.1 needs real Dolby frame metadata, not a fixed buffer name', () {
+    bool accepts(int profile, String matrix) =>
+        MobileDolbyQuality.acceptsProcessedFrame(
+          profile, 'libmpv', 'mediacodec-copy', 'yuv420p12le', matrix,
+          trustDolbyFrameMetadata: true,
+        );
+    expect(accepts(8, 'dolbyvision'), isTrue);
+    expect(accepts(8, 'bt.2020-ncl'), isFalse);
+    expect(accepts(5, 'dolbyvision'), isFalse);
+  });
+
   test('P5 copy rejects rendered frames without Dolby metadata', () {
     bool accepts(String profile, String mode, String pixels) =>
         MobileDolbyQuality.acceptsProcessedFrame(5, 'libmpv', mode, pixels, profile);

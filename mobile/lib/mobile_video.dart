@@ -407,13 +407,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   static const _textureChannel =
       MethodChannel('com.alexmercerind/media_kit_video');
 
+  bool get _nativeFilteredPicture =>
+      _nativeActive && _dolbyQualityReady && !_nativeFailed &&
+      _dolbyQuality?.filtersEnabled == true;
+
   bool get _pictureCurrent =>
       mounted &&
       _canUseTools &&
       !_background &&
-      !_nativeVisible &&
       !_dolbyVisible &&
-      _video != null &&
+      (_nativeFilteredPicture || (!_nativeVisible && _video != null)) &&
       _playback.native != null &&
       !(_pip?.blocksAutoplay ?? false) &&
       !widget.hdr10Trial;
@@ -523,6 +526,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       originalSize: _originalTextureSize,
       targetSize: _desiredTextureSize,
       resize: _resizePictureTexture,
+      renderer: _nativeFilteredPicture ? 'libmpv' : 'gpu',
+      resizeTexture: !_nativeFilteredPicture,
     );
   }
 
@@ -1939,6 +1944,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
     }, gpuNext: gpuNext, dolbyProfile: dolbyProfile, displayModes: displayModes,
         allow8BitDolby: source.hdrRoute?.source == MobileHdrSourceKind.dv82,
+        trustDolbyFrameMetadata: source.hdrRoute?.source == MobileHdrSourceKind.dv81,
         directDecode: directDecode);
     if (ready && _nativeCurrent) {
       setState(() {

@@ -21,12 +21,16 @@ jobs:
           mkdir -p /tmp/jf37-smoke/fixture
           wget -q -T 30 https://repo.jellyfin.org/files/server/linux/latest-stable/amd64/jellyfin_12.4-amd64.tar.gz -O /tmp/jf37-smoke/server.tar.gz
           python3 - <<'PY'
-          import pathlib, urllib.request
+          import hashlib, pathlib, urllib.request
           base = 'https://raw.githubusercontent.com/chromium/chromium/148.0.7774.0/media/test/data/blackwhite_yuv444p_av1.'
-          for ext, name, size in [('mp4', 'CIAV1Single', 1725), ('webm', 'CIAV1WebM', 1430)]:
-              b = urllib.request.urlopen(base + ext, timeout=20).read()
-              assert len(b) == size
-              target = pathlib.Path('/tmp/jf37-smoke/fixture') / (name + '.' + ext)
+          base = base.rsplit('/', 1)[0] + '/'
+          for source, name, digest in [
+              ('blackwhite_yuv444p_av1.mp4', 'CIAV1Single.mp4', 'a684c18c3242e8e99e717bbe46e1eb56fe2897dce2d5f3f9fd44137a6a651850'),
+              ('blackwhite_yuv444p_av1.webm', 'CIAV1WebM.webm', 'ca561a495afac229e812ac834fd5444f25817b1a01b8870228af12a1d3bb3ae2'),
+              ('four-colors-av1.mp4', 'CIAV1Main.mp4', '11ee0e19a0f2f579efa6f20c1398b6388ffa3965a0fcecdd4d68444848e51754')]:
+              b = urllib.request.urlopen(base + source, timeout=20).read()
+              assert hashlib.sha256(b).hexdigest() == digest
+              target = pathlib.Path('/tmp/jf37-smoke/fixture') / name
               target.write_bytes(b)
           PY
           cd /tmp/jf37-smoke

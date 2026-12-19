@@ -15,7 +15,11 @@ def req(path, data=None, method=None, status=(200,204), extra=None):
   if resp.status not in status: raise AssertionError((resp.status,path.split('?')[0]))
   raw=resp.read()
   return (resp.status,raw,resp.headers)
-def obj(*a,**k): return json.loads(req(*a,**k)[1] or b'{}')
+class JsonFields(dict):
+ def __init__(self, pairs): super().__init__((k.lower(),v) for k,v in pairs)
+ def __getitem__(self,k): return super().__getitem__(k.lower())
+ def get(self,k,default=None): return super().get(k.lower(),default)
+def obj(*a,**k): return json.loads(req(*a,**k)[1] or b'{}',object_pairs_hook=JsonFields)
 for attempt in range(40):
  try:
   info=obj('System/Info/Public')
@@ -42,12 +46,12 @@ for attempt in range(60):
  q=urllib.parse.urlencode({'Recursive':'true','UserId':uid,'IncludeItemTypes':'Movie,Video,Audio','Fields':'Path'})
  arr=obj('Items?'+q).get('Items',[])
  ids={pathlib.Path(x['Path']).name:x['Id'] for x in arr if x.get('Path')}
- if all(n in ids for n in ('CIH264.mp4','CIAV1Single.mp4','CIAV1WebM.webm')):break
+ if all(n in ids for n in ('CIH264.mp4','CIAV1Single.mp4','CIAV1WebM.webm','CIAV1Main.mp4')):break
  time.sleep(.65)
 print('fixtures indexed',list(ids))
 profile={'Name':'Jellyfin Cinema Android · Original','MaxStreamingBitrate':200000000,'MaxStaticBitrate':200000000,
 'DirectPlayProfiles':[{'Type':'Video','Container':'','VideoCodec':'','AudioCodec':''},{'Type':'Audio','Container':'','AudioCodec':''}],'CodecProfiles':[],'TranscodingProfiles':[],'SubtitleProfiles':[]}
-for name in ('CIH264.mp4','CIAV1Single.mp4','CIAV1WebM.webm'):
+for name in ('CIH264.mp4','CIAV1Single.mp4','CIAV1WebM.webm','CIAV1Main.mp4'):
  ident=ids[name]
  q=urllib.parse.urlencode({'UserId':uid,'IsPlayback':'true','StartTimeTicks':0})
  payload={'EnableDirectPlay':True,'EnableDirectStream':False,'EnableTranscoding':False,'AllowVideoStreamCopy':True,'AllowAudioStreamCopy':True,'DeviceProfile':profile}

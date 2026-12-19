@@ -327,6 +327,13 @@ private class DolbyMediaSurface(
                 decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
             ) {
                 inputMime = format.sampleMimeType
+                // Renderer initialization and input-format callbacks can arrive
+                // in either order. Recheck once both decoder and MIME are known.
+                if (softwareVideo) {
+                    videoDecoderHardware = videoDecoderName
+                        ?.takeIf { Media3SoftwareVideo.confirmed(inputMime, it) }
+                        ?.let { false }
+                }
                 videoFrameRate = format.frameRate.takeIf { it.isFinite() && it > 0f }
                 if (expectServerSdr) {
                     serverDeclaredSdr = format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_SDR ||

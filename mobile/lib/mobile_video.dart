@@ -1785,6 +1785,23 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (!mounted || _leaving) return;
       if (ready != DolbyStartup.ready) {
         await _useMpvAfterDolby();
+        if (!mounted || _leaving) return;
+        final tryVidzerAv1 = ready == DolbyStartup.unsupported &&
+            _vidzerRouting && canDecodeAv1High &&
+            outputPath == MobileVideoOutputPath.directSurface &&
+            source.plan.tracks.any((track) => MobileSoftwareVideo.codec(track) == 'av1');
+        if (tryVidzerAv1) {
+          _nativeOpening = _tryDolbyQuality(source, gpuNext: true,
+              applyFilters: false, manualSoftware: true);
+          final vidzerReady = await _nativeOpening!;
+          if (!mounted || _leaving) return;
+          if (vidzerReady) {
+            await _finishOpening(source);
+            return;
+          }
+          throw JellyfinApiException(
+              _qualityStartupFailure ?? '两个内核都未取得 AV1 软解画面。');
+        }
         throw JellyfinApiException(switch (ready) {
           DolbyStartup.network || DolbyStartup.sourceRejected =>
             '系统软解无法读取当前片源。',

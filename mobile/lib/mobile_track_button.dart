@@ -63,8 +63,10 @@ class MobileTrackButton extends StatelessWidget {
       anchor: anchor,
       entries: (sheet) => _audioMenu
           ? [
+              _option(sheet, AudioTrack.no(), '关闭音轨',
+                  current.audio.id == 'no'),
               if (audio.isEmpty)
-                const ListTile(dense: true, title: Text('没有检测到内封音轨'))
+                const ListTile(dense: true, title: Text('当前没有可选的本地音轨'))
               else ...[
                 _option(
                     sheet, AudioTrack.auto(), '自动', current.audio.id == 'auto'),
@@ -131,7 +133,8 @@ class MobileTrackButton extends StatelessWidget {
         await pickLocalSubtitle?.call();
       } else if (_audioMenu &&
           result is AudioTrack &&
-          (result.id == 'auto' || _audio(available()).contains(result))) {
+          (result.id == 'auto' || result.id == 'no' ||
+              _audio(available()).contains(result))) {
         await selectAudio(result);
       } else if (!_audioMenu &&
           result is SubtitleTrack &&

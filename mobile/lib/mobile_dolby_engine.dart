@@ -67,12 +67,16 @@ class MobileDolbyEngine extends PlatformPlayer {
     this.pictureProcessing = false,
     this.expectServerSdr = false,
     this.serverAudioOnly = false,
+    this.originalLocalTracks = false,
+    this.onTrackNotice,
   }) : super(configuration: const PlayerConfiguration()) {
     channel.setMethodCallHandler(_event);
   }
 
   final MethodChannel channel;
   final ValueChanged<bool>? onRecoveryChanged;
+  final ValueChanged<String>? onTrackNotice;
+  final bool originalLocalTracks;
   final bool hdmiAudio,
       strictSurface,
       sdrToHdr,
@@ -105,6 +109,15 @@ class MobileDolbyEngine extends PlatformPlayer {
 
   Future<void> _event(MethodCall call) async {
     if (_closed) return;
+    if (call.method == 'localTrackNotice') {
+      final message = switch (call.arguments) {
+        'audio' => '这条音轨无法本地播放，画面继续原画直放。',
+        'subtitle' => '当前字幕无法本地显示，已关闭字幕并保留原画。',
+        _ => null,
+      };
+      if (message != null) onTrackNotice?.call(message);
+      return;
+    }
     if (call.method == 'failure') {
       final result = switch (call.arguments) {
         'network' => DolbyStartup.network,
@@ -265,6 +278,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       'start': playable.start?.inMilliseconds ?? 0,
       'play': play,
       if (strictSurface) 'strictSurface': true,
+      if (originalLocalTracks) 'originalLocalTracks': true,
       if (expectServerSdr) 'expectServerSdr': true,
       if (serverAudioOnly) 'serverAudioOnly': true,
       if (sdrToHdr) 'sdrToHdr': true,

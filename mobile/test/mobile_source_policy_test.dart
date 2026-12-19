@@ -207,6 +207,61 @@ Map<String, Object?> _hdr({String range = 'HDR10', String? serverPath}) => {
     };
 
 void main() {
+  test('original attempt lets Jellyfin offer uncommon container and audio', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (body) => [{
+      'Id': 'legacy-avi',
+      'Container': 'avi',
+      'SupportsDirectPlay': true,
+      'DefaultAudioStreamIndex': 1,
+      'MediaStreams': [
+        {'Type': 'Video', 'Codec': 'h264', 'VideoRangeType': 'SDR'},
+        {'Type': 'Audio', 'Codec': 'wmav2', 'Index': 1},
+      ],
+    }]);
+    final source = await negotiateMobileSource(api, _movie,
+      mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+      capabilities: _Caps(const {}), extraVideo: const _ExtraCaps({}));
+    final profile = requests.single['DeviceProfile']['DirectPlayProfiles'][0] as Map;
+    expect(profile['Container'], '');
+    expect(profile['AudioCodec'], '');
+    expect(profile['VideoCodec'], 'h264');
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.url.host, 'example.test');
+    expect(source.url.queryParameters['static'], 'true');
+  });
+
+  test('unknown embedded subtitle is retained on exact local-subtitle retry', () async {
+    final calls = <Map<String, dynamic>>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      calls.add(body);
+      final original = body['SubtitleStreamIndex'] == -1;
+      return http.Response(jsonEncode({
+        if (!original) 'ErrorCode': 'NoCompatibleStream',
+        'MediaSources': [{
+          'Id': 'same-edition', 'Container': 'mkv', 'SupportsDirectPlay': original,
+          'DefaultSubtitleStreamIndex': 3,
+          'MediaStreams': [
+            {'Type': 'Video', 'Codec': 'h264', 'VideoRangeType': 'SDR'},
+            {'Type': 'Subtitle', 'Codec': 'dvdsub', 'Index': 3, 'IsDefault': true},
+          ],
+        }],
+      }), 200, headers: {'content-type': 'application/json'});
+    }))..restoreSession(serverUrl: 'https://example.test/jf', savedToken: 'token',
+      savedUserId: 'viewer', savedUsername: 'viewer');
+    final source = await negotiateMobileSource(api, _movie,
+      mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+      capabilities: _Caps(const {}), extraVideo: const _ExtraCaps({}));
+    expect(calls, hasLength(2));
+    expect(calls.last['MediaSourceId'], 'same-edition');
+    expect(calls.last['SubtitleStreamIndex'], -1);
+    expect(calls.last['EnableTranscoding'], isFalse);
+    expect(source.plan.tracks.last.codec, 'dvdsub');
+    expect(source.plan.serverSubtitleStreamIndex, isNull);
+    expect(source.delivery, VideoDelivery.directPlay);
+  });
   test('4K Main10 HEVC with a confirmed decoder and EAC3 stays original',
       () async {
     final requests = <Map<String, dynamic>>[];

@@ -195,6 +195,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         pictureProcessing: pictureProcessing,
         expectServerSdr: expectServerSdr,
         serverAudioOnly: serverAudioOnly,
+        originalLocalTracks: _vidzerRouting && !expectServerSdr && !serverAudioOnly,
+        onTrackNotice: (message) {
+          if (mounted && !_leaving && identical(engine, _dolby)) {
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              SnackBar(content: Text(message)),
+            );
+          }
+        },
         hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi &&
             source.hdrRoute?.media3Hdr10Base != true,
         onRecoveryChanged: (_) {
@@ -1546,6 +1554,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       allowMpvP5: _vidzerRouting && !software,
       manualSoftware: software,
       media3Software: media3Software,
+      allowAllOriginalTracks: _vidzerRouting,
       mediaSourceId: edition ?? widget.decoderMediaSourceId,
       audioStreamIndex: audioIndex,
       resumeAt: widget.decoderResume,
@@ -1625,7 +1634,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             : await MobileAudioCapabilities.probe(_playback.primary);
     if (!mounted || _leaving) return;
     final selected = actualCaps.selectedTrack(source.plan);
-    if (selected != null &&
+    if (!_vidzerRouting && selected != null &&
         await actualCaps.supportsTrack(selected, source.plan.container) == false) {
       if (!mounted || _leaving) return;
       if (await chooseAnother(source.plan, actualCaps,
@@ -1799,6 +1808,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             _source = source;
           }
         }
+        if (_vidzerRouting && !converting && terminal == DolbyStartup.unsupported &&
+            source.hdrRoute?.output.dolbyProfile == null &&
+            await _tryOriginalVidzer(source)) {
+          if (mounted && !_leaving) await _finishOpening(source);
+          return;
+        }
+        if (!mounted || _leaving) return;
         if (!converting &&
             settings.allowServerTranscode &&
             (terminal == DolbyStartup.unsupported ||
@@ -1872,6 +1888,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     await _finishOpening(source);
   }
 
+  Future<bool> _tryOriginalVidzer(MobileVideoSource source) async {
+    if (source.delivery != VideoDelivery.directPlay || !mounted || _leaving) {
+      return false;
+    }
+    _nativeOpening = _tryDolbyQuality(source, gpuNext: true, applyFilters: false,
+        directDecode: true);
+    return await _nativeOpening!;
+  }
+
   Future<bool> _tryDolbyQuality(MobileVideoSource original,
       {bool gpuNext = false, bool applyFilters = true,
        bool manualSoftware = false, bool directDecode = false}) async {
@@ -1893,7 +1918,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final caps = await MobileAudioCapabilities.probe(_playback.primary);
     if (!mounted || _leaving) return false;
     final selected = caps.selectedTrack(original.plan);
-    if (selected != null &&
+    if (!_vidzerRouting && selected != null &&
         await caps.supportsTrack(selected, original.plan.container) == false) {
       return cannotStart('Vidzer 不支持当前音轨，不能启动画质处理');
     }
@@ -2048,7 +2073,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       final caps = await MobileAudioCapabilities.probe(_playback.primary);
       if (!mounted || _leaving) return DolbyStartup.unsupported;
       final track = caps.selectedTrack(source.plan);
-      if (track != null && await caps.supportsTrack(track, source.plan.container) == false) {
+      if (!_vidzerRouting && track != null &&
+          await caps.supportsTrack(track, source.plan.container) == false) {
         return DolbyStartup.audioUnsupported;
       }
     }

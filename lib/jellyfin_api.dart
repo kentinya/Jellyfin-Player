@@ -879,6 +879,7 @@ class JellyfinApi {
       Map<String, Object?>? deviceProfile, String? mediaSourceId,
       int? audioStreamIndex, int? subtitleStreamIndex,
       bool serverPathOnly = false, bool preferDirectWithEmbeddedPgs = false,
+      bool preferLocalSubtitles = false,
       void Function(List<PlaybackPlan>)? onSourceMetadata,
       Future<Map<String, Object?>?> Function(List<MediaTrackInfo>)? scopedOriginalProfile}) async {
     if ((audioStreamIndex != null || subtitleStreamIndex != null) &&
@@ -1013,8 +1014,38 @@ class JellyfinApi {
             ),
       ]);
     }
+    Future<List<PlaybackPlan>?> retryWithLocalSubtitles(List<dynamic> sources) async {
+      if (!preferLocalSubtitles || !directPlayOnly || forceVideoTranscode ||
+          serverPathOnly || item.isAudio || subtitleStreamIndex != null ||
+          sources.length != 1) return null;
+      final exact = sources.single;
+      if (exact is! Map<String, dynamic> || exact['RequiresOpening'] == true) return null;
+      final id = exact['Id']?.toString();
+      final tracks = (exact['MediaStreams'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>().toList();
+      final hasSubtitle = tracks.any((track) => track['Type'] == 'Subtitle');
+      if (!hasSubtitle || id == null || id.isEmpty ||
+          (mediaSourceId != null && id != mediaSourceId)) return null;
+      final scoped = await scopedOriginalProfile?.call(
+          tracks.map(MediaTrackInfo.fromJson).toList());
+      try {
+        final retry = await negotiateSources(item,
+          directPlayOnly: true, startAt: startAt, maxStreamingBitrate: maxStreamingBitrate,
+          allowAudioStreamCopy: allowAudioStreamCopy, deviceProfile: scoped ?? deviceProfile,
+          mediaSourceId: id, audioStreamIndex: audioStreamIndex, subtitleStreamIndex: -1,
+          preferLocalSubtitles: true);
+        return retry.any((plan) => plan.supportsDirectPlay && plan.mediaSourceId == id)
+            ? retry : null;
+      } on JellyfinNoPlaybackPath {
+        return null;
+      }
+    }
+
     if (errorCode != null && errorCode.isNotEmpty) {
       if (directPlayOnly && errorCode == 'NoCompatibleStream') {
+        final retry = await retryWithLocalSubtitles(
+          result['MediaSources'] as List<dynamic>? ?? const []);
+        if (retry != null) return retry;
         throw const JellyfinNoPlaybackPath(noDirectSource);
       }
       final message = switch (errorCode) {
@@ -1116,7 +1147,9 @@ class JellyfinApi {
         container: source['Container']?.toString(),
         defaultAudioStreamIndex: _asInt(source['DefaultAudioStreamIndex']),
         serverAudioStreamIndex: audioStreamIndex,
-        serverSubtitleStreamIndex: subtitleStreamIndex,
+        serverSubtitleStreamIndex:
+            preferLocalSubtitles && directPlayOnly && subtitleStreamIndex == -1
+                ? null : subtitleStreamIndex,
         bitrate: sourceBitrate,
         playSessionId: result['PlaySessionId']?.toString(),
         supportsDirectPlay: supportsDirectPlay,
@@ -1127,6 +1160,11 @@ class JellyfinApi {
         videoTranscodeRequested: forceVideoTranscode,
         externalSubtitles: subtitles, tracks: trackInfo));
     }
+    if (results.every((plan) => !plan.supportsDirectPlay)) {
+      final retry = await retryWithLocalSubtitles(sources);
+      if (retry != null) return retry;
+    }
+
     // A PGS burn-in offer is not evidence that the original cannot play.
     // In an original-preferring Android profile, ask once for this exact
     // edition without server-side subtitles. Static still carries all
@@ -1182,8 +1220,8 @@ class JellyfinApi {
       // even though the client can play the original. Ask once for the
       // same version without server-side subtitles. Never override a
       // requested track or invent a URL Jellyfin did not authorize.
-      if (!item.isAudio && subtitleStreamIndex == null && audioStreamIndex == null &&
-          sources.length == 1) {
+      if (!preferLocalSubtitles && !item.isAudio &&
+          subtitleStreamIndex == null && audioStreamIndex == null && sources.length == 1) {
         final only = sources.single;
         final id = only['Id']?.toString();
         final streams = only['MediaStreams'] as List<dynamic>? ?? const [];

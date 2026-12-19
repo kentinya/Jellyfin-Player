@@ -36,10 +36,10 @@ const _mov = {
 String? canonicalMobileAudioCodec(String? codec) {
   final key = codec?.trim().toLowerCase();
   return switch (key) {
-    'dca' => 'dts',
+    'dca' || 'dtshd' || 'dts-hd' || 'dts-express' => 'dts',
     'mp4a' => 'aac',
     'ac-3' => 'ac3',
-    'ec-3' || 'e-ac-3' => 'eac3',
+    'ec-3' || 'e-ac-3' || 'eac3-joc' => 'eac3',
     '' => null,
     _ => key,
   };

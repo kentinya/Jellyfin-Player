@@ -29,6 +29,7 @@ Map<String, Object?> androidSourceProfile(
   Set<String> extraVideoModes = const {},
   MobileAudioCapabilities audio = const MobileAudioCapabilities.baseline(),
   bool preserveHevcForAudioFallback = false,
+  bool allowAllOriginalTracks = false,
   bool allowHdr10 = false,
   Set<String> extendedHdrRanges = const {},
   Set<String> av1HdrRanges = const {},
@@ -49,6 +50,22 @@ Map<String, Object?> androidSourceProfile(
       'MaxStreamingBitrate': mode.maxStreamingBitrate ?? 200000000,
       'MaxStaticBitrate': mode.maxStreamingBitrate ?? 200000000,
       'DirectPlayProfiles': [
+        if (allowAllOriginalTracks)
+          {
+            'Type': 'Video',
+            // Jellyfin treats empty profile fields as unconstrained, not '*'.
+            'Container': '',
+            'AudioCodec': '',
+            'VideoCodec': [
+              'h264',
+              if (hevcProfiles.isNotEmpty) 'hevc',
+              if (extraVideoModes.contains('vp8')) 'vp8',
+              if (_vp9Modes(extraVideoModes).isNotEmpty) 'vp9',
+              if (_av1Modes(extraVideoModes).isNotEmpty) 'av1',
+              ...legacyCodecs,
+            ].join(','),
+          }
+        else ...[
         for (final container in ['mkv', 'mp4,m4v', 'mov'])
           {
             'Type': 'Video',
@@ -81,6 +98,7 @@ Map<String, Object?> androidSourceProfile(
                 .where((codec) => codec == 'opus' || codec == 'vorbis')
                 .join(','),
           },
+        ],
       ],
       'CodecProfiles': [
         {
@@ -199,6 +217,13 @@ Map<String, Object?> androidSourceProfile(
         {'Format': 'pgs', 'Method': 'Embed'},
         {'Format': 'pgssub', 'Method': 'Embed'},
         {'Format': 'hdmv_pgs_subtitle', 'Method': 'Embed'},
+        {'Format': 'vobsub', 'Method': 'Embed'},
+        {'Format': 'dvdsub', 'Method': 'Embed'},
+        {'Format': 'dvd_subtitle', 'Method': 'Embed'},
+        {'Format': 'dvbsub', 'Method': 'Embed'},
+        {'Format': 'dvb_subtitle', 'Method': 'Embed'},
+        {'Format': 'ttml', 'Method': 'Embed'},
+        {'Format': 'text', 'Method': 'Embed'},
       ],
     };
 
@@ -400,6 +425,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   bool sdrCompatibilityOnly = false,
   bool manualSoftware = false,
   bool media3Software = false,
+  bool allowAllOriginalTracks = false,
   String? mediaSourceId,
   int? audioStreamIndex,
   Duration? resumeAt,
@@ -496,14 +522,14 @@ Future<MobileVideoSource> negotiateMobileSource(
             container == 'mkv' ||
             container == 'webm' ||
             (codec == 'av1' && (container == 'mp4' || container == 'm4v'));
-        if (!supportedContainer) return true;
+        if (!allowAllOriginalTracks && !supportedContainer) return true;
         hasHardware = extraModes.contains(extraVideoMode(track)) &&
             await extraVideo.supports(track);
       }
       if (const {'mpeg2video', 'mpeg4'}.contains(name)) {
         final legacyContainer = container == 'mkv' ||
             (name == 'mpeg4' && const {'mp4', 'm4v'}.contains(container));
-        if (!legacyContainer) return true;
+        if (!allowAllOriginalTracks && !legacyContainer) return true;
         hasHardware = extraModes.contains(extraVideoMode(track)) &&
             await extraVideo.supports(track);
       }
@@ -536,6 +562,7 @@ Future<MobileVideoSource> negotiateMobileSource(
           if (vp9HdrRanges.isNotEmpty) 'vp9-10',
         },
         audio: advertisedAudio,
+        allowAllOriginalTracks: allowAllOriginalTracks && mode.directPlayOnly,
         legacyCodecs: {
           ...local.legacy,
           ...extraModes.intersection(const {'mpeg2video', 'mpeg4'}),
@@ -561,6 +588,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       directPlayOnly: mode.directPlayOnly,
       maxStreamingBitrate: mode.maxStreamingBitrate,
       preferDirectWithEmbeddedPgs: mode == MobileSourceMode.originalPreferred,
+      preferLocalSubtitles: allowAllOriginalTracks && mode.directPlayOnly,
       mediaSourceId: mediaSourceId,
       audioStreamIndex: audioStreamIndex,
       startAt: resumeAt,
@@ -635,7 +663,10 @@ Future<MobileVideoSource> negotiateMobileSource(
         'vp9' => canProbeVp9 && const {'mkv', 'webm'}.contains(container),
         _ => false,
       };
-      if (!allowedContainer) continue;
+      if (!allowedContainer && (!allowAllOriginalTracks ||
+          !const {'hevc', 'av1', 'vp9'}.contains(codec))) {
+        continue;
+      }
       final kind = hdrSourceKind(video);
       if (kind == null) continue;
       pathsForLocalToneMap[plan.mediaSourceId] = (kind, video, codec);
@@ -686,7 +717,8 @@ Future<MobileVideoSource> negotiateMobileSource(
         if (needsMedia3TrueHd && output != MobileHdrFormat.hdr10) continue;
         if (usesDolby &&
             (!allowNativeDolby ||
-                !const {'mkv', 'mp4', 'm4v'}.contains(container) ||
+                (!allowAllOriginalTracks &&
+                    !const {'mkv', 'mp4', 'm4v'}.contains(container)) ||
                 (plan.directUrl?.scheme != 'https' &&
                     mobileLanSessions[api]?.permits(plan.directUrl!) !=
                         true))) {
@@ -764,7 +796,7 @@ Future<MobileVideoSource> negotiateMobileSource(
   final unsupported = <String>{};
   final audioUnsupported = <String>{};
   for (final plan in plans) {
-    if (audio.hasKnownIncompatibleAudio(plan) &&
+    if (!allowAllOriginalTracks && audio.hasKnownIncompatibleAudio(plan) &&
         hdrRoutes[plan.mediaSourceId]?.media3Hdr10Base != true) {
       audioUnsupported.add(plan.mediaSourceId);
     }

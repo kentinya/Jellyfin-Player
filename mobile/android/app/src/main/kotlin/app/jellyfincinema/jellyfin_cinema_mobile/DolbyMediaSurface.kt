@@ -244,6 +244,8 @@ private class DolbyMediaSurface(
     private var hasAudio = false
     private var audioFailureSent = false
     private var manualAudioOff = false
+    private var preserveOriginalTracks = false
+    private var subtitleRetried = false
     private var audioRetried = false
     private var openGeneration = 0
     private var foreground = true
@@ -421,7 +423,9 @@ private class DolbyMediaSurface(
                     setEmbeddedSecondary(null)
                 }
                 hasAudio = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
-                if (hasAudio && audio.isEmpty() && !manualAudioOff) reportAudioFailure()
+                if (hasAudio && audio.isEmpty() && !manualAudioOff) {
+                    if (!keepOriginalWithoutTrack(C.TRACK_TYPE_AUDIO, false)) reportAudioFailure()
+                }
                 publish()
             }
             override fun onPlayerError(error: PlaybackException) {
@@ -429,10 +433,18 @@ private class DolbyMediaSurface(
                     error.type == ExoPlaybackException.TYPE_RENDERER &&
                     (error.rendererFormat?.sampleMimeType?.startsWith("audio/") == true ||
                         error.rendererName?.contains("AudioRenderer") == true)) {
-                    if (strictSurface ||
+                    if (preserveOriginalTracks) {
+                        if (!tryAlternateAudio(error.rendererFormat) &&
+                            !keepOriginalWithoutTrack(C.TRACK_TYPE_AUDIO, true)) reportAudioFailure()
+                    } else if (strictSurface ||
                         (!retryPcmOutput() && !tryAlternateAudio(error.rendererFormat))) reportAudioFailure()
                     return
                 }
+                if (error is ExoPlaybackException &&
+                    error.type == ExoPlaybackException.TYPE_RENDERER &&
+                    (error.rendererFormat?.sampleMimeType?.let { MimeTypes.isText(it) } == true ||
+                        error.rendererName == "TextRenderer") &&
+                    keepOriginalWithoutTrack(C.TRACK_TYPE_TEXT, true)) return
                 val causes = generateSequence(error.cause) { it.cause }.take(8).toList()
                 val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                     .firstOrNull()?.responseCode
@@ -485,6 +497,9 @@ private class DolbyMediaSurface(
                         require(!serverHls || (strictSurface && !processingSdr))
                         expectServerAudioOnly = serverAudioOnly
                         expectServerSdr = serverSdr
+                        preserveOriginalTracks = !serverHls &&
+                            call.argument<Boolean>("originalLocalTracks") == true
+                        subtitleRetried = false
                         serverDeclaredSdr = false
                         pqFailed = false
                         pqShown = false
@@ -898,6 +913,33 @@ private class DolbyMediaSurface(
         return true
     }
 
+    private fun keepOriginalWithoutTrack(type: Int, reprepare: Boolean): Boolean {
+        if (!preserveOriginalTracks || disposed || !prepared) return false
+        val audioType = type == C.TRACK_TYPE_AUDIO
+        if (audioType) {
+            if (manualAudioOff) return false
+            manualAudioOff = true
+            audioFailureSent = false
+        } else {
+            if (subtitleRetried) return false
+            subtitleRetried = true
+            setEmbeddedSecondary(null)
+        }
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val generation = openGeneration
+        main.post {
+            if (prepared && !disposed && generation == openGeneration) {
+                applySelection(type, true, null)
+                if (reprepare) {
+                    player.seekTo(position)
+                    player.prepare()
+                }
+                channel.invokeMethod("localTrackNotice", if (audioType) "audio" else "subtitle")
+            }
+        }
+        return true
+    }
+
     private fun reportAudioFailure() {
         if (!prepared || disposed || audioFailureSent) return
         audioFailureSent = true
@@ -977,7 +1019,7 @@ private class DolbyMediaSurface(
             audio.any { it.group.isTrackSelected(it.index) &&
                 it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_AAC }
         val audioReady = serverAacSelected &&
-            (!expectBaseTrueHd || unmutedOnce || trueHdPcmWritten) &&
+            (!expectBaseTrueHd || unmutedOnce || trueHdPcmWritten || manualAudioOff) &&
             player.playbackState == Player.STATE_READY && !audioFailureSent &&
             (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })
         if (recoverPosition != null && !repreparePending && (shownDolby || shownHdr10Base) && audioReady) {

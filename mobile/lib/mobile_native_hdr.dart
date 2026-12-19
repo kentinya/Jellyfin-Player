@@ -186,7 +186,9 @@ class MobileNativeHdrSession {
         return false;
       }
       if (pq && ((await read('options/vid')).trim() != 'auto' ||
-          (manualSoftware && (await read('options/hwdec')).trim() != 'no'))) return false;
+          (manualSoftware && (await read('options/hwdec')).trim() != 'no'))) {
+        return false;
+      }
       await write('mute', 'yes');
       if (!_live || (await read('mute')).trim() != 'yes') return false;
       await open();

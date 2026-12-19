@@ -61,6 +61,41 @@ void main() {
     expect(calls.last.method, 'unmute');
   });
 
+  test('strict Android surface accepts a real SDR frame without native Dolby', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/original.mkv'));
+    expect(calls.single.arguments['strictSurface'], true);
+    expect(calls.single.arguments['sdrToHdr'], isNull);
+    var ready = false;
+    final startup = engine.waitForStartup().then((value) {
+      ready = true;
+      return value;
+    });
+    await event('state', {'dolby': true, 'audioReady': true});
+    expect(ready, false);
+    await event('state', {
+      'surfaceReady': true,
+      'audioReady': true,
+      'videoCodec': 'video/avc',
+      'outputTransfer': 'sdr',
+    });
+    expect(await startup, DolbyStartup.ready);
+    expect(engine.outputTransfer, 'sdr');
+  });
+
+  test('explicit SDR conversion stops on missing HDR output', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true, sdrToHdr: true);
+    await engine.open(Media('https://example.test/original.mkv'));
+    expect(calls.single.arguments['sdrToHdr'], true);
+    await event('failure', 'hdrProcessing');
+    expect(await engine.waitForStartup(), DolbyStartup.hdrProcessingUnavailable);
+    expect(calls.map((item) => item.method), isNot(contains('unmute')));
+  });
+
   test('HDR10 base waits for the distinct frame and PCM-ready events', () async {
     await engine.open(Media('https://example.test/original.mkv',
         extras: {'hdr10Base': true}));

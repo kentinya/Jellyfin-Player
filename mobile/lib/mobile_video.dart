@@ -49,6 +49,7 @@ import 'mobile_subtitle_selection.dart';
 import 'mobile_trickplay.dart';
 import 'mobile_track_button.dart';
 import 'mobile_video_options.dart';
+import 'mobile_video_output_settings.dart';
 import 'mobile_video_cache.dart';
 import 'mobile_video_chrome.dart';
 import 'mobile_video_pip.dart';
@@ -66,6 +67,7 @@ class MobileVideoPage extends StatefulWidget {
     required this.api,
     required this.item,
     this.sourceMode = MobileSourceMode.originalOnly,
+    this.videoOutput,
     this.highBitrateCache = false,
     this.audioOutput = MobileAudioOutput.pcm,
     this.hdr10Trial = false,
@@ -76,6 +78,7 @@ class MobileVideoPage extends StatefulWidget {
   final JellyfinApi api;
   final JellyfinItem item;
   final MobileSourceMode sourceMode;
+  final MobileVideoOutputSettings? videoOutput;
   final bool highBitrateCache;
   final MobileAudioOutput audioOutput;
   final bool hdr10Trial;
@@ -146,7 +149,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<DolbyStartup> _tryDolby(MobileVideoSource source,
-      {bool startPaused = false}) async {
+      {bool startPaused = false,
+      bool strictSurface = false,
+      bool sdrToHdr = false,
+      bool pictureProcessing = false}) async {
     _dolbySurface = Completer<MethodChannel?>();
     setState(() {
       ++_dolbyViewGeneration;
@@ -164,6 +170,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     late final MobileDolbyEngine engine;
     engine = MobileDolbyEngine(channel,
+        strictSurface: strictSurface,
+        sdrToHdr: sdrToHdr,
+        pictureProcessing: pictureProcessing,
         hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi &&
             source.hdrRoute?.media3Hdr10Base != true,
         onRecoveryChanged: (_) {
@@ -981,6 +990,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   bool get _eligibleForStartupRecovery {
+    if (widget.videoOutput != null) return false;
     final source = _source;
     return !widget.hdr10Trial &&
         source?.softwareDecode != true &&
@@ -1389,6 +1399,118 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           !_waitingForConnection &&
           !_media3Recovering);
 
+  Future<void> _openConfiguredOutput(MobileVideoOutputSettings settings) async {
+    final audio = await MobileAudioCapabilities.probe(_playback.primary);
+    if (!mounted || _leaving) return;
+    final source = await negotiateMobileSource(
+      widget.api,
+      widget.item,
+      mode: MobileSourceMode.originalOnly,
+      audio: audio,
+      software: const MobileSoftwareVideo.disabled(),
+      allowLocalHdrToneMap: false,
+    );
+    if (!mounted || _leaving) return;
+    _source = source;
+    if (source.delivery != VideoDelivery.directPlay) {
+      throw const JellyfinApiException('没有可直放的原片。未启用兼容回退。');
+    }
+    final path = settings.pathFor(sdrSource: !source.plan.isHdr);
+    if (path != MobileVideoOutputPath.pictureProcessing) {
+      final converting = path == MobileVideoOutputPath.sdrToHdr;
+      _dolbyOpening = _tryDolby(
+        source,
+        strictSurface: true,
+        sdrToHdr: converting,
+        pictureProcessing: settings.pictureProcessing,
+      );
+      final ready = await _dolbyOpening!;
+      if (!mounted || _leaving) return;
+      if (ready != DolbyStartup.ready) {
+        await _useMpvAfterDolby();
+        throw JellyfinApiException(switch (ready) {
+          DolbyStartup.network || DolbyStartup.sourceRejected => '原生直出无法读取原片。',
+          DolbyStartup.audioUnsupported => '系统无法播放此音轨。',
+          DolbyStartup.hdrProcessingUnavailable => '未能建立 SDR 转 HDR 输出。未切回 SDR。',
+          _ => converting
+              ? 'SDR 转 HDR 未取得有效 HDR 首帧。未切回 SDR。'
+              : '原生直出未取得首帧。未切换到其他解码路径。',
+        });
+      }
+    } else {
+      final native = _playback.native;
+      if (native == null) {
+        throw const JellyfinApiException('当前环境不支持画质处理。');
+      }
+      await _prepareTexture();
+      if (!mounted || _leaving) return;
+      final frame = _video!.waitUntilFirstFrameRendered;
+      final settings = <String, String>{
+        'hwdec': 'mediacodec-copy',
+        'hwdec-software-fallback': 'no',
+        for (final option in MobilePicturePreset.balanced.options.entries)
+          option.key.option: option.value,
+      };
+      for (final option in settings.entries) {
+        await native.setProperty('options/${option.key}', option.value);
+      }
+      _openingFile = _openCurrentFile(source, startPaused: !_episodeTracks.empty);
+      await _openingFile;
+      if (!mounted || _leaving) return;
+      if (!_episodeTracks.empty) {
+        await _restoreEpisodeTracks();
+        if (!mounted || _leaving) return;
+        if (!_background) await _player.play();
+      }
+      await frame.timeout(const Duration(seconds: 10));
+      if (!mounted || _leaving) return;
+      final actual = await native.getProperty('hwdec-current');
+      if (actual.trim() != 'mediacodec-copy') {
+        await _player.stop();
+        throw const JellyfinApiException('画质处理未取得硬解回读画面。未切换解码器。');
+      }
+      if (!mounted || _leaving) return;
+      setState(() {
+        _firstTextureFrame = true;
+        _hasShownInitialPicture = true;
+      });
+    }
+    await _finishOpening(source);
+  }
+
+  Future<void> _finishOpening(MobileVideoSource source) async {
+    final plan = source.plan;
+    if (!mounted || _leaving) return;
+    setState(() {
+      _opened = true;
+      if (!_awaitingFirstFrame && _error == _noFirstFrame) _error = null;
+    });
+    if (!_startingPlayback) _initialPlaybackDeadline?.cancel();
+    _observePlaybackOutput();
+    if (_watchHdmi && _playback.native != null) {
+      unawaited(_refreshMpvAudio());
+      _mpvAudioWatch = Timer.periodic(
+          const Duration(seconds: 2), (_) => unawaited(_refreshMpvAudio()));
+    }
+    if (_originalTimeline &&
+        source.sourceCount == 1 &&
+        VideoSegment.sameItem(widget.item.id, plan.mediaSourceId)) {
+      unawaited(_loadSegments(plan));
+    }
+    if (_background) await _player.pause();
+    if (!mounted || _leaving) return;
+    if (widget.hdr10Trial) return;
+    if (_player.state.playing && !_background) {
+      _report.begin(plan,
+          position: _position, paused: false, playMethod: _reportMethod);
+    }
+    _heartbeat = PlaybackReporter.heartbeat(() async {
+      if (!_retrying) {
+        _report.progress(position: _position, paused: _pausedForReport);
+      }
+    });
+  }
+
   Future<void> _open() async {
     _initialPlaybackDeadline?.cancel();
     _initialPlaybackDeadline = Timer(const Duration(seconds: 28), () {
@@ -1406,6 +1528,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
     });
     try {
+      final output = widget.videoOutput;
+      if (output != null && !widget.hdr10Trial) {
+        await _openConfiguredOutput(output);
+        return;
+      }
       final (audio, software, media3TrueHd) = await (
         MobileAudioCapabilities.probe(_playback.primary),
         widget.hdr10Trial
@@ -1574,35 +1701,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           if (mounted && !_leaving && !_background) await _player.play();
         }
       }
-      if (!mounted || _leaving) return;
-      setState(() {
-        _opened = true;
-        if (!_awaitingFirstFrame && _error == _noFirstFrame) _error = null;
-      });
-      if (!_startingPlayback) _initialPlaybackDeadline?.cancel();
-      _observePlaybackOutput();
-      if (_watchHdmi && _playback.native != null) {
-        unawaited(_refreshMpvAudio());
-        _mpvAudioWatch = Timer.periodic(
-            const Duration(seconds: 2), (_) => unawaited(_refreshMpvAudio()));
-      }
-      if (_originalTimeline &&
-          source.sourceCount == 1 &&
-          VideoSegment.sameItem(widget.item.id, plan.mediaSourceId)) {
-        unawaited(_loadSegments(plan));
-      }
-      if (_background) await _player.pause();
-      if (!mounted || _leaving) return;
-      if (widget.hdr10Trial) return;
-      if (_player.state.playing && !_background) {
-        _report.begin(plan,
-            position: _position, paused: false, playMethod: _reportMethod);
-      }
-      _heartbeat = PlaybackReporter.heartbeat(() async {
-        if (!_retrying) {
-          _report.progress(position: _position, paused: _pausedForReport);
-        }
-      });
+      await _finishOpening(source);
     } on JellyfinApiException catch (e) {
       if (mounted && !_leaving) setState(() => _error = e.message);
     } on TimeoutException {

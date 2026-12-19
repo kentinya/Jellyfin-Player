@@ -4,6 +4,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val surfacePreview = System.getenv("CINEMA_SURFACE_PREVIEW") == "true"
+
 val releaseSigning = listOf(
     "ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD",
     "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD",
@@ -72,8 +74,9 @@ android {
             proguardFile("proguard-rules.pro")
             // Keep the installed preview intact. The separate stable package
             // upgrades only with this same release key.
-            applicationIdSuffix = ".stable"
-            resValue("string", "cinema_app_label", "Jellyfin Cinema")
+            applicationIdSuffix = if (surfacePreview) ".surfacepreview" else ".stable"
+            resValue("string", "cinema_app_label",
+                if (surfacePreview) "Jellyfin Cinema 直出预览" else "Jellyfin Cinema")
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("production")
         }
     }

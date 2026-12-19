@@ -43,21 +43,25 @@ enum DolbyStartup {
   unsupported,
   network,
   sourceRejected,
-  audioUnsupported
+  audioUnsupported,
+  hdrProcessingUnavailable,
 }
 
 /// Exposes Media3's live state to the existing playback chrome and Jellyfin
 /// reporting, without using the mpv controller for a Dolby-only bitstream.
 class MobileDolbyEngine extends PlatformPlayer {
   MobileDolbyEngine(this.channel,
-      {this.onRecoveryChanged, this.hdmiAudio = false})
+      {this.onRecoveryChanged, this.hdmiAudio = false,
+      this.strictSurface = false,
+      this.sdrToHdr = false,
+      this.pictureProcessing = false})
       : super(configuration: const PlayerConfiguration()) {
     channel.setMethodCallHandler(_event);
   }
 
   final MethodChannel channel;
   final ValueChanged<bool>? onRecoveryChanged;
-  final bool hdmiAudio;
+  final bool hdmiAudio, strictSurface, sdrToHdr, pictureProcessing;
   String? audioOutputMode;
   String? outputTransfer;
   final _startup = Completer<DolbyStartup>();
@@ -88,6 +92,7 @@ class MobileDolbyEngine extends PlatformPlayer {
         'network' => DolbyStartup.network,
         'source' => DolbyStartup.sourceRejected,
         'audio' => DolbyStartup.audioUnsupported,
+        'hdrProcessing' => DolbyStartup.hdrProcessingUnavailable,
         _ => DolbyStartup.unsupported,
       };
       terminalFailure = result;
@@ -99,7 +104,8 @@ class MobileDolbyEngine extends PlatformPlayer {
           DolbyStartup.network => 'network connection failed',
           DolbyStartup.sourceRejected => 'network source refused (HTTP)',
           DolbyStartup.audioUnsupported => mobileDolbyAudioError,
-          _ => 'Dolby Vision 播放器无法继续解码',
+          DolbyStartup.hdrProcessingUnavailable => '当前设备未能建立 SDR 转 HDR 输出。',
+          _ => strictSurface ? 'Android 直出无法继续解码' : 'Dolby Vision 播放器无法继续解码',
         });
       }
     }
@@ -145,7 +151,8 @@ class MobileDolbyEngine extends PlatformPlayer {
     final anchored = data['recoveryPosition'] as int?;
     final pos = Duration(milliseconds: data['position'] as int? ?? 0);
     final length = Duration(milliseconds: data['duration'] as int? ?? 0);
-    final video = VideoTrack('1', null, null, codec: 'dolby-vision');
+    final video = VideoTrack('1', null, null,
+        codec: data['videoCodec'] as String? ?? (strictSurface ? null : 'dolby-vision'));
     final tracks = Tracks(video: [video], audio: audio, subtitle: subtitle);
     final selected = Track(
         video: video,
@@ -188,7 +195,10 @@ class MobileDolbyEngine extends PlatformPlayer {
     tracksController.add(tracks);
     trackController.add(selected);
 
-    if ((_expectHdr10Base ? hdr10BaseConfirmed : dolbyDecoderConfirmed) &&
+    final firstPicture = strictSurface
+        ? data['surfaceReady'] == true
+        : (_expectHdr10Base ? hdr10BaseConfirmed : dolbyDecoderConfirmed);
+    if (firstPicture &&
         data['audioReady'] == true && !recovering) {
       _settle(DolbyStartup.ready);
     }
@@ -216,6 +226,9 @@ class MobileDolbyEngine extends PlatformPlayer {
       'headers': playable.httpHeaders ?? const <String, String>{},
       'start': playable.start?.inMilliseconds ?? 0,
       'play': play,
+      if (strictSurface) 'strictSurface': true,
+      if (sdrToHdr) 'sdrToHdr': true,
+      if (sdrToHdr && pictureProcessing) 'pictureProcessing': true,
       'dvProfile': playable.extras?['dvProfile'],
       if (_expectHdr10Base) 'hdr10Base': true,
       if (playable.extras?['lanRelay'] == true) 'lanRelay': true,

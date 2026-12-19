@@ -23,6 +23,7 @@ import 'mobile_source_policy.dart';
 import 'mobile_search.dart';
 import 'mobile_playback_presentation.dart';
 import 'mobile_video.dart';
+import 'mobile_video_output_settings.dart';
 
 const mobileSplitWidth = 720.0;
 // Isolated A/B entry for explicitly enabled engineering builds only.
@@ -556,10 +557,6 @@ class _LibraryState extends State<_Library> {
   String? _viewsError;
   int _viewsGeneration = 0;
   int _catalogRevision = 0;
-  late final Future<MobileSourceMode> _savedMode =
-      MobilePlaybackPreferences.load();
-  MobileSourceMode? _sourceMode;
-
   late final Future<bool> _savedHighCache =
       MobilePlaybackPreferences.loadHighBitrateCache();
   bool? _highCache;
@@ -567,6 +564,28 @@ class _LibraryState extends State<_Library> {
   late final Future<MobileAudioOutput> _savedAudioOutput =
       MobilePlaybackPreferences.loadAudioOutput();
   MobileAudioOutput? _audioOutput;
+
+  late final Future<MobileVideoOutputSettings> _savedVideoOutput =
+      MobileVideoOutputSettings.load();
+  MobileVideoOutputSettings? _videoOutput;
+
+  Future<void> _showVideoOutputSettings() async {
+    final current = _videoOutput ?? await _savedVideoOutput;
+    if (!mounted) return;
+    final chosen = await Navigator.of(context).push<MobileVideoOutputSettings>(
+      MaterialPageRoute(
+        builder: (_) => MobileVideoOutputSettingsPage(initial: current),
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    _videoOutput = chosen;
+    final saved = await chosen.save();
+    if (mounted && !saved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('视频输出设置仅在本次会话生效。')),
+      );
+    }
+  }
 
   Future<void> _showAdvancedAudio() async {
     final current = _audioOutput ?? await _savedAudioOutput;
@@ -598,19 +617,6 @@ class _LibraryState extends State<_Library> {
     }
   }
 
-  Future<void> _showPlaybackPreferences() async {
-    final current = _sourceMode ?? await _savedMode;
-    if (!mounted) return;
-    final chosen = await MobilePlaybackPreferences.choose(context, current);
-    if (!mounted || chosen == null || chosen == current) return;
-    _sourceMode = chosen;
-    final saved = await MobilePlaybackPreferences.save(chosen);
-    if (mounted && !saved) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前会话已采用新策略，未能保存到设备。')),
-      );
-    }
-  }
 
   Future<List<JellyfinItem>>? _resume;
   Future<List<JellyfinItem>>? _homeMovies;
@@ -820,10 +826,10 @@ class _LibraryState extends State<_Library> {
 
   Future<void> _play(JellyfinItem item, {bool hdr10Trial = false}) async {
     final custom = widget.playbackBuilder;
-    final mode = custom == null
-        ? (_sourceMode ?? await _savedMode)
-        : MobileSourceMode.originalOnly;
     final highCache = custom == null && (_highCache ?? await _savedHighCache);
+    final videoOutput = custom == null && !hdr10Trial
+        ? (_videoOutput ?? await _savedVideoOutput)
+        : null;
     final audioOutput = custom == null && !hdr10Trial
         ? (_audioOutput ?? await _savedAudioOutput)
         : MobileAudioOutput.pcm;
@@ -848,7 +854,8 @@ class _LibraryState extends State<_Library> {
                   MobileVideoPage(
                     api: widget.api,
                     item: playing,
-                    sourceMode: mode,
+                    sourceMode: MobileSourceMode.originalOnly,
+                    videoOutput: videoOutput,
                     highBitrateCache: highCache,
                     audioOutput: audioOutput,
                     hdr10Trial: hdr10Trial,
@@ -940,16 +947,16 @@ class _LibraryState extends State<_Library> {
               PopupMenuButton<String>(
                 tooltip: '更多操作',
                 onSelected: (choice) async {
+                  if (choice == 'video-output') {
+                    await _showVideoOutputSettings();
+                    return;
+                  }
                   if (choice == 'video-cache') {
                     await _showVideoCachePreferences();
                     return;
                   }
                   if (choice == 'advanced-audio') {
                     await _showAdvancedAudio();
-                    return;
-                  }
-                  if (choice == 'strategy') {
-                    await _showPlaybackPreferences();
                     return;
                   }
                   final should = await showDialog<bool>(
@@ -969,7 +976,7 @@ class _LibraryState extends State<_Library> {
                   if (mounted && should == true) widget.signOut();
                 },
                 itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'strategy', child: Text('播放策略')),
+                  PopupMenuItem(value: 'video-output', child: Text('视频输出设置')),
                   PopupMenuItem(value: 'video-cache', child: Text('视频缓存')),
                   PopupMenuItem(value: 'advanced-audio', child: Text('高级音频')),
                   PopupMenuItem(value: 'sign-out', child: Text('退出登录')),

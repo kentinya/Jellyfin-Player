@@ -58,6 +58,26 @@ bool isPrivateLanHost(String host) {
       (nums[0] == 192 && nums[1] == 168);
 }
 
+/// Per-attempt counters only. No addresses, headers, or media data are retained.
+class MobileLanReadTrace {
+  int requests = 0;
+  int bytes = 0;
+  int? upstreamStatus;
+  int? relayStatus;
+
+  String get summary {
+    if (requests == 0) return '局域网原画：手机中转未收到内核读取请求';
+    final upstream = upstreamStatus?.toString() ?? '未收到响应';
+    final relay = relayStatus?.toString() ?? '处理中';
+    return '局域网原画：上游 $upstream · 手机中转 $relay · 中转读取 $bytes 字节';
+  }
+
+  Stream<List<int>> count(Stream<List<int>> input) => input.map((chunk) {
+    bytes += chunk.length;
+    return chunk;
+  });
+}
+
 class MobileLanMedia {
   const MobileLanMedia(this.url, this.headers,
       {this.relay = false, this.hls = false});
@@ -67,8 +87,9 @@ class MobileLanMedia {
 
   /// Keep native HTTPS streaming on its original URI unless the server
   /// actually redirects a progressive video to another HTTPS origin.
-  static Future<MobileLanMedia> resolveVideo(JellyfinApi api, Uri uri) async {
-    if (uri.scheme != 'https') return resolve(api, uri, image: false);
+  static Future<MobileLanMedia> resolveVideo(JellyfinApi api, Uri uri,
+      {MobileLanReadTrace? trace}) async {
+    if (uri.scheme != 'https') return resolve(api, uri, image: false, trace: trace);
     final base = Uri.parse(api.baseUrl);
     if (!_sameMediaOrigin(base, uri)) return MobileLanMedia(uri, const {});
     final transport = mobileLanSessions[api];
@@ -83,12 +104,12 @@ class MobileLanMedia {
   }
 
   static MobileLanMedia resolve(JellyfinApi api, Uri uri,
-      {required bool image}) {
+      {required bool image, MobileLanReadTrace? trace}) {
     if (uri.scheme == 'https') return MobileLanMedia(uri, api.mediaHeaders);
     final lan = mobileLanSessions[api];
     if (lan == null) throw StateError('局域网 HTTP 未获授权');
     return MobileLanMedia(
-        lan.relay(uri, api.mediaHeaders, image: image), const {},
+        lan.relay(uri, api.mediaHeaders, image: image, trace: trace), const {},
         relay: true, hls: !image && _isHls(uri));
   }
 }
@@ -156,7 +177,7 @@ class MobileLanHttp extends http.BaseClient {
   HttpClient? _upstream;
   IOClient? _client;
   HttpServer? _bridge;
-  final _tickets = <String, (Uri, Map<String, String>, bool, String)>{};
+  final _tickets = <String, (Uri, Map<String, String>, bool, String, MobileLanReadTrace?)>{};
   final _paths = <(Uri, bool, String), String>{};
   int _revision = 0;
   bool _closed = false;
@@ -346,7 +367,7 @@ class MobileLanHttp extends http.BaseClient {
     return response;
   }
 
-  Uri relay(Uri uri, Map<String, String> headers, {required bool image}) {
+  Uri relay(Uri uri, Map<String, String> headers, {required bool image, MobileLanReadTrace? trace}) {
     final bridge = _bridge;
     if (bridge == null || !permits(uri)) {
       throw const JellyfinApiException('局域网 HTTP 未获授权或网络已变更，请重新连接。');
@@ -355,7 +376,7 @@ class MobileLanHttp extends http.BaseClient {
     if (!image && !hls && isLanManifest(uri)) {
       throw const JellyfinApiException('局域网 HTTP 不支持 DASH 或文件引用列表。');
     }
-    return _ticket(uri, headers, image: image, suffix: hls ? '.m3u8' : '');
+    return _ticket(uri, headers, image: image, suffix: hls ? '.m3u8' : '', trace: hls || image ? null : trace);
   }
 
   Future<Uri?> httpsVideoRedirect(Uri origin, Map<String, String> headers) async {
@@ -463,18 +484,20 @@ class MobileLanHttp extends http.BaseClient {
   }
 
   Uri _ticket(Uri uri, Map<String, String> headers,
-      {required bool image, required String suffix}) {
+      {required bool image, required String suffix, MobileLanReadTrace? trace}) {
     final key = (uri, image, suffix);
-    final existing = _paths[key];
+    final existing = trace == null ? _paths[key] : null;
     final ticket = existing ??
         List.generate(24,
                 (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'))
             .join();
-    _paths[key] = ticket;
-    _tickets[ticket] = (uri, Map.unmodifiable(headers), image, suffix);
+    if (trace == null) _paths[key] = ticket;
+    _tickets[ticket] = (uri, Map.unmodifiable(headers), image, suffix, trace);
     if (_tickets.length > 12000) {
-      _tickets.remove(_tickets.keys.first);
-      _paths.remove(_paths.keys.first);
+      final oldest = _tickets.keys.first;
+      final removed = _tickets.remove(oldest)!;
+      final oldKey = (removed.$1, removed.$3, removed.$4);
+      if (_paths[oldKey] == oldest) _paths.remove(oldKey);
     }
     return Uri.http('127.0.0.1:${_bridge!.port}', '/media/$ticket$suffix');
   }
@@ -482,6 +505,7 @@ class MobileLanHttp extends http.BaseClient {
   Future<void> _serve(HttpRequest request) async {
     final reply = request.response;
     reply.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    MobileLanReadTrace? trace;
     try {
       final match = RegExp(r'^/media/([a-f0-9]{48})(\.[a-z0-9]+)?$')
           .firstMatch(request.uri.path);
@@ -495,7 +519,11 @@ class MobileLanHttp extends http.BaseClient {
         reply.statusCode = HttpStatus.notFound;
         return;
       }
-      final (uri, headers, image, suffix) = entry;
+      final (uri, headers, image, suffix, candidateTrace) = entry;
+      if (request.method == 'GET') {
+        trace = candidateTrace;
+        if (trace != null) trace.requests++;
+      }
       final hls = suffix == '.m3u8';
       if (suffix != (match?.group(2) ?? '')) {
         reply.statusCode = HttpStatus.notFound;
@@ -508,6 +536,7 @@ class MobileLanHttp extends http.BaseClient {
       }
       final response = await _readMedia(uri, request.method, headers,
           redirects: !image && suffix.isEmpty, range: hls ? null : range);
+      if (trace != null) trace.upstreamStatus = response.statusCode;
       if (response.statusCode != 200 && response.statusCode != 206) {
         await response.stream.listen((_) {}).cancel();
         reply.statusCode =
@@ -579,7 +608,7 @@ class MobileLanHttp extends http.BaseClient {
         reply.contentLength = response.contentLength!;
       }
       await reply.addStream(suffix.isEmpty || request.method == 'HEAD'
-          ? response.stream
+          ? (trace?.count(response.stream) ?? response.stream)
           : _checkedSegment(response.stream, suffix));
     } catch (_) {
       try {
@@ -588,6 +617,7 @@ class MobileLanHttp extends http.BaseClient {
         // The player may have disconnected after an intentional range seek.
       }
     } finally {
+      if (trace != null) trace.relayStatus = reply.statusCode;
       try {
         await reply.close();
       } catch (_) {}

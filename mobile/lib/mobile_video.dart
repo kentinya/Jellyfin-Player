@@ -1399,8 +1399,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _openCurrentFile(MobileVideoSource source,
-      {bool startPaused = false, Duration? resumeAt}) async {
-    final media = await MobileLanMedia.resolveVideo(widget.api, source.url);
+      {bool startPaused = false, Duration? resumeAt,
+       MobileLanReadTrace? lanTrace}) async {
+    final media = await MobileLanMedia.resolveVideo(widget.api, source.url,
+        trace: lanTrace);
     if (!mounted || _leaving) return;
     if (_playback.native case final native?) {
       if (media.relay) await protectLanMpv(native, hls: media.hls);
@@ -2123,13 +2125,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     );
     _dolbyQuality = quality;
     _source = source;
+    final lanTrace = source.url.scheme == 'http' &&
+        source.delivery == VideoDelivery.directPlay ? MobileLanReadTrace() : null;
     final ready = await quality.start(base, {
       if (applyFilters)
         for (final option in MobilePicturePreset.balanced.options.entries)
           option.key.option: option.value,
     }, () async {
       final restore = !_episodeTracks.empty || _explicitAudio != null;
-      _openingFile = _openCurrentFile(source, startPaused: restore);
+      _openingFile = _openCurrentFile(source, startPaused: restore, lanTrace: lanTrace);
       await _openingFile!.timeout(const Duration(seconds: 9));
       if (restore && _nativeCurrent) {
         await _restoreEpisodeTracks();
@@ -2156,6 +2160,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _qualityStartupFailure = _nativeNetworkFailure
         ? '画质处理无法读取当前片源。未自动切换。'
         : '${quality.failure}。未自动切换。';
+    if (lanTrace != null) {
+      _qualityStartupFailure = '$_qualityStartupFailure\n${lanTrace.summary}';
+    }
     final detached = await quality.close();
     if (!mounted || _leaving) return false;
     _source = original;

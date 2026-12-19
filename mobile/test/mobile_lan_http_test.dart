@@ -260,7 +260,12 @@ void main() {
           throwsA(isA<http.ClientException>()));
 
       final video = base.replace(path: '/jf/video');
-      final relay = policy.relay(video, api.mediaHeaders, image: false);
+      final trace = MobileLanReadTrace();
+      final relay = policy.relay(video, api.mediaHeaders, image: false, trace: trace);
+      final other = MobileLanReadTrace();
+      expect(policy.relay(video, api.mediaHeaders, image: false, trace: other),
+          isNot(relay));
+      expect(trace.requests, 0);
       expect(relay.host, '127.0.0.1');
       expect(relay.toString(), isNot(contains('local-only')));
       final get = await reader.getUrl(relay);
@@ -272,6 +277,11 @@ void main() {
       expect(response.headers.value(HttpHeaders.contentRangeHeader),
           'bytes 4-6/7');
       expect(await response.expand((x) => x).toList(), [4, 5, 6]);
+      expect(trace.requests, 1);
+      expect(trace.upstreamStatus, 206);
+      expect(trace.relayStatus, 206);
+      expect(trace.bytes, 3);
+      expect(other.requests, 0);
       expect(received.last.$2, contains('local-only'));
       expect(received.last.$2, isNot(contains('untrusted-loopback-value')));
       expect(received.last.$3, 'bytes=4-6');

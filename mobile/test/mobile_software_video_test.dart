@@ -106,6 +106,41 @@ JellyfinApi _api(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('manual software has no size veto and no server conversion', () async {
+    final request = <Map<String, dynamic>>[];
+    final track = stream(width: 3840, height: 2160, fps: 60);
+    expect(software().allows(MediaTrackInfo.fromJson(track)), isFalse);
+    final result = await negotiateMobileSource(
+      _api(track, request), _movie,
+      software: software(),
+      manualSoftware: true,
+      mediaSourceId: 'one',
+      resumeAt: const Duration(seconds: 90),
+      capabilities: const _Hardware(),
+      extraVideo: const _Hardware(),
+    );
+    expect(result.softwareDecode, isTrue);
+    expect(result.delivery, VideoDelivery.directPlay);
+    expect(result.resume, const Duration(seconds: 90));
+    expect(request.single['EnableTranscoding'], isFalse);
+  });
+
+  test('manual 4K HDR software chooses a declared HDR10 base for SDR', () async {
+    final request = <Map<String, dynamic>>[];
+    final source = await negotiateMobileSource(
+      _api(stream(width: 3840, height: 2160, range: 'HDR10'), request),
+      _movie,
+      software: software(),
+      manualSoftware: true,
+      allowLocalHdrToneMap: true,
+      capabilities: const _Hardware(),
+      extraVideo: const _Hardware(),
+    );
+    expect(source.softwareDecode, isTrue);
+    expect(source.hdrRoute?.toneMapToSdr, isTrue);
+    expect(request.single['EnableTranscoding'], isFalse);
+  });
+
   test('real mpv driver names exclude hardware wrappers and unknown codecs',
       () {
     final caps = software();

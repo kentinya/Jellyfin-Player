@@ -35,6 +35,7 @@ class MobileVideoChrome extends StatefulWidget {
     this.loadPreview,
     this.secondaryText,
     this.playbackStatus,
+    this.decoderPicker,
     this.hideAfter = const Duration(seconds: 4),
   });
 
@@ -51,7 +52,7 @@ class MobileVideoChrome extends StatefulWidget {
   final Future<TrickplayPreviewSource?> Function()? loadPreview;
   final Duration hideAfter;
   final ValueListenable<String>? secondaryText;
-  final Widget? playbackStatus;
+  final Widget? playbackStatus, decoderPicker;
 
   @override
   State<MobileVideoChrome> createState() => _MobileVideoChromeState();
@@ -348,6 +349,12 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                             right: r,
                             child: _header(),
                           ),
+                          if (widget.decoderPicker case final picker?)
+                            Positioned(
+                              left: l + 4,
+                              bottom: bottom + (widget.ready ? 83 : 12),
+                              child: picker,
+                            ),
                           if (widget.ready) ...[
                             if (widget.playbackStatus == null)
                               Positioned(

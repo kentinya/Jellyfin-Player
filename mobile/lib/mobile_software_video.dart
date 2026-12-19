@@ -16,12 +16,17 @@ class MobileSoftwareVideo {
     required int totalBytes,
     required bool lowRam,
   }) : codecs = cores < 4 || totalBytes < 3072 * 1024 * 1024 || lowRam
-            ? const {}
-            : _parse(raw);
+           ? const {}
+           : _parse(raw);
+
+  MobileSoftwareVideo._manual(this.codecs);
+
+  bool acceptsManual(MediaTrackInfo track) => codecs.contains(codec(track));
 
   final Set<String> codecs;
-  static const _channel =
-      MethodChannel('app.jellyfincinema/android_video_capabilities');
+  static const _channel = MethodChannel(
+    'app.jellyfincinema/android_video_capabilities',
+  );
   static const _softwareNames = {
     'h264': {'h264'},
     'hevc': {'hevc'},
@@ -47,10 +52,22 @@ class MobileSoftwareVideo {
     }
   }
 
-  static Future<MobileSoftwareVideo> probe(Player player) async {
+  static Future<MobileSoftwareVideo> probe(
+    Player player, {
+    bool manual = false,
+  }) async {
     final native = player.platform;
     if (native is! NativePlayer) return const MobileSoftwareVideo.disabled();
     try {
+      if (manual) {
+        return MobileSoftwareVideo._manual(
+          _parse(
+            await native
+                .getProperty('decoder-list')
+                .timeout(const Duration(milliseconds: 850)),
+          ),
+        );
+      }
       final (info, list) = await (
         _channel
             .invokeMapMethod<String, Object?>('videoMemorySnapshot')
@@ -84,8 +101,9 @@ class MobileSoftwareVideo {
   }
 
   static bool ordinarySdr(MediaTrackInfo track) {
-    final range =
-        (track.videoRangeType ?? track.videoRange)?.trim().toLowerCase();
+    final range = (track.videoRangeType ?? track.videoRange)
+        ?.trim()
+        .toLowerCase();
     return range == 'sdr' &&
         !track.isHdr &&
         (track.rpuPresentFlag ?? 0) <= 0 &&
@@ -96,10 +114,10 @@ class MobileSoftwareVideo {
   Set<String> get hevcProfiles =>
       codecs.contains('hevc') ? const {'main', 'main 10'} : const {};
   Set<String> get extraModes => {
-        if (codecs.contains('vp8')) 'vp8',
-        if (codecs.contains('vp9')) ...['vp9-8', 'vp9-10'],
-        if (codecs.contains('av1')) ...['av1-8', 'av1-10'],
-      };
+    if (codecs.contains('vp8')) 'vp8',
+    if (codecs.contains('vp9')) ...['vp9-8', 'vp9-10'],
+    if (codecs.contains('av1')) ...['av1-8', 'av1-10'],
+  };
   Set<String> get legacy => codecs.intersection(const {'mpeg2video', 'mpeg4'});
 
   bool allows(MediaTrackInfo track) {

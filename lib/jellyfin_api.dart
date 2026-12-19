@@ -847,6 +847,7 @@ class JellyfinApi {
       Map<String, Object?>? deviceProfile, String? mediaSourceId,
       int? audioStreamIndex, int? subtitleStreamIndex,
       bool serverPathOnly = false, bool preferDirectWithEmbeddedPgs = false,
+      void Function(List<PlaybackPlan>)? onSourceMetadata,
       Future<Map<String, Object?>?> Function(List<MediaTrackInfo>)? scopedOriginalProfile}) async {
     if ((audioStreamIndex != null || subtitleStreamIndex != null) &&
         (mediaSourceId == null || mediaSourceId.isEmpty)) {
@@ -960,6 +961,26 @@ class JellyfinApi {
       },
     );
     final errorCode = result['ErrorCode']?.toString();
+    if (onSourceMetadata != null &&
+        (errorCode == null || errorCode.isEmpty || errorCode == 'NoCompatibleStream')) {
+      final raw = (result['MediaSources'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>();
+      // Metadata only: never expose an unapproved, constructed or transcode URL.
+      onSourceMetadata([
+        for (final entry in raw)
+          if (entry['Id'] is String && (entry['Id'] as String).isNotEmpty &&
+              (mediaSourceId == null || entry['Id'] == mediaSourceId))
+            PlaybackPlan(
+              item: item,
+              mediaSourceId: entry['Id'] as String,
+              container: entry['Container']?.toString(),
+              tracks: (entry['MediaStreams'] as List<dynamic>? ?? [])
+                  .whereType<Map<String, dynamic>>()
+                  .map(MediaTrackInfo.fromJson)
+                  .toList(growable: false),
+            ),
+      ]);
+    }
     if (errorCode != null && errorCode.isNotEmpty) {
       if (directPlayOnly && errorCode == 'NoCompatibleStream') {
         throw const JellyfinNoPlaybackPath(noDirectSource);

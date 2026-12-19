@@ -32,6 +32,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.text.TextOutput
@@ -80,6 +81,8 @@ private class DolbyMediaSurface(
     private var expectedProfile: Int? = null
     @Volatile private var strictSurface = false
     @Volatile private var processingSdr = false
+    private var expectServerSdr = false
+    private var serverDeclaredSdr = false
     @Volatile private var pqBridge: SdrPqBridge? = null
     private var pqHolderCallback: SurfaceHolder.Callback? = null
     private var pqShown = false
@@ -288,6 +291,10 @@ private class DolbyMediaSurface(
                 decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
             ) {
                 inputMime = format.sampleMimeType
+                if (expectServerSdr) {
+                    serverDeclaredSdr = format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_SDR ||
+                        format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_GAMMA_2_2
+                }
                 if (processingSdr) {
                     val color = format.colorInfo
                     sdrInputExplicitlyTagged = color != null &&
@@ -411,11 +418,14 @@ private class DolbyMediaSurface(
                         val raw = call.argument<String>("uri") ?: error("No URI")
                         val url = Uri.parse(raw)
                         val relay = call.argument<Boolean>("lanRelay") == true
+                        val serverSdr = call.argument<Boolean>("expectServerSdr") == true
                         if (relay) {
                             require(url.scheme == "http" && url.host == "127.0.0.1" &&
                                 url.port in 1..65535 && url.userInfo == null &&
                                 url.encodedQuery == null && url.fragment == null &&
-                                Regex("^/media/[a-f0-9]{48}$").matches(url.encodedPath.orEmpty()))
+                                (if (serverSdr) Regex("^/media/[a-f0-9]{48}[.]m3u8$")
+                                 else Regex("^/media/[a-f0-9]{48}$"))
+                                    .matches(url.encodedPath.orEmpty()))
                         } else {
                             require(url.scheme == "https" && !url.host.isNullOrEmpty() &&
                                 url.userInfo == null)
@@ -423,6 +433,9 @@ private class DolbyMediaSurface(
                         closePq()
                         strictSurface = call.argument<Boolean>("strictSurface") == true
                         processingSdr = strictSurface && call.argument<Boolean>("sdrToHdr") == true
+                        require(!serverSdr || (strictSurface && !processingSdr))
+                        expectServerSdr = serverSdr
+                        serverDeclaredSdr = false
                         pqFailed = false
                         pqShown = false
                         sdrInputExplicitlyTagged = false
@@ -482,8 +495,12 @@ private class DolbyMediaSurface(
                         val start = call.argument<Number>("start")?.toLong() ?: 0L
                         val play = call.argument<Boolean>("play") == true
                         val startPlayer = {
-                            player.setMediaSource(ProgressiveMediaSource.Factory(upstream)
-                                .createMediaSource(media), start)
+                            val mediaSource = if (expectServerSdr) {
+                                HlsMediaSource.Factory(upstream).createMediaSource(media)
+                            } else {
+                                ProgressiveMediaSource.Factory(upstream).createMediaSource(media)
+                            }
+                            player.setMediaSource(mediaSource, start)
                             player.prepare()
                             player.playWhenReady = play
                         }
@@ -922,6 +939,9 @@ private class DolbyMediaSurface(
             "hdr10Base" to shownHdr10Base,
             "surfaceReady" to (strictSurface &&
                 (if (processingSdr) pqShown else firstFrame) &&
+                (!expectServerSdr || (inputMime == MimeTypes.VIDEO_H264 &&
+                    (frameOutputTransfer == MediaFormat.COLOR_TRANSFER_SDR_VIDEO ||
+                        (frameOutputTransfer == null && serverDeclaredSdr)))) &&
                 player.videoSize.width > 0 && player.videoSize.height > 0),
             "videoCodec" to inputMime,
             "outputTransfer" to if (processingSdr) {

@@ -8,6 +8,7 @@ import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_advanced_audio.dart';
 import 'mobile_catalog.dart';
+import 'mobile_decoder_choice.dart';
 import 'mobile_home.dart';
 import 'mobile_lan_http.dart';
 
@@ -843,10 +844,16 @@ class _LibraryState extends State<_Library> {
         var target = item;
         var episodeTracks = const MobileEpisodeTracks();
         var continueFullscreen = !hdr10Trial;
+        var decoder = MobileDecoderChoice.hardware;
+        Duration? decoderResume;
+        String? decoderMediaSource;
         while (mounted && navigator.mounted) {
           final playing = target;
           final inheritedTracks = episodeTracks;
           final resumeFullscreen = continueFullscreen;
+          final playingDecoder = decoder;
+          final playingResume = decoderResume;
+          final playingSource = decoderMediaSource;
           final exit = await navigator.push<MobilePlaybackExitResult>(
             MaterialPageRoute(
               builder: (context) =>
@@ -856,6 +863,9 @@ class _LibraryState extends State<_Library> {
                     item: playing,
                     sourceMode: MobileSourceMode.originalOnly,
                     videoOutput: videoOutput,
+                    decoderChoice: playingDecoder,
+                    decoderResume: playingResume,
+                    decoderMediaSourceId: playingSource,
                     highBitrateCache: highCache,
                     audioOutput: audioOutput,
                     hdr10Trial: hdr10Trial,
@@ -865,11 +875,26 @@ class _LibraryState extends State<_Library> {
                   ),
             ),
           );
+          if (exit?.decoderChoice case final choice? when !hdr10Trial) {
+            final change = exit!;
+            await change.synchronized.timeout(MobilePlaybackExit.gracePeriod,
+                onTimeout: () {});
+            if (!mounted || !navigator.mounted) break;
+            decoder = choice;
+            decoderResume = change.resumeAt;
+            decoderMediaSource = change.mediaSourceId;
+            episodeTracks = change.episodeTracks ?? const MobileEpisodeTracks();
+            continueFullscreen = change.continueFullscreen;
+            continue;
+          }
           final next = exit?.next;
           if (!hdr10Trial && next != null && next.id != playing.id) {
             episodeTracks = exit?.episodeTracks ?? const MobileEpisodeTracks();
             continueFullscreen = exit?.continueFullscreen == true;
             target = next;
+            decoder = MobileDecoderChoice.hardware;
+            decoderResume = null;
+            decoderMediaSource = null;
             continue;
           }
           await presentation?.release();

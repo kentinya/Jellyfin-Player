@@ -34,183 +34,182 @@ Map<String, Object?> androidSourceProfile(
   Set<String> av1HdrRanges = const {},
   Set<String> vp9HdrRanges = const {},
   Set<String> legacyCodecs = const {},
-}) =>
+}) => {
+  'Name':
+      allowHdr10 ||
+          extendedHdrRanges.isNotEmpty ||
+          av1HdrRanges.isNotEmpty ||
+          vp9HdrRanges.isNotEmpty
+      ? 'Jellyfin Cinema Android · HDR10'
+      : 'Jellyfin Cinema Android · SDR',
+  // Jellyfin defaults both omitted fields to 8 Mbps, which can turn
+  // an otherwise compatible 4K original into an unnecessary transcode.
+  // Match the desktop profile for originals; keep the smooth preset
+  // and Jellyfin's own per-user/remote limits intact.
+  'MaxStreamingBitrate': mode.maxStreamingBitrate ?? 200000000,
+  'MaxStaticBitrate': mode.maxStreamingBitrate ?? 200000000,
+  'DirectPlayProfiles': [
+    for (final container in ['mkv', 'mp4,m4v', 'mov'])
+      {
+        'Type': 'Video',
+        'Container': container,
+        'VideoCodec': [
+          'h264',
+          if (hevcProfiles.isNotEmpty) 'hevc',
+          if (container == 'mkv') ...legacyCodecs,
+          if (container == 'mp4,m4v' && legacyCodecs.contains('mpeg4')) 'mpeg4',
+          if (container == 'mkv' && extraVideoModes.contains('vp8')) 'vp8',
+          if (container == 'mkv' && _vp9Modes(extraVideoModes).isNotEmpty)
+            'vp9',
+          if (container != 'mov' && _av1Modes(extraVideoModes).isNotEmpty)
+            'av1',
+        ].join(','),
+        'AudioCodec': audio.jellyfinCodecs(container),
+      },
+    if (extraVideoModes.isNotEmpty &&
+        audio.codecs.any((codec) => codec == 'opus' || codec == 'vorbis'))
+      {
+        'Type': 'Video',
+        'Container': 'webm',
+        'VideoCodec': [
+          if (extraVideoModes.contains('vp8')) 'vp8',
+          if (_vp9Modes(extraVideoModes).isNotEmpty) 'vp9',
+          if (_av1Modes(extraVideoModes).isNotEmpty) 'av1',
+        ].join(','),
+        'AudioCodec': audio.codecs
+            .where((codec) => codec == 'opus' || codec == 'vorbis')
+            .join(','),
+      },
+  ],
+  'CodecProfiles': [
     {
-      'Name': allowHdr10 ||
-              extendedHdrRanges.isNotEmpty ||
-              av1HdrRanges.isNotEmpty ||
-              vp9HdrRanges.isNotEmpty
-          ? 'Jellyfin Cinema Android · HDR10'
-          : 'Jellyfin Cinema Android · SDR',
-      // Jellyfin defaults both omitted fields to 8 Mbps, which can turn
-      // an otherwise compatible 4K original into an unnecessary transcode.
-      // Match the desktop profile for originals; keep the smooth preset
-      // and Jellyfin's own per-user/remote limits intact.
-      'MaxStreamingBitrate': mode.maxStreamingBitrate ?? 200000000,
-      'MaxStaticBitrate': mode.maxStreamingBitrate ?? 200000000,
-      'DirectPlayProfiles': [
-        for (final container in ['mkv', 'mp4,m4v', 'mov'])
+      'Type': 'Video',
+      'Codec': 'h264',
+      'Conditions': const [_sdrCondition],
+    },
+    if (hevcProfiles.isNotEmpty)
+      {
+        'Type': 'Video',
+        'Codec': 'hevc',
+        'Conditions': [
+          if (allowHdr10 || extendedHdrRanges.isNotEmpty)
+            {
+              'Condition': 'EqualsAny',
+              'Property': 'VideoRangeType',
+              'Value': [
+                'SDR',
+                if (allowHdr10) 'HDR10',
+                ...extendedHdrRanges,
+              ].join('|'),
+              'IsRequired': true,
+            }
+          else
+            _sdrCondition,
+          {
+            'Condition': 'EqualsAny',
+            'Property': 'VideoProfile',
+            'Value': [
+              ...hevcProfiles,
+              if (hevcProfiles.contains('main 10')) 'main10',
+            ].join('|'),
+            'IsRequired': true,
+          },
+        ],
+      },
+    if (extraVideoModes.contains('vp8'))
+      {
+        'Type': 'Video',
+        'Codec': 'vp8',
+        'Conditions': const [_sdrCondition],
+      },
+    if (_vp9Modes(extraVideoModes).isNotEmpty)
+      {
+        'Type': 'Video',
+        'Codec': 'vp9',
+        'Conditions': [
+          _rangeCondition(vp9HdrRanges),
+          {
+            'Condition': 'EqualsAny',
+            'Property': 'VideoProfile',
+            'Value': _vp9Modes(extraVideoModes).join('|'),
+            'IsRequired': true,
+          },
+        ],
+      },
+    for (final codec in legacyCodecs)
+      {
+        'Type': 'Video',
+        'Codec': codec,
+        'Conditions': const [_sdrCondition],
+      },
+    if (_av1Modes(extraVideoModes).isNotEmpty)
+      {
+        'Type': 'Video',
+        'Codec': 'av1',
+        'Conditions': [
+          _rangeCondition(av1HdrRanges),
+          {
+            'Condition': 'Equals',
+            'Property': 'VideoProfile',
+            'Value': 'main',
+            'IsRequired': true,
+          },
+          {
+            'Condition': _av1Modes(extraVideoModes).length == 1
+                ? 'Equals'
+                : 'LessThanEqual',
+            'Property': 'VideoBitDepth',
+            'Value': _av1Modes(extraVideoModes).last,
+            'IsRequired': true,
+          },
+        ],
+      },
+  ],
+  'TranscodingProfiles': mode.directPlayOnly
+      ? const <Object>[]
+      : [
           {
             'Type': 'Video',
-            'Container': container,
-            'VideoCodec': [
-              'h264',
-              if (hevcProfiles.isNotEmpty) 'hevc',
-              if (container == 'mkv') ...legacyCodecs,
-              if (container == 'mp4,m4v' && legacyCodecs.contains('mpeg4'))
-                'mpeg4',
-              if (container == 'mkv' && extraVideoModes.contains('vp8')) 'vp8',
-              if (container == 'mkv' && _vp9Modes(extraVideoModes).isNotEmpty)
-                'vp9',
-              if (container != 'mov' && _av1Modes(extraVideoModes).isNotEmpty)
-                'av1',
-            ].join(','),
-            'AudioCodec': audio.jellyfinCodecs(container),
+            'Container': 'ts',
+            'Protocol': 'hls',
+            // Jellyfin may keep a compatible HEVC stream when only the
+            // audio must change. This is permission, not proof of copy.
+            'VideoCodec':
+                preserveHevcForAudioFallback && hevcProfiles.isNotEmpty
+                ? 'h264,hevc'
+                : 'h264',
+            'AudioCodec': 'aac',
+            'MaxAudioChannels': '2',
+            'Context': 'Streaming',
           },
-        if (extraVideoModes.isNotEmpty &&
-            audio.codecs.any((codec) => codec == 'opus' || codec == 'vorbis'))
-          {
-            'Type': 'Video',
-            'Container': 'webm',
-            'VideoCodec': [
-              if (extraVideoModes.contains('vp8')) 'vp8',
-              if (_vp9Modes(extraVideoModes).isNotEmpty) 'vp9',
-              if (_av1Modes(extraVideoModes).isNotEmpty) 'av1',
-            ].join(','),
-            'AudioCodec': audio.codecs
-                .where((codec) => codec == 'opus' || codec == 'vorbis')
-                .join(','),
-          },
-      ],
-      'CodecProfiles': [
-        {
-          'Type': 'Video',
-          'Codec': 'h264',
-          'Conditions': const [_sdrCondition],
-        },
-        if (hevcProfiles.isNotEmpty)
-          {
-            'Type': 'Video',
-            'Codec': 'hevc',
-            'Conditions': [
-              if (allowHdr10 || extendedHdrRanges.isNotEmpty)
-                {
-                  'Condition': 'EqualsAny',
-                  'Property': 'VideoRangeType',
-                  'Value': [
-                    'SDR',
-                    if (allowHdr10) 'HDR10',
-                    ...extendedHdrRanges,
-                  ].join('|'),
-                  'IsRequired': true,
-                }
-              else
-                _sdrCondition,
-              {
-                'Condition': 'EqualsAny',
-                'Property': 'VideoProfile',
-                'Value': [
-                  ...hevcProfiles,
-                  if (hevcProfiles.contains('main 10')) 'main10',
-                ].join('|'),
-                'IsRequired': true,
-              },
-            ],
-          },
-        if (extraVideoModes.contains('vp8'))
-          {
-            'Type': 'Video',
-            'Codec': 'vp8',
-            'Conditions': const [_sdrCondition]
-          },
-        if (_vp9Modes(extraVideoModes).isNotEmpty)
-          {
-            'Type': 'Video',
-            'Codec': 'vp9',
-            'Conditions': [
-              _rangeCondition(vp9HdrRanges),
-              {
-                'Condition': 'EqualsAny',
-                'Property': 'VideoProfile',
-                'Value': _vp9Modes(extraVideoModes).join('|'),
-                'IsRequired': true
-              },
-            ],
-          },
-        for (final codec in legacyCodecs)
-          {
-            'Type': 'Video',
-            'Codec': codec,
-            'Conditions': const [_sdrCondition],
-          },
-        if (_av1Modes(extraVideoModes).isNotEmpty)
-          {
-            'Type': 'Video',
-            'Codec': 'av1',
-            'Conditions': [
-              _rangeCondition(av1HdrRanges),
-              {
-                'Condition': 'Equals',
-                'Property': 'VideoProfile',
-                'Value': 'main',
-                'IsRequired': true
-              },
-              {
-                'Condition': _av1Modes(extraVideoModes).length == 1
-                    ? 'Equals'
-                    : 'LessThanEqual',
-                'Property': 'VideoBitDepth',
-                'Value': _av1Modes(extraVideoModes).last,
-                'IsRequired': true
-              },
-            ],
-          },
-      ],
-      'TranscodingProfiles': mode.directPlayOnly
-          ? const <Object>[]
-          : [
-              {
-                'Type': 'Video',
-                'Container': 'ts',
-                'Protocol': 'hls',
-                // Jellyfin may keep a compatible HEVC stream when only the
-                // audio must change. This is permission, not proof of copy.
-                'VideoCodec':
-                    preserveHevcForAudioFallback && hevcProfiles.isNotEmpty
-                        ? 'h264,hevc'
-                        : 'h264',
-                'AudioCodec': 'aac',
-                'MaxAudioChannels': '2',
-                'Context': 'Streaming',
-              },
-            ],
-      'SubtitleProfiles': const [
-        {'Format': 'mov_text', 'Method': 'Embed'},
-        {'Format': 'srt', 'Method': 'External'},
-        {'Format': 'subrip', 'Method': 'External'},
-        {'Format': 'vtt', 'Method': 'External'},
-        {'Format': 'webvtt', 'Method': 'External'},
-        {'Format': 'srt', 'Method': 'Embed'},
-        {'Format': 'subrip', 'Method': 'Embed'},
-        {'Format': 'ass', 'Method': 'Embed'},
-        {'Format': 'ssa', 'Method': 'Embed'},
-        // The bundled libmpv decodes embedded PGS; the native HDR surface
-        // already routes image subtitles to the Flutter texture renderer.
-        {'Format': 'pgs', 'Method': 'Embed'},
-        {'Format': 'pgssub', 'Method': 'Embed'},
-        {'Format': 'hdmv_pgs_subtitle', 'Method': 'Embed'},
-      ],
-    };
+        ],
+  'SubtitleProfiles': const [
+    {'Format': 'mov_text', 'Method': 'Embed'},
+    {'Format': 'srt', 'Method': 'External'},
+    {'Format': 'subrip', 'Method': 'External'},
+    {'Format': 'vtt', 'Method': 'External'},
+    {'Format': 'webvtt', 'Method': 'External'},
+    {'Format': 'srt', 'Method': 'Embed'},
+    {'Format': 'subrip', 'Method': 'Embed'},
+    {'Format': 'ass', 'Method': 'Embed'},
+    {'Format': 'ssa', 'Method': 'Embed'},
+    // The bundled libmpv decodes embedded PGS; the native HDR surface
+    // already routes image subtitles to the Flutter texture renderer.
+    {'Format': 'pgs', 'Method': 'Embed'},
+    {'Format': 'pgssub', 'Method': 'Embed'},
+    {'Format': 'hdmv_pgs_subtitle', 'Method': 'Embed'},
+  ],
+};
 
 List<String> _vp9Modes(Set<String> modes) => [
-      if (modes.contains('vp9-8')) ...['profile 0', '0'],
-      if (modes.contains('vp9-10')) ...['profile 2', '2'],
-    ];
+  if (modes.contains('vp9-8')) ...['profile 0', '0'],
+  if (modes.contains('vp9-10')) ...['profile 2', '2'],
+];
 
 List<String> _av1Modes(Set<String> modes) => [
-      if (modes.contains('av1-8')) '8',
-      if (modes.contains('av1-10')) '10',
-    ];
+  if (modes.contains('av1-8')) '8',
+  if (modes.contains('av1-10')) '10',
+];
 
 Map<String, Object> _rangeCondition(Set<String> extra) => extra.isEmpty
     ? _sdrCondition
@@ -228,8 +227,10 @@ const _sdrCondition = {
 };
 
 Map<String, Object?> androidHdr10TrialProfile(MobileAudioCapabilities audio) {
-  final base =
-      androidSourceProfile(MobileSourceMode.originalOnly, audio: audio);
+  final base = androidSourceProfile(
+    MobileSourceMode.originalOnly,
+    audio: audio,
+  );
   return {
     ...base,
     'Name': 'Jellyfin Cinema Android · HDR10 direct source trial',
@@ -251,19 +252,19 @@ Map<String, Object?> androidHdr10TrialProfile(MobileAudioCapabilities audio) {
             'Condition': 'Equals',
             'Property': 'VideoRangeType',
             'Value': 'HDR10',
-            'IsRequired': true
+            'IsRequired': true,
           },
           {
             'Condition': 'EqualsAny',
             'Property': 'VideoProfile',
             'Value': 'main 10|main10',
-            'IsRequired': true
+            'IsRequired': true,
           },
           {
             'Condition': 'Equals',
             'Property': 'VideoBitDepth',
             'Value': '10',
-            'IsRequired': true
+            'IsRequired': true,
           },
         ],
       },
@@ -325,13 +326,15 @@ Future<MobileVideoSource> negotiateMobileHdr10Trial(
       sourceCount: plans.length,
     );
   }
-  throw JellyfinApiException(!hasHdr10
-      ? 'HDR10 试播：没有可确认的 HEVC Main 10 静态 HDR10 版本。杜比视界、HDR10+ 和 HLG 不在本次试播范围。'
-      : !hasDirect
-          ? 'HDR10 试播：Jellyfin 没有提供可直接播放的原片，未请求转码。'
-          : audioRejected
-              ? 'HDR10 试播：没有可确认能直放且音轨兼容的版本，未请求转码。'
-              : 'HDR10 试播：未确认本机硬解支持这段视频的尺寸、帧率或编码规格。');
+  throw JellyfinApiException(
+    !hasHdr10
+        ? 'HDR10 试播：没有可确认的 HEVC Main 10 静态 HDR10 版本。杜比视界、HDR10+ 和 HLG 不在本次试播范围。'
+        : !hasDirect
+        ? 'HDR10 试播：Jellyfin 没有提供可直接播放的原片，未请求转码。'
+        : audioRejected
+        ? 'HDR10 试播：没有可确认能直放且音轨兼容的版本，未请求转码。'
+        : 'HDR10 试播：未确认本机硬解支持这段视频的尺寸、帧率或编码规格。',
+  );
 }
 
 class MobileVideoSource {
@@ -373,6 +376,10 @@ class MobileVideoSource {
       (enginePosition < Duration.zero ? Duration.zero : enginePosition);
 }
 
+class MobileHdrOriginalUnsupported extends JellyfinApiException {
+  const MobileHdrOriginalUnsupported(super.message);
+}
+
 Future<MobileVideoSource> negotiateMobileSource(
   JellyfinApi api,
   JellyfinItem item, {
@@ -384,14 +391,20 @@ Future<MobileVideoSource> negotiateMobileSource(
   bool allowMedia3TrueHd = false,
   bool allowLocalHdrToneMap = false,
   bool sdrCompatibilityOnly = false,
+  bool manualSoftware = false,
+  String? mediaSourceId,
+  Duration? resumeAt,
+  void Function(List<PlaybackPlan>)? onSourceMetadata,
   MobileSoftwareVideo software = const MobileSoftwareVideo.disabled(),
   MobileVideoCapabilities capabilities = const AndroidVideoCapabilities(),
   MobileExtraVideoCapabilities extraVideo =
       const AndroidExtraVideoCapabilities(),
   MobileAudioCapabilities audio = const MobileAudioCapabilities.baseline(),
 }) async {
-  final videoCaps =
-      await (capabilities.hevcProfiles(), extraVideo.modes()).wait;
+  final videoCaps = await (
+    capabilities.hevcProfiles(),
+    extraVideo.modes(),
+  ).wait;
   final (profiles, extraModes) = videoCaps;
   final local = mode == MobileSourceMode.smooth
       ? const MobileSoftwareVideo.disabled()
@@ -399,29 +412,42 @@ Future<MobileVideoSource> negotiateMobileSource(
   final softwareSources = <String>{};
   // Do not change the low-bandwidth preset. An HDR bitstream requiring
   // conversion stays on the established compatibility profile.
-  final canProbeHevc = !sdrCompatibilityOnly &&
+  final canProbeHevc =
+      !sdrCompatibilityOnly &&
       mode != MobileSourceMode.smooth &&
-      profiles.isNotEmpty;
-  final canProbeHdr10 = canProbeHevc && profiles.contains('main 10');
-  final canProbeAv1 = !sdrCompatibilityOnly &&
+      (profiles.isNotEmpty ||
+          (manualSoftware && local.codecs.contains('hevc')));
+  final canProbeHdr10 =
+      canProbeHevc &&
+      (profiles.contains('main 10') ||
+          (manualSoftware && local.codecs.contains('hevc')));
+  final canProbeAv1 =
+      !sdrCompatibilityOnly &&
       mode != MobileSourceMode.smooth &&
-      extraModes.any((value) => const {
-            'av1-10',
-            'av1-hdr10',
-            'av1-hdr10plus',
-            'av1-hlg'
-          }.contains(value));
-  final canProbeVp9 = !sdrCompatibilityOnly &&
+      ((manualSoftware && local.codecs.contains('av1')) ||
+          extraModes.any(
+            (value) => const {
+              'av1-10',
+              'av1-hdr10',
+              'av1-hdr10plus',
+              'av1-hlg',
+            }.contains(value),
+          ));
+  final canProbeVp9 =
+      !sdrCompatibilityOnly &&
       mode != MobileSourceMode.smooth &&
-      extraModes.any(
-          (value) => const {'vp9-10', 'vp9-hdr10', 'vp9-hlg'}.contains(value));
+      ((manualSoftware && local.codecs.contains('vp9')) ||
+          extraModes.any(
+            (value) => const {'vp9-10', 'vp9-hdr10', 'vp9-hlg'}.contains(value),
+          ));
   final (advertiseHdr10, displays) = await (
     canProbeHdr10 ? hdr10.displaySupportsHdr10() : Future.value(false),
     canProbeHevc || canProbeAv1 || canProbeVp9
         ? extendedHdr.displayTypes()
         : Future.value(const <int>{}),
   ).wait;
-  final localToneMap = allowLocalHdrToneMap &&
+  final localToneMap =
+      allowLocalHdrToneMap &&
       !sdrCompatibilityOnly &&
       mode != MobileSourceMode.smooth;
   final advertisedTypes = {
@@ -440,34 +466,46 @@ Future<MobileVideoSource> negotiateMobileSource(
   final hdrRoutes = <String, MobileHdrRoute>{};
   final pathsForLocalToneMap =
       <String, (MobileHdrSourceKind, MediaTrackInfo, String?)>{};
-  Future<bool> unsupportedVideo(PlaybackPlan plan,
-      {bool rememberSoftware = false}) async {
+  Future<bool> unsupportedVideo(
+    PlaybackPlan plan, {
+    bool rememberSoftware = false,
+  }) async {
     if (plan.isHdr) return !hdrRoutes.containsKey(plan.mediaSourceId);
     final videos = plan.tracks.where((track) => track.type == 'Video').toList();
     for (final track in videos) {
       final name = MobileSoftwareVideo.codec(track);
+      if (manualSoftware) {
+        if (!local.acceptsManual(track)) return true;
+        if (rememberSoftware) softwareSources.add(plan.mediaSourceId);
+        continue;
+      }
       final container = plan.container?.split(',').first.trim().toLowerCase();
       bool hasHardware = true;
       if (isHevcTrack(track)) {
-        hasHardware = profiles.contains(hevcProfile(track)) &&
+        hasHardware =
+            profiles.contains(hevcProfile(track)) &&
             await capabilities.supportsHevc(track);
       }
       final codec = extraVideoCodec(track);
       if (codec != null && !const {'mpeg2video', 'mpeg4'}.contains(codec)) {
-        final supportedContainer = container == null ||
+        final supportedContainer =
+            container == null ||
             container.isEmpty ||
             container == 'mkv' ||
             container == 'webm' ||
             (codec == 'av1' && (container == 'mp4' || container == 'm4v'));
         if (!supportedContainer) return true;
-        hasHardware = extraModes.contains(extraVideoMode(track)) &&
+        hasHardware =
+            extraModes.contains(extraVideoMode(track)) &&
             await extraVideo.supports(track);
       }
       if (const {'mpeg2video', 'mpeg4'}.contains(name)) {
-        final legacyContainer = container == 'mkv' ||
+        final legacyContainer =
+            container == 'mkv' ||
             (name == 'mpeg4' && const {'mp4', 'm4v'}.contains(container));
         if (!legacyContainer) return true;
-        hasHardware = extraModes.contains(extraVideoMode(track)) &&
+        hasHardware =
+            extraModes.contains(extraVideoMode(track)) &&
             await extraVideo.supports(track);
       }
       // High 10 AVC isn't the ordinary 8-bit Android hardware baseline.
@@ -480,7 +518,9 @@ Future<MobileVideoSource> negotiateMobileSource(
     return false;
   }
 
-  final media3TrueHd = allowMedia3TrueHd && canProbeHdr10 &&
+  final media3TrueHd =
+      allowMedia3TrueHd &&
+      canProbeHdr10 &&
       displays.contains(MobileHdrFormat.hdr10.displayType);
   final advertisedAudio = media3TrueHd
       ? MobileAudioCapabilities.fromDecoders({...audio.codecs, 'truehd'})
@@ -499,13 +539,16 @@ Future<MobileVideoSource> negotiateMobileSource(
         audio: advertisedAudio,
         legacyCodecs: {
           ...local.legacy,
-          ...extraModes.intersection(const {'mpeg2video', 'mpeg4'})
+          ...extraModes.intersection(const {'mpeg2video', 'mpeg4'}),
         },
         allowHdr10: advertiseHdr10 || (localToneMap && canProbeHdr10),
         extendedHdrRanges: {
           if (canProbeHevc)
-            ...jellyfinExtendedHdrRanges(advertisedTypes,
-                allowNativeDolby: allowNativeDolby, allowSdrBase: true),
+            ...jellyfinExtendedHdrRanges(
+              advertisedTypes,
+              allowNativeDolby: allowNativeDolby,
+              allowSdrBase: true,
+            ),
           if (scopedDolby81) 'DOVI',
         },
         av1HdrRanges: av1HdrRanges,
@@ -519,9 +562,12 @@ Future<MobileVideoSource> negotiateMobileSource(
       directPlayOnly: mode.directPlayOnly,
       maxStreamingBitrate: mode.maxStreamingBitrate,
       preferDirectWithEmbeddedPgs: mode == MobileSourceMode.originalPreferred,
+      mediaSourceId: mediaSourceId,
+      startAt: resumeAt,
+      onSourceMetadata: onSourceMetadata,
       deviceProfile: originalProfile(),
-      scopedOriginalProfile: canProbeHdr10 &&
-              displays.contains(MobileHdrFormat.hdr10.displayType)
+      scopedOriginalProfile:
+          canProbeHdr10 && displays.contains(MobileHdrFormat.hdr10.displayType)
           ? (tracks) async {
               final videos = tracks.where((track) => track.type == 'Video');
               if (videos.length != 1) return null;
@@ -552,8 +598,9 @@ Future<MobileVideoSource> negotiateMobileSource(
       fallback,
       mode: mode,
       resumeAt: item.resumeAt,
-      unsupportedVideoSources:
-          fallback.map((plan) => plan.mediaSourceId).toSet(),
+      unsupportedVideoSources: fallback
+          .map((plan) => plan.mediaSourceId)
+          .toSet(),
       requireEncodedAudio: true,
     );
   }
@@ -561,8 +608,9 @@ Future<MobileVideoSource> negotiateMobileSource(
   if (canProbeHevc || canProbeAv1 || canProbeVp9) {
     final staticHevc = <String>{};
     for (final plan in plans) {
-      final videos =
-          plan.tracks.where((track) => track.type == 'Video').toList();
+      final videos = plan.tracks
+          .where((track) => track.type == 'Video')
+          .toList();
       final container = plan.container?.split(',').first.trim().toLowerCase();
       if (!plan.isHdr ||
           !plan.supportsDirectPlay ||
@@ -573,10 +621,12 @@ Future<MobileVideoSource> negotiateMobileSource(
       final video = videos.single;
       final codec = mobileHdrCodec(video);
       final allowedContainer = switch (codec) {
-        'hevc' => canProbeHevc &&
-            const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container),
-        'av1' => canProbeAv1 &&
-            const {'mkv', 'webm', 'mp4', 'm4v'}.contains(container),
+        'hevc' =>
+          canProbeHevc &&
+              const {'mkv', 'mp4', 'm4v', 'mov'}.contains(container),
+        'av1' =>
+          canProbeAv1 &&
+              const {'mkv', 'webm', 'mp4', 'm4v'}.contains(container),
         'vp9' => canProbeVp9 && const {'mkv', 'webm'}.contains(container),
         _ => false,
       };
@@ -584,7 +634,10 @@ Future<MobileVideoSource> negotiateMobileSource(
       final kind = hdrSourceKind(video);
       if (kind == null) continue;
       pathsForLocalToneMap[plan.mediaSourceId] = (kind, video, codec);
-      final needsMedia3TrueHd = media3TrueHd &&
+      if (manualSoftware)
+        continue; // Process the compatible base, not native HDR.
+      final needsMedia3TrueHd =
+          media3TrueHd &&
           kind == MobileHdrSourceKind.dv81 &&
           container == 'mkv' &&
           audio.selectedCodec(plan) == 'truehd' &&
@@ -605,11 +658,14 @@ Future<MobileVideoSource> negotiateMobileSource(
         final allowed = codec == 'hevc' && kind == MobileHdrSourceKind.hdr10
             ? advertiseHdr10 && await hdr10.supportsHdr10Video(video)
             : (output == MobileHdrFormat.sdrBase ||
-                    displays.contains(output.displayType)) &&
-                await extendedHdr.supports(output, video);
+                      displays.contains(output.displayType)) &&
+                  await extendedHdr.supports(output, video);
         if (allowed) {
-          hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(kind, output,
-              media3Hdr10Base: needsMedia3TrueHd);
+          hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(
+            kind,
+            output,
+            media3Hdr10Base: needsMedia3TrueHd,
+          );
           if (codec == 'hevc' && kind == MobileHdrSourceKind.hdr10) {
             staticHevc.add(plan.mediaSourceId);
           }
@@ -622,14 +678,18 @@ Future<MobileVideoSource> negotiateMobileSource(
     if (staticHevc.isNotEmpty && !await hdr10.displaySupportsHdr10()) {
       hdrRoutes.removeWhere((id, _) => staticHevc.contains(id));
     }
-    if (hdrRoutes.entries.any((entry) =>
-        !staticHevc.contains(entry.key) &&
-        entry.value.output.displayType != 0)) {
+    if (hdrRoutes.entries.any(
+      (entry) =>
+          !staticHevc.contains(entry.key) &&
+          entry.value.output.displayType != 0,
+    )) {
       final current = await extendedHdr.displayTypes();
-      hdrRoutes.removeWhere((id, route) =>
-          !staticHevc.contains(id) &&
-          route.output.displayType != 0 &&
-          !current.contains(route.output.displayType));
+      hdrRoutes.removeWhere(
+        (id, route) =>
+            !staticHevc.contains(id) &&
+            route.output.displayType != 0 &&
+            !current.contains(route.output.displayType),
+      );
     }
   }
 
@@ -647,15 +707,18 @@ Future<MobileVideoSource> negotiateMobileSource(
       // Some SDR devices expose Main10/Profile 2 but don't advertise an
       // HDR presentation profile. A verified 10-bit decoder may still
       // supply pixels; the actual PQ/HLG readback gates display at startup.
-      final supported = exact ||
+      final supported =
+          exact ||
           (codec == 'hevc' &&
               hevcProfile(video) == 'main 10' &&
               await capabilities.supportsHevc(video)) ||
           (const {'av1', 'vp9'}.contains(codec) &&
               const {'av1-10', 'vp9-10'}.contains(extraVideoMode(video)) &&
               await extraVideo.supports(video));
-      if (supported) {
+      if ((manualSoftware && local.acceptsManual(video)) ||
+          (!manualSoftware && supported)) {
         hdrRoutes[entry.key] = MobileHdrRoute(kind, base, toneMapToSdr: true);
+        if (manualSoftware) softwareSources.add(entry.key);
       }
     }
   }
@@ -680,7 +743,7 @@ Future<MobileVideoSource> negotiateMobileSource(
     selected = selectMobileSource(
       plans,
       mode: mode,
-      resumeAt: item.resumeAt,
+      resumeAt: resumeAt ?? item.resumeAt,
       unsupportedVideoSources: unsupported,
       unsupportedAudioSources: audioUnsupported,
       hdrRoutes: hdrRoutes,
@@ -696,12 +759,16 @@ Future<MobileVideoSource> negotiateMobileSource(
     if (unsupported.isEmpty && audioUnsupported.isEmpty) rethrow;
     if (mode.directPlayOnly) {
       final blockedHdr = plans.any(
-          (plan) => plan.isHdr && !hdrRoutes.containsKey(plan.mediaSourceId));
-      throw JellyfinApiException(blockedHdr
-          ? '强制原画：当前设备未确认支持此 HDR 片源，未请求转码。可换片源，或改用原画优先尝试兼容播放。'
-          : unsupported.isNotEmpty
-              ? '强制原画：本机未确认支持该片源的视频规格。可换一个版本，或选择原画优先尝试兼容流。'
-              : '强制原画：本机不能解码该版本的音轨。可换一个版本，或选择原画优先尝试兼容流。');
+        (plan) => plan.isHdr && !hdrRoutes.containsKey(plan.mediaSourceId),
+      );
+      if (blockedHdr) {
+        throw const MobileHdrOriginalUnsupported('当前 HDR 原片没有受支持的播放路径。');
+      }
+      throw JellyfinApiException(
+        unsupported.isNotEmpty
+            ? '强制原画：本机未确认支持该片源的视频规格。可换一个版本，或选择原画优先尝试兼容流。'
+            : '强制原画：本机不能解码该版本的音轨。可换一个版本，或选择原画优先尝试兼容流。',
+      );
     }
   }
 
@@ -709,7 +776,8 @@ Future<MobileVideoSource> negotiateMobileSource(
   // video transcoding. For HEVC allow preserving video only on a verified
   // SDR capability path; do not make HEVC a blanket transcode target.
   if (audioUnsupported.isNotEmpty) {
-    final preserveHevc = unsupported.isEmpty &&
+    final preserveHevc =
+        unsupported.isEmpty &&
         plans.every((plan) => !plan.isHdr) &&
         plans.any((plan) => plan.tracks.any(isHevcTrack));
     try {
@@ -717,11 +785,13 @@ Future<MobileVideoSource> negotiateMobileSource(
         item,
         allowAudioStreamCopy: false,
         maxStreamingBitrate: mode.maxStreamingBitrate,
-        deviceProfile: androidSourceProfile(mode,
-            hevcProfiles: profiles,
-            extraVideoModes: extraModes,
-            audio: audio,
-            preserveHevcForAudioFallback: preserveHevc),
+        deviceProfile: androidSourceProfile(
+          mode,
+          hevcProfiles: profiles,
+          extraVideoModes: extraModes,
+          audio: audio,
+          preserveHevcForAudioFallback: preserveHevc,
+        ),
       );
       // Re-check fresh metadata if the server offered other editions.
       final rejectedVideo = {...unsupported};
@@ -790,10 +860,12 @@ MobileVideoSource selectMobileSource(
     final canUseStatic =
         cap == null || (bitrate != null && bitrate > 0 && bitrate <= cap);
     final direct = plan.directUrl;
-    final videoUnsupported =
-        unsupportedVideoSources.contains(plan.mediaSourceId);
-    final audioUnsupported =
-        unsupportedAudioSources.contains(plan.mediaSourceId);
+    final videoUnsupported = unsupportedVideoSources.contains(
+      plan.mediaSourceId,
+    );
+    final audioUnsupported = unsupportedAudioSources.contains(
+      plan.mediaSourceId,
+    );
     if (!requireEncodedAudio &&
         !audioUnsupported &&
         !videoUnsupported &&
@@ -822,7 +894,8 @@ MobileVideoSource selectMobileSource(
     final protocol = plan.transcodeProtocol?.trim().toLowerCase();
     final hls =
         protocol == 'hls' || server.path.toLowerCase().endsWith('.m3u8');
-    final progressive = protocol == 'http' ||
+    final progressive =
+        protocol == 'http' ||
         (protocol == null &&
             RegExp(
               r'\.(mp4|ts|mkv)$',
@@ -864,27 +937,33 @@ MobileVideoSource selectMobileSource(
       serverPath: true,
       deliveryReasons: plan.serverDeliveryReasons,
       sourceCount: editions,
-      softwareDecode: (delivery == VideoDelivery.remux ||
+      softwareDecode:
+          (delivery == VideoDelivery.remux ||
               delivery == VideoDelivery.audioTranscode) &&
           softwareSources.contains(plan.mediaSourceId),
     );
   }
   if (best != null) return best;
   if (candidates.isNotEmpty &&
-      candidates.every((plan) =>
-          plan.videoTrack != null &&
-          hdrSourceKind(plan.videoTrack!) == MobileHdrSourceKind.dv5)) {
-    throw JellyfinApiException(mode.directPlayOnly
-        ? '杜比视界 P5 没有 HDR10/HLG 兼容底层，当前内核不能原生直放。切到原画优先可尝试 Jellyfin 色调映射。'
-        : '杜比视界 P5 没有兼容底层，Jellyfin 没有返回可用的转换流。请检查服务器色调映射和转码权限。');
+      candidates.every(
+        (plan) =>
+            plan.videoTrack != null &&
+            hdrSourceKind(plan.videoTrack!) == MobileHdrSourceKind.dv5,
+      )) {
+    throw JellyfinApiException(
+      mode.directPlayOnly
+          ? '杜比视界 P5 没有 HDR10/HLG 兼容底层，当前内核不能原生直放。切到原画优先可尝试 Jellyfin 色调映射。'
+          : '杜比视界 P5 没有兼容底层，Jellyfin 没有返回可用的转换流。请检查服务器色调映射和转码权限。',
+    );
   }
 
   final reasons = {
     for (final plan in candidates)
       if (!plan.supportsDirectPlay) ...plan.knownServerDeliveryReasons,
   };
-  final detail =
-      reasons.isEmpty ? '' : ' Jellyfin 原因：${reasons.take(3).join('、')}。';
+  final detail = reasons.isEmpty
+      ? ''
+      : ' Jellyfin 原因：${reasons.take(3).join('、')}。';
   final message = switch (mode) {
     MobileSourceMode.originalOnly => '强制原画：服务器没有返回可在当前安卓设备上直放的版本。',
     MobileSourceMode.originalPreferred => '服务器没有返回适合安卓的直放或兼容流，请检查片源及账号的转码权限。',

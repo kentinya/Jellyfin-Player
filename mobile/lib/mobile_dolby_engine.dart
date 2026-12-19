@@ -18,24 +18,25 @@ class MobileDolbySurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PlatformViewLink(
-        viewType: _dolbySurfaceType,
-        onCreatePlatformView: (params) =>
-            PlatformViewsService.initExpensiveAndroidView(
-          id: params.id,
-          viewType: _dolbySurfaceType,
-          layoutDirection: TextDirection.ltr,
-          onFocus: () => params.onFocusChanged(true),
-        )
-              ..addOnPlatformViewCreatedListener(params.onPlatformViewCreated)
-              ..addOnPlatformViewCreatedListener(
-                  (id) => onReady(MethodChannel('$_dolbySurfaceType/$id')))
-              ..create(),
-        surfaceFactory: (_, controller) => AndroidViewSurface(
-          controller: controller as AndroidViewController,
-          hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-          gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
-        ),
-      );
+    viewType: _dolbySurfaceType,
+    onCreatePlatformView: (params) =>
+        PlatformViewsService.initExpensiveAndroidView(
+            id: params.id,
+            viewType: _dolbySurfaceType,
+            layoutDirection: TextDirection.ltr,
+            onFocus: () => params.onFocusChanged(true),
+          )
+          ..addOnPlatformViewCreatedListener(params.onPlatformViewCreated)
+          ..addOnPlatformViewCreatedListener(
+            (id) => onReady(MethodChannel('$_dolbySurfaceType/$id')),
+          )
+          ..create(),
+    surfaceFactory: (_, controller) => AndroidViewSurface(
+      controller: controller as AndroidViewController,
+      hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+      gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
+    ),
+  );
 }
 
 enum DolbyStartup {
@@ -50,18 +51,25 @@ enum DolbyStartup {
 /// Exposes Media3's live state to the existing playback chrome and Jellyfin
 /// reporting, without using the mpv controller for a Dolby-only bitstream.
 class MobileDolbyEngine extends PlatformPlayer {
-  MobileDolbyEngine(this.channel,
-      {this.onRecoveryChanged, this.hdmiAudio = false,
-      this.strictSurface = false,
-      this.sdrToHdr = false,
-      this.pictureProcessing = false})
-      : super(configuration: const PlayerConfiguration()) {
+  MobileDolbyEngine(
+    this.channel, {
+    this.onRecoveryChanged,
+    this.hdmiAudio = false,
+    this.strictSurface = false,
+    this.sdrToHdr = false,
+    this.pictureProcessing = false,
+    this.expectServerSdr = false,
+  }) : super(configuration: const PlayerConfiguration()) {
     channel.setMethodCallHandler(_event);
   }
 
   final MethodChannel channel;
   final ValueChanged<bool>? onRecoveryChanged;
-  final bool hdmiAudio, strictSurface, sdrToHdr, pictureProcessing;
+  final bool hdmiAudio,
+      strictSurface,
+      sdrToHdr,
+      pictureProcessing,
+      expectServerSdr;
   String? audioOutputMode;
   String? outputTransfer;
   final _startup = Completer<DolbyStartup>();
@@ -75,9 +83,10 @@ class MobileDolbyEngine extends PlatformPlayer {
   String secondarySubtitleId = 'no';
   Future<DolbyStartup> waitForStartup({
     Duration timeout = const Duration(seconds: 9),
-  }) =>
-      _startup.future
-          .timeout(timeout, onTimeout: () => DolbyStartup.unsupported);
+  }) => _startup.future.timeout(
+    timeout,
+    onTimeout: () => DolbyStartup.unsupported,
+  );
 
   void abortStartup() => _settle(DolbyStartup.unsupported);
 
@@ -112,8 +121,12 @@ class MobileDolbyEngine extends PlatformPlayer {
     if (call.method != 'state' || call.arguments is! Map) return;
     final data = call.arguments as Map;
     final videos = (data['width'] as int? ?? 0, data['height'] as int? ?? 0);
-    final params =
-        VideoParams(dw: videos.$1, dh: videos.$2, w: videos.$1, h: videos.$2);
+    final params = VideoParams(
+      dw: videos.$1,
+      dh: videos.$2,
+      w: videos.$1,
+      h: videos.$2,
+    );
     final audio = <AudioTrack>[];
     final subtitle = <SubtitleTrack>[];
     final secondary = <String>{};
@@ -122,19 +135,25 @@ class MobileDolbyEngine extends PlatformPlayer {
     for (final m in (data['audio'] as List? ?? const []).whereType<Map>()) {
       if (m['id'] is! String) continue;
       final track = AudioTrack(
-          m['id'] as String, m['title'] as String?, m['language'] as String?,
-          codec: m['codec'] as String?,
-          channelscount: m['channels'] as int?,
-          samplerate: m['sampleRate'] as int?,
-          bitrate: m['bitrate'] as int?);
+        m['id'] as String,
+        m['title'] as String?,
+        m['language'] as String?,
+        codec: m['codec'] as String?,
+        channelscount: m['channels'] as int?,
+        samplerate: m['sampleRate'] as int?,
+        bitrate: m['bitrate'] as int?,
+      );
       audio.add(track);
       if (m['selected'] == true) audioSelected = track;
     }
     for (final m in (data['text'] as List? ?? const []).whereType<Map>()) {
       if (m['id'] is! String) continue;
       final track = SubtitleTrack(
-          m['id'] as String, m['title'] as String?, m['language'] as String?,
-          codec: m['codec'] as String?);
+        m['id'] as String,
+        m['title'] as String?,
+        m['language'] as String?,
+        codec: m['codec'] as String?,
+      );
       subtitle.add(track);
       if (m['selected'] == true) subtitleSelected = track;
       if (m['secondaryText'] == true) secondary.add(track.id);
@@ -151,14 +170,22 @@ class MobileDolbyEngine extends PlatformPlayer {
     final anchored = data['recoveryPosition'] as int?;
     final pos = Duration(milliseconds: data['position'] as int? ?? 0);
     final length = Duration(milliseconds: data['duration'] as int? ?? 0);
-    final video = VideoTrack('1', null, null,
-        codec: data['videoCodec'] as String? ?? (strictSurface ? null : 'dolby-vision'));
+    final video = VideoTrack(
+      '1',
+      null,
+      null,
+      codec:
+          data['videoCodec'] as String? ??
+          (strictSurface ? null : 'dolby-vision'),
+    );
     final tracks = Tracks(video: [video], audio: audio, subtitle: subtitle);
     final selected = Track(
-        video: video,
-        audio: audioSelected ?? AudioTrack.auto(),
-        subtitle: subtitleSelected ?? SubtitleTrack.no());
-    final preservePosition = terminalFailure != null &&
+      video: video,
+      audio: audioSelected ?? AudioTrack.auto(),
+      subtitle: subtitleSelected ?? SubtitleTrack.no(),
+    );
+    final preservePosition =
+        terminalFailure != null &&
         pos == Duration.zero &&
         length == Duration.zero;
     state = state.copyWith(
@@ -167,11 +194,11 @@ class MobileDolbyEngine extends PlatformPlayer {
       buffering: recovering || data['buffering'] == true,
       position: recovering
           ? (anchored != null
-              ? Duration(milliseconds: anchored)
-              : before.position)
+                ? Duration(milliseconds: anchored)
+                : before.position)
           : preservePosition
-              ? before.position
-              : pos,
+          ? before.position
+          : pos,
       duration: (recovering || preservePosition) && length == Duration.zero
           ? before.duration
           : length,
@@ -198,8 +225,7 @@ class MobileDolbyEngine extends PlatformPlayer {
     final firstPicture = strictSurface
         ? data['surfaceReady'] == true
         : (_expectHdr10Base ? hdr10BaseConfirmed : dolbyDecoderConfirmed);
-    if (firstPicture &&
-        data['audioReady'] == true && !recovering) {
+    if (firstPicture && data['audioReady'] == true && !recovering) {
       _settle(DolbyStartup.ready);
     }
   }
@@ -227,6 +253,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       'start': playable.start?.inMilliseconds ?? 0,
       'play': play,
       if (strictSurface) 'strictSurface': true,
+      if (expectServerSdr) 'expectServerSdr': true,
       if (sdrToHdr) 'sdrToHdr': true,
       if (sdrToHdr && pictureProcessing) 'pictureProcessing': true,
       'dvProfile': playable.extras?['dvProfile'],
@@ -243,13 +270,21 @@ class MobileDolbyEngine extends PlatformPlayer {
   Future<void> setSecondarySubtitle(String id) =>
       _invoke('secondarySubtitle', {'track': id});
 
-  Future<bool> setExternalSubtitle(String text, String format,
-          {required bool secondary}) =>
-      setExternalSubtitleBytes(Uint8List.fromList(utf8.encode(text)), format,
-          secondary: secondary);
+  Future<bool> setExternalSubtitle(
+    String text,
+    String format, {
+    required bool secondary,
+  }) => setExternalSubtitleBytes(
+    Uint8List.fromList(utf8.encode(text)),
+    format,
+    secondary: secondary,
+  );
 
-  Future<bool> setExternalSubtitleBytes(Uint8List bytes, String format,
-      {required bool secondary}) async {
+  Future<bool> setExternalSubtitleBytes(
+    Uint8List bytes,
+    String format, {
+    required bool secondary,
+  }) async {
     if (_closed) return false;
     if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
       throw const FormatException('字幕文件无效或超过 2 MB');

@@ -22,6 +22,8 @@ import 'package:media_kit_video/src/video_controller/android_video_controller/re
 
 import 'mobile_audio_diagnostics.dart';
 import 'mobile_device_audio.dart';
+import 'mobile_decoder_choice.dart';
+import 'mobile_hdr_server_fallback.dart';
 import 'mobile_dolby_engine.dart';
 import 'mobile_media3_subtitles.dart';
 import 'mobile_advanced_audio.dart';
@@ -69,6 +71,9 @@ class MobileVideoPage extends StatefulWidget {
     required this.item,
     this.sourceMode = MobileSourceMode.originalOnly,
     this.videoOutput,
+    this.decoderChoice = MobileDecoderChoice.hardware,
+    this.decoderResume,
+    this.decoderMediaSourceId,
     this.highBitrateCache = false,
     this.audioOutput = MobileAudioOutput.pcm,
     this.hdr10Trial = false,
@@ -80,6 +85,9 @@ class MobileVideoPage extends StatefulWidget {
   final JellyfinItem item;
   final MobileSourceMode sourceMode;
   final MobileVideoOutputSettings? videoOutput;
+  final MobileDecoderChoice decoderChoice;
+  final Duration? decoderResume;
+  final String? decoderMediaSourceId;
   final bool highBitrateCache;
   final MobileAudioOutput audioOutput;
   final bool hdr10Trial;
@@ -153,7 +161,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       {bool startPaused = false,
       bool strictSurface = false,
       bool sdrToHdr = false,
-      bool pictureProcessing = false}) async {
+      bool pictureProcessing = false,
+      bool expectServerSdr = false}) async {
     _dolbySurface = Completer<MethodChannel?>();
     setState(() {
       ++_dolbyViewGeneration;
@@ -174,6 +183,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         strictSurface: strictSurface,
         sdrToHdr: sdrToHdr,
         pictureProcessing: pictureProcessing,
+        expectServerSdr: expectServerSdr,
         hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi &&
             source.hdrRoute?.media3Hdr10Base != true,
         onRecoveryChanged: (_) {
@@ -265,7 +275,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       defaultTargetPlatform == TargetPlatform.android &&
       !widget.hdr10Trial;
 
-  Future<bool> _tryLocalSdr(MobileVideoSource source) async {
+  Future<bool> _tryLocalSdr(MobileVideoSource source,
+      {bool manualSoftware = false, bool hardwareOnly = false}) async {
     final native = _playback.native;
     final route = source.hdrRoute;
     final track = source.plan.videoTrack;
@@ -295,7 +306,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (!current() || !await _visibility.whenVisible() || !current()) {
         return false;
       }
-      if (!await profile.prepare(current: current) || !current()) return false;
+      if (!await profile.prepare(
+          current: current,
+          manualSoftware: manualSoftware,
+          hardwareOnly: hardwareOnly,
+        ) || !current()) return false;
       _openingFile = _openCurrentFile(source, startPaused: true);
       await _openingFile!.timeout(const Duration(seconds: 9));
       final width = track.width ?? 0;
@@ -328,7 +343,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               gamma: values[1],
               pixelFormat: values[2],
               activeDecoder: values[3],
-              softAllowed: softAllowed,
+              softAllowed: manualSoftware || (!hardwareOnly && softAllowed),
+              requireSoftware: manualSoftware,
               targetGamma: values[4],
               targetPrimaries: values[5],
             )) {
@@ -1401,23 +1417,65 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           !_media3Recovering);
 
   Future<void> _openConfiguredOutput(MobileVideoOutputSettings settings) async {
-    final audio = await MobileAudioCapabilities.probe(_playback.primary);
+    final software = widget.decoderChoice == MobileDecoderChoice.software;
+    final (audio, availableSoftware) = await (
+      MobileAudioCapabilities.probe(_playback.primary),
+      software
+          ? MobileSoftwareVideo.probe(_playback.primary, manual: true)
+          : Future.value(const MobileSoftwareVideo.disabled()),
+    ).wait;
     if (!mounted || _leaving) return;
-    final source = await negotiateMobileSource(
-      widget.api,
-      widget.item,
-      mode: MobileSourceMode.originalOnly,
-      audio: audio,
-      software: const MobileSoftwareVideo.disabled(),
-      allowLocalHdrToneMap: false,
-    );
+    List<PlaybackPlan> metadata = const [];
+    late MobileVideoSource source;
+    try {
+      source = await negotiateMobileSource(
+        widget.api,
+        widget.item,
+        mode: MobileSourceMode.originalOnly,
+        audio: audio,
+        software: availableSoftware,
+        allowLocalHdrToneMap: _allowSdrToneMap,
+        manualSoftware: software,
+        mediaSourceId: widget.decoderMediaSourceId,
+        resumeAt: widget.decoderResume,
+        onSourceMetadata: (value) => metadata = value,
+      );
+    } on JellyfinApiException catch (error) {
+      final original = metadata.length == 1 ? metadata.single : null;
+      if (!settings.allowHdrServerTranscode || software || original?.isHdr != true ||
+          (error is! JellyfinNoPlaybackPath && error is! MobileHdrOriginalUnsupported)) {
+        rethrow;
+      }
+      if (!mounted || _leaving) return;
+      await _openServerSdr(original!);
+      return;
+    }
     if (!mounted || _leaving) return;
     _source = source;
     if (source.delivery != VideoDelivery.directPlay) {
-      throw const JellyfinApiException('没有可直放的原片。未启用兼容回退。');
+      throw const JellyfinApiException('没有可直放的原片。');
+    }
+    if (source.hdrRoute?.toneMapToSdr == true) {
+      final mapped = await _tryLocalSdr(source,
+          manualSoftware: software, hardwareOnly: !software);
+      if (!mounted || _leaving) return;
+      if (mapped) {
+        await _finishOpening(source);
+        return;
+      }
+      if (_sdrNetworkFailure) {
+        throw const JellyfinApiException('HDR 原片读取中断，未切换解码方式。');
+      }
+      if (!software && settings.allowHdrServerTranscode && source.plan.isHdr) {
+        await _openServerSdr(source.plan);
+        return;
+      }
+      throw JellyfinApiException(software
+          ? '当前片源软解转 SDR 失败。未自动切换。'
+          : '本机未能将 HDR 原片转为 SDR。可以在播放页手动选择软解。');
     }
     final path = settings.pathFor(sdrSource: !source.plan.isHdr);
-    if (path != MobileVideoOutputPath.pictureProcessing) {
+    if (!software && path != MobileVideoOutputPath.pictureProcessing) {
       final converting = path == MobileVideoOutputPath.sdrToHdr;
       _dolbyOpening = _tryDolby(
         source,
@@ -1429,6 +1487,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (!mounted || _leaving) return;
       if (ready != DolbyStartup.ready) {
         await _useMpvAfterDolby();
+        if (ready == DolbyStartup.unsupported &&
+            source.plan.isHdr && settings.allowHdrServerTranscode) {
+          await _openServerSdr(source.plan);
+          return;
+        }
         throw JellyfinApiException(switch (ready) {
           DolbyStartup.network || DolbyStartup.sourceRejected => '原生直出无法读取原片。',
           DolbyStartup.audioUnsupported => '系统无法播放此音轨。',
@@ -1446,13 +1509,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       await _prepareTexture();
       if (!mounted || _leaving) return;
       final frame = _video!.waitUntilFirstFrameRendered;
-      final settings = <String, String>{
-        'hwdec': 'mediacodec-copy',
+      final options = <String, String>{
+        'hwdec': software ? 'no' : 'mediacodec-copy',
         'hwdec-software-fallback': 'no',
-        for (final option in MobilePicturePreset.balanced.options.entries)
-          option.key.option: option.value,
+        if (settings.pictureProcessing)
+          for (final option in MobilePicturePreset.balanced.options.entries)
+            option.key.option: option.value,
       };
-      for (final option in settings.entries) {
+      for (final option in options.entries) {
         await native.setProperty('options/${option.key}', option.value);
       }
       _openingFile = _openCurrentFile(source, startPaused: !_episodeTracks.empty);
@@ -1463,12 +1527,23 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         if (!mounted || _leaving) return;
         if (!_background) await _player.play();
       }
-      await frame.timeout(const Duration(seconds: 10));
+      try {
+        await frame.timeout(const Duration(seconds: 10));
+      } on TimeoutException {
+        await _player.stop();
+        throw JellyfinApiException(software
+            ? '软件解码未取得首帧。未切换解码方式。'
+            : '画质处理未取得首帧。未切换解码方式。');
+      }
       if (!mounted || _leaving) return;
       final actual = await native.getProperty('hwdec-current');
-      if (actual.trim() != 'mediacodec-copy') {
+      if (software
+          ? !const {'', 'no'}.contains(actual.trim())
+          : actual.trim() != 'mediacodec-copy') {
         await _player.stop();
-        throw const JellyfinApiException('画质处理未取得硬解回读画面。未切换解码器。');
+        throw JellyfinApiException(software
+            ? '未能建立指定的软件解码路径。'
+            : '画质处理未取得硬解回读画面。未切换解码器。');
       }
       if (!mounted || _leaving) return;
       setState(() {
@@ -1477,6 +1552,25 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
     }
     await _finishOpening(source);
+  }
+
+  Future<void> _openServerSdr(PlaybackPlan original) async {
+    final compatible = await negotiateHdrServerSdr(
+      widget.api, widget.item,
+      original: original,
+      resumeAt: widget.decoderResume ?? _source?.resume ?? widget.item.resumeAt,
+    );
+    if (!mounted || _leaving) return;
+    _source = compatible;
+    _dolbyOpening = _tryDolby(compatible,
+        strictSurface: true, expectServerSdr: true);
+    final ready = await _dolbyOpening!;
+    if (!mounted || _leaving) return;
+    if (ready != DolbyStartup.ready) {
+      await _useMpvAfterDolby();
+      throw const JellyfinApiException('Jellyfin 转码流未建立可验证的 H.264 SDR 播放。');
+    }
+    await _finishOpening(compatible);
   }
 
   Future<void> _finishOpening(MobileVideoSource source) async {
@@ -2071,6 +2165,28 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     await _advanceEpisode(surface, next);
   }
 
+  Future<void> _changeDecoder(MobileDecoderChoice target) async {
+    if (_advancing || _leaving || _background || target == widget.decoderChoice) return;
+    _advancing = true;
+    final current = _position;
+    final resume = _source == null
+        ? (widget.decoderResume ?? widget.item.resumeAt)
+        : current;
+    final fullscreen = _videoFullscreen;
+    final settled = _leave();
+    await settled.timeout(MobilePlaybackExit.gracePeriod, onTimeout: () {});
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop(MobilePlaybackExitResult(
+        settled,
+        decoderChoice: target,
+        resumeAt: resume,
+        mediaSourceId: _source?.plan.mediaSourceId ?? widget.decoderMediaSourceId,
+        episodeTracks: _episodeTracks,
+        continueFullscreen: fullscreen,
+      ));
+    }
+  }
+
   Future<void> _advanceEpisode(BuildContext surface, JellyfinItem next) async {
     if (_advancing ||
         !surface.mounted ||
@@ -2245,6 +2361,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             ready: _canUseTools,
             fullscreen: _videoFullscreen,
             playbackStatus: _playbackStatus(),
+            decoderPicker: !compact && widget.videoOutput != null
+                ? MobileDecoderPicker(
+                    selected: widget.decoderChoice,
+                    onSelected: (value) => unawaited(_changeDecoder(value)),
+                  )
+                : null,
             pictureInPicture: compact,
             gestureLevels: _gestureLevels,
             gestureCurrent: _gestureLevels == null

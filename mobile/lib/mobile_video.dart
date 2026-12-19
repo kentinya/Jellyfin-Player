@@ -783,21 +783,53 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   bool get _originalTimeline => _source?.canUseOriginalTimelineFeatures == true;
   String get _deliveryLabel => _source?.delivery.label ?? '未确认';
   Timer? _heartbeat;
-  final _outputBadge = MobileOutputBadgeController();
+  final _outputBadge = MobileOutputBadgeController(waitForPicture: true);
+  MobileVideoSource? _badgePictureSource;
+  MobileVideoSource? _pendingBadgePictureSource;
   final _outputPoll = Stopwatch()..start();
   bool _readingOutput = false;
 
-  bool get _outputCanBeObserved =>
+  bool get _outputHasPicture =>
       mounted &&
       !_disposeStarted &&
       !_leaving &&
       !_background &&
       _opened &&
+      _hasShownInitialPicture &&
       !_awaitingFirstFrame &&
+      !_sdrPending &&
       !_retrying &&
+      !_waitingForConnection &&
+      !_media3Recovering &&
+      !(_nativeVisible && _nativeFailed) &&
       _error == null;
 
+  bool get _outputCanBeObserved => _outputHasPicture &&
+      _badgePictureSource != null && identical(_badgePictureSource, _source);
+
+  // Sample output only after the rendered-frame signal has cleared the startup
+  // cover and Flutter has committed the video view. Metadata alone cannot arm it.
+  Future<void> _armOutputBadgeAfterPicture(MobileVideoSource source) async {
+    _pendingBadgePictureSource = source;
+    await WidgetsBinding.instance.endOfFrame;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!identical(_pendingBadgePictureSource, source)) return;
+    _pendingBadgePictureSource = null;
+    if (!_outputHasPicture || !identical(_source, source)) return;
+    _outputBadge.picturePresented();
+    setState(() => _badgePictureSource = source);
+    _observePlaybackOutput();
+  }
+
   void _observePlaybackOutput() {
+    if (!_outputCanBeObserved) {
+      final source = _source;
+      if (_outputHasPicture && source != null &&
+          !identical(_pendingBadgePictureSource, source)) {
+        unawaited(_armOutputBadgeAfterPicture(source));
+      }
+      return;
+    }
     if (_sdrVerified && _outputCanBeObserved) {
       _outputBadge.observe(MobileOutputSignal.sdr);
       return;

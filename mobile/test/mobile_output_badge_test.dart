@@ -13,7 +13,7 @@ void main() {
     expect(from('Dolby Vision Profile 8.1'), isNull);
   });
 
-  testWidgets('top-left indication is brief, noninteractive and not repeated', (
+  testWidgets('top-right indication is brief, noninteractive and not repeated', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -56,7 +56,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 190));
     expect(opacity(badge), 1);
     expect(badge, findsOneWidget);
-    expect(tester.getTopLeft(badge).dx, lessThan(60));
+    expect(tester.getTopRight(badge).dx, greaterThan(840));
     expect(tester.getTopLeft(badge).dy, lessThan(100));
     await tester.tapAt(tester.getCenter(badge));
     expect(taps, 1);
@@ -82,6 +82,19 @@ void main() {
     expect(opacity(find.text('杜比视界')), allOf(greaterThan(.2), lessThan(.8)));
     await tester.pumpAndSettle();
     expect(find.text('杜比视界'), findsNothing);
+  });
+
+  testWidgets('the same HDR signal is ignored until the picture is presented', (tester) async {
+    final output = MobileOutputBadgeController(waitForPicture: true);
+    addTearDown(output.dispose);
+    output.observe(MobileOutputSignal.hdr);
+    await tester.pump(const Duration(seconds: 4));
+    expect(output.value, isNull);
+    output.picturePresented();
+    output.observe(MobileOutputSignal.hdr);
+    expect(output.value, MobileOutputSignal.hdr);
+    await tester.pump(const Duration(milliseconds: 2400));
+    expect(output.value, isNull);
   });
 
   testWidgets('reduced motion keeps the badge static', (tester) async {

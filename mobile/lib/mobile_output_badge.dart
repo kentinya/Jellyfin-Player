@@ -34,13 +34,23 @@ enum MobileOutputSignal {
 class MobileOutputBadgeController extends ValueNotifier<MobileOutputSignal?> {
   MobileOutputBadgeController({
     this.visibleFor = const Duration(milliseconds: 2400),
-  }) : super(null);
+    bool waitForPicture = false,
+  }) : _picturePresented = !waitForPicture, super(null);
 
   final Duration visibleFor;
   MobileOutputSignal? _lastKnown;
   Timer? _timer;
+  bool _picturePresented;
+
+  void picturePresented() {
+    _picturePresented = true;
+    _lastKnown = null;
+    _timer?.cancel();
+    value = null;
+  }
 
   void observe(MobileOutputSignal? signal) {
+    if (!_picturePresented) return;
     if (signal == null || signal == MobileOutputSignal.sdr) {
       if (signal != null) _lastKnown = signal;
       _timer?.cancel();
@@ -69,9 +79,8 @@ class MobileOutputBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final padding = MediaQuery.paddingOf(context);
     return Positioned(
-      // Below the back button, but keep the indicator in the left corner
-      // rather than attaching it to the bottom playback controls.
-      left: padding.left + 20,
+      // Keep clear of the top action row and display cutout.
+      right: padding.right + 20,
       top: padding.top + 66,
       child: IgnorePointer(
         child: ValueListenableBuilder<MobileOutputSignal?>(
@@ -89,7 +98,7 @@ class MobileOutputBadge extends StatelessWidget {
               switchInCurve: Curves.easeInOutCubic,
               switchOutCurve: Curves.easeInOutCubic,
               layoutBuilder: (current, previous) => Stack(
-                alignment: Alignment.topLeft,
+                alignment: Alignment.topRight,
                 children: [
                   // Fade the outgoing label when clearing. On HDR/Dolby
                   // handoffs, never lay the two badges over each other.

@@ -71,7 +71,7 @@ private class HdrTrialSurface(
     private var pqShown = false
     private var pqFailed = false
     private var mpvPq: MpvPqRenderer? = null
-    private var mpvReady = false
+    private var mpvReady: String? = null
     private var mpvFailed = false
 
     private fun startPq(holder: SurfaceHolder) {
@@ -129,16 +129,21 @@ private class HdrTrialSurface(
                     }
                 }
                 "acquireMpvPq" -> {
-                    val handle = (call.arguments as? Number)?.toLong()
+                    val params = call.arguments as? Map<*, *>
+                    val handle = (params?.get("handle") as? Number)?.toLong()
+                    val modes = (params?.get("modes") as? List<*>)?.filterIsInstance<String>()
+                        ?.filter { it == "pq" || it == "hlg" || it == "sdr" }?.distinct()
+                        ?: listOf("pq")
+                    val gpuNext = params?.get("gpuNext") == true
                     val display = view.display
                     if (destroyed || lostLease || mpvFailed || handle == null || handle <= 0) {
                         result.success(false)
-                    } else if (mpvReady) {
-                        result.success(true)
+                    } else if (mpvReady != null) {
+                        result.success(mpvReady)
                     } else {
                         if (pq && mpvPq == null && display != null && view.holder.surface.isValid) {
-                            mpvPq = MpvPqRenderer(handle, view.holder.surface, display,
-                                ready = { ok -> mpvReady = ok; mpvFailed = !ok },
+                            mpvPq = MpvPqRenderer(handle, view.holder.surface, display, modes, gpuNext,
+                                ready = { mode -> mpvReady = mode; mpvFailed = mode == null },
                                 shown = { pqShown = true },
                                 lost = {
                                     mpvFailed = true
@@ -151,7 +156,7 @@ private class HdrTrialSurface(
                     }
                 }
                 "releaseMpvPq" -> {
-                    mpvReady = false
+                    mpvReady = null
                     pqShown = false
                     lostLease = true
                     val renderer = mpvPq

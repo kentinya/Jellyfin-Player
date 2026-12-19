@@ -66,6 +66,7 @@ import 'mobile_player_panel.dart';
 
 // Keep the conservative/default profile available to the Android baseline test.
 final mobileVideoProfile = androidSourceProfile(MobileSourceMode.originalOnly);
+const _vidzerRouting = bool.fromEnvironment('CINEMA_VIDZER_ROUTING');
 
 class MobileVideoPage extends StatefulWidget {
   const MobileVideoPage({
@@ -802,7 +803,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     if (!_outputCanBeObserved || _readingOutput) return;
     if (_mpvPqReady || _dolbyQualityReady && !_nativeFailed) {
-      _outputBadge.observe(MobileOutputSignal.fromTransfer('pq'));
+      _outputBadge.observe(MobileOutputSignal.fromTransfer(
+        _mpvPqReady ? 'pq' : _dolbyQuality?.outputTransfer,
+      ));
       return;
     }
     final alternate = _dolby;
@@ -1455,9 +1458,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _openConfiguredOutput(MobileVideoOutputSettings settings) async {
     final software = widget.decoderChoice == MobileDecoderChoice.software;
-    // Negotiate an original playback path first. Enabling filters must not
-    // remove the native engine's audio formats from a Dolby source.
-    final preferMedia3 = !software;
+    // Quality mode negotiates against mpv, not against Media3's audio decoders.
+    final filterWithMpv = _vidzerRouting && !software && settings.pictureProcessing;
+    final preferMedia3 = !software && !filterWithMpv;
     final (audio, availableSoftware, media3TrueHd) = await (
       preferMedia3
           ? MobileAudioCapabilities.probeMedia3()
@@ -1476,6 +1479,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       String? edition,
       int? audioIndex,
       bool allowNativeDolby = true,
+      bool forceLocalP5 = false,
     }) => negotiateMobileSource(
       widget.api,
       widget.item,
@@ -1484,7 +1488,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       software: availableSoftware,
       allowLocalHdrToneMap: _allowSdrToneMap,
       allowMedia3TrueHd: (caps ?? audio).media3 && media3TrueHd,
-      allowNativeDolby: allowNativeDolby,
+      allowNativeDolby: allowNativeDolby && !filterWithMpv && !forceLocalP5,
+      processWithMpv: filterWithMpv,
+      allowMpvP5: _vidzerRouting && !software,
       manualSoftware: software,
       mediaSourceId: edition ?? widget.decoderMediaSourceId,
       audioStreamIndex: audioIndex,
@@ -1516,7 +1522,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (audioIssue && plan != null && await chooseAnother(plan, audio)) {
         source = retriedWithAudio!;
       } else {
-        if (!settings.allowServerTranscode || software || plan?.videoTrack == null ||
+        if (filterWithMpv || !settings.allowServerTranscode || software || plan?.videoTrack == null ||
             (error is! JellyfinNoPlaybackPath &&
                 error is! MobileOriginalUnsupported &&
                 error is! MobileAudioOriginalUnsupported)) {
@@ -1535,7 +1541,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final dolbyProfile = source.hdrRoute?.source;
     final dolbySelected = dolbyProfile == MobileHdrSourceKind.dv5 ||
         mobileDolbyCompatibleBase(dolbyProfile) != null;
-    if (!software && settings.pictureProcessing &&
+    if (!_vidzerRouting && !software && settings.pictureProcessing &&
         dolbySelected && source.hdrRoute?.toneMapToSdr != true) {
       _nativeOpening = _tryDolbyQuality(source);
       final ready = await _nativeOpening!;
@@ -1545,10 +1551,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         return;
       }
     }
-    final outputPath = dolbySelected
+    final outputPath = dolbySelected && !filterWithMpv
         ? MobileVideoOutputPath.directSurface
         : settings.pathFor(sdrSource: !source.plan.isHdr);
-    final usesMedia3Audio = !software &&
+    final useVidzerRenderer = _vidzerRouting && !software &&
+        (source.hdrRoute?.localProcessed == true ||
+            (filterWithMpv && outputPath != MobileVideoOutputPath.pictureProcessingToHdr));
+    final usesMedia3Audio = !software && !useVidzerRenderer &&
         outputPath != MobileVideoOutputPath.pictureProcessing &&
         outputPath != MobileVideoOutputPath.pictureProcessingToHdr &&
         source.hdrRoute?.toneMapToSdr != true &&
@@ -1569,7 +1578,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         source = retriedWithAudio!;
         if (!mounted || _leaving) return;
         _source = source;
-      } else if (!software && settings.allowServerTranscode) {
+      } else if (!filterWithMpv && !software && settings.allowServerTranscode) {
         if (!mounted || _leaving) return;
         if (await _openServerAudioOnly(source.plan)) return;
         await _openServerSdr(source.plan);
@@ -1580,6 +1589,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     if (source.delivery != VideoDelivery.directPlay) {
       throw const JellyfinApiException('没有可直放的原片。');
+    }
+    if (useVidzerRenderer) {
+      _nativeOpening = _tryDolbyQuality(source,
+          gpuNext: true, applyFilters: filterWithMpv);
+      final ready = await _nativeOpening!;
+      if (!mounted || _leaving) return;
+      if (!ready) {
+        throw const JellyfinApiException(
+            'Vidzer 未完成硬解回拷、色彩还原或显示输出。未切换到 Media3。');
+      }
+      await _finishOpening(source);
+      return;
     }
     if (source.hdrRoute?.toneMapToSdr == true) {
       final mapped = await _tryLocalSdr(source,
@@ -1661,6 +1682,19 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           }
         }
         if (!mounted || _leaving) return;
+        if (_vidzerRouting && !converting && terminal == DolbyStartup.unsupported &&
+            source.hdrRoute?.source == MobileHdrSourceKind.dv5) {
+          final mpvAudio = await MobileAudioCapabilities.probe(_playback.primary);
+          final p5 = await original(caps: mpvAudio, edition: source.plan.mediaSourceId,
+              forceLocalP5: true);
+          if (!mounted || _leaving) return;
+          _nativeOpening = _tryDolbyQuality(p5, gpuNext: true, applyFilters: false);
+          if (await _nativeOpening!) {
+            if (mounted && !_leaving) await _finishOpening(p5);
+            return;
+          }
+          throw const JellyfinApiException('Vidzer 未能还原 P5 色彩。');
+        }
         if (!converting && terminal == DolbyStartup.unsupported &&
             mobileDolbyCompatibleBase(source.hdrRoute?.source) != null &&
             source.hdrRoute?.output.dolbyProfile != null) {
@@ -1758,12 +1792,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     await _finishOpening(source);
   }
 
-  Future<bool> _tryDolbyQuality(MobileVideoSource original) async {
-    final base = mobileDolbyCompatibleBase(original.hdrRoute?.source);
+  Future<bool> _tryDolbyQuality(MobileVideoSource original,
+      {bool gpuNext = false, bool applyFilters = true}) async {
+    final base = mobileDolbyCompatibleBase(original.hdrRoute?.source) ??
+        original.hdrRoute?.output ?? MobileHdrFormat.sdrBase;
     final engine = _playback.native;
-    if (engine == null || base == null ||
+    if (engine == null ||
         original.delivery != VideoDelivery.directPlay ||
-        (base != MobileHdrFormat.hdr10 && base != MobileHdrFormat.hlg)) {
+        (!gpuNext && base != MobileHdrFormat.hdr10 && base != MobileHdrFormat.hlg)) {
       return false;
     }
     final caps = await MobileAudioCapabilities.probe(_playback.primary);
@@ -1776,16 +1812,25 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (!mounted || _leaving) return false;
     final MobileVideoSource? compatible;
     try {
-      compatible = original.hdrRoute?.baseLayer == true
+      compatible = gpuNext || original.hdrRoute?.baseLayer == true
           ? original
           : await _negotiateDolbyBase(original, caps);
     } on JellyfinApiException {
       return false;
     }
     final source = compatible;
-    if (!mounted || _leaving || source == null || source.hdrRoute?.output != base) {
+    if (!mounted || _leaving || source == null ||
+        (!gpuNext && source.hdrRoute?.output != base)) {
       return false;
     }
+    final displays = gpuNext
+        ? await const AndroidHdrFormatCapabilities().displayTypes()
+        : const <int>{2};
+    final displayModes = mobileProcessedDisplayModes(
+      source.hdrRoute?.source, source.plan.isHdr, displays);
+    final videoTrack = source.plan.videoTrack;
+    final dolbyProfile = videoTrack?.isDolbyVision == true
+        ? videoTrack?.dolbyVisionProfile : null;
     final handle = await _playback.primary.handle;
     if (!mounted || _leaving || handle <= 0) return false;
 
@@ -1827,8 +1872,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _dolbyQuality = quality;
     _source = source;
     final ready = await quality.start(base, {
-      for (final option in MobilePicturePreset.balanced.options.entries)
-        option.key.option: option.value,
+      if (applyFilters)
+        for (final option in MobilePicturePreset.balanced.options.entries)
+          option.key.option: option.value,
     }, () async {
       final restore = !_episodeTracks.empty || _explicitAudio != null;
       _openingFile = _openCurrentFile(source, startPaused: restore);
@@ -1837,7 +1883,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         await _restoreEpisodeTracks();
         if (!_background && _nativeCurrent) await _player.play();
       }
-    });
+    }, gpuNext: gpuNext, dolbyProfile: dolbyProfile, displayModes: displayModes,
+        allow8BitDolby: source.hdrRoute?.source == MobileHdrSourceKind.dv82);
     if (ready && _nativeCurrent) {
       setState(() {
         _nativeActive = true;
@@ -2483,7 +2530,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       ...colour.rows,
       if (_mpvPqReady || _dolbyQualityReady && !_nativeFailed)
         '窗口输出': _dolbyQualityReady
-            ? '杜比兼容底层＋画质处理 · BT.2020 PQ 10-bit'
+            ? '本机画质处理 · ${_dolbyQuality?.outputTransfer?.toUpperCase() ?? unknown}'
             : 'SDR 转 HDR · BT.2020 PQ 10-bit',
       if (widget.hdr10Trial) 'HDR10 原片试播': '仅验证取流与播放链路，不代表屏幕在输出 HDR。',
       '渲染丢帧': drops != null && drops >= 0 ? '$drops' : unknown,

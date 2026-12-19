@@ -393,6 +393,8 @@ Future<MobileVideoSource> negotiateMobileSource(
   MobileHdrFormatCapabilities extendedHdr =
       const AndroidHdrFormatCapabilities(),
   bool allowNativeDolby = true,
+  bool processWithMpv = false,
+  bool allowMpvP5 = false,
   bool allowMedia3TrueHd = false,
   bool allowLocalHdrToneMap = false,
   bool sdrCompatibilityOnly = false,
@@ -564,11 +566,18 @@ Future<MobileVideoSource> negotiateMobileSource(
       onSourceMetadata: onSourceMetadata,
       deviceProfile: originalProfile(),
       scopedOriginalProfile: canProbeHdr10 &&
-              displays.contains(MobileHdrFormat.hdr10.displayType)
+              (displays.contains(MobileHdrFormat.hdr10.displayType) ||
+                  allowMpvP5 || processWithMpv)
           ? (tracks) async {
               final videos = tracks.where((track) => track.type == 'Video');
               if (videos.length != 1) return null;
               final video = videos.single;
+              final kind = hdrSourceKind(video);
+              if ((allowMpvP5 || processWithMpv) &&
+                  kind == MobileHdrSourceKind.dv5 &&
+                  await capabilities.supportsHevc(video)) {
+                return originalProfile(scopedDolby81: true);
+              }
               // Only this exact edition with explicit Profile 8 + BL1 is
               // allowed to negotiate the server's coarse DOVI enum.
               if (video.videoRangeType?.trim().toLowerCase() != 'dovi' ||
@@ -627,6 +636,24 @@ Future<MobileVideoSource> negotiateMobileSource(
       final kind = hdrSourceKind(video);
       if (kind == null) continue;
       pathsForLocalToneMap[plan.mediaSourceId] = (kind, video, codec);
+      final requestLocalP5 = allowMpvP5 && kind == MobileHdrSourceKind.dv5 &&
+          !(allowNativeDolby && displays.contains(1) &&
+              await extendedHdr.supports(MobileHdrFormat.dolby5, video));
+      if (!manualSoftware && (processWithMpv || requestLocalP5)) {
+        final hardware = codec == 'hevc'
+            ? await capabilities.supportsHevc(video)
+            : await extraVideo.supports(video);
+        if (hardware) {
+          hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(
+            kind,
+            displays.contains(2) && kind != MobileHdrSourceKind.dv82
+                ? MobileHdrFormat.hdr10
+                : MobileHdrFormat.sdrBase,
+            localProcessed: true,
+          );
+          continue;
+        }
+      }
       if (manualSoftware) {
         continue; // Process the compatible base, not native HDR.
       }
@@ -679,7 +706,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       final current = await extendedHdr.displayTypes();
       hdrRoutes.removeWhere(
         (id, route) =>
-            !staticHevc.contains(id) &&
+            !staticHevc.contains(id) && !route.localProcessed &&
             route.output.displayType != 0 &&
             !current.contains(route.output.displayType),
       );

@@ -31,23 +31,26 @@ String? mobileHdrCodec(MediaTrackInfo track) =>
 
 class MobileHdrRoute {
   const MobileHdrRoute(this.source, this.output,
-      {this.toneMapToSdr = false, this.media3Hdr10Base = false});
+      {this.toneMapToSdr = false, this.media3Hdr10Base = false,
+       this.localProcessed = false});
   final MobileHdrSourceKind source;
-  final bool toneMapToSdr, media3Hdr10Base;
+  final bool toneMapToSdr, media3Hdr10Base, localProcessed;
 
   /// A requested native path, not physical display readback.
   final MobileHdrFormat output;
   bool get usesMedia3 =>
       !toneMapToSdr && (output.dolbyProfile != null || media3Hdr10Base);
   bool get baseLayer =>
-      output.dolbyProfile == null &&
+      !localProcessed && output.dolbyProfile == null &&
       (source == MobileHdrSourceKind.dv7 ||
           source == MobileHdrSourceKind.dv81 ||
           source == MobileHdrSourceKind.dv82 ||
           source == MobileHdrSourceKind.dv84 ||
           (source == MobileHdrSourceKind.hdr10Plus &&
               output == MobileHdrFormat.hdr10));
-  String get label => toneMapToSdr
+  String get label => localProcessed
+      ? '本机 GPU 处理 → ${output.label}'
+      : toneMapToSdr
       ? '${output.label}${baseLayer ? '兼容底层' : '原片'} → 本机 SDR 色调映射'
       : baseLayer
           ? '${output.label} 兼容底层（不含增强信息）'
@@ -276,3 +279,19 @@ Set<String> extraCodecHdrRanges(Set<int> types, {required String codec}) => {
         'HDR10Plus',
       if (types.contains(3)) 'HLG',
     };
+
+
+/// HDR processing follows the active display, not the source's Dolby badge.
+List<String> mobileProcessedDisplayModes(
+  MobileHdrSourceKind? source, bool hdr, Set<int> displays,
+) {
+  if (!hdr || source == MobileHdrSourceKind.dv82) return const ['sdr'];
+  final hlgSource = source == MobileHdrSourceKind.hlg ||
+      source == MobileHdrSourceKind.dv84;
+  final candidates = [
+    if (hlgSource && displays.contains(3)) 'hlg',
+    if (displays.contains(2)) 'pq',
+    if (!hlgSource && displays.contains(3)) 'hlg',
+  ];
+  return candidates.isEmpty ? const ['sdr'] : candidates;
+}

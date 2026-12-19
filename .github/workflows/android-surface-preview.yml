@@ -179,12 +179,61 @@ jobs:
           if [ "$APK_MODE" = debug ]; then
             sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
           fi
-      - name: Hash APK and corresponding source
+      - name: Hash APK and corresponding source separately
         run: |
-          (cd build/android-release && sha256sum -- *.apk *-Source.tar.gz > SHA256SUMS-Android.txt)
+          cd build/android-release
+          sha256sum -- *.apk > SHA256SUMS-Android.txt
+          sha256sum -- *-Source.tar.gz > SHA256SUMS-Sources.txt
+          du -mh -- *.apk *-Source.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-24
-          path: mobile/build/android-release/
+          path: |
+            mobile/build/android-release/*.apk
+            mobile/build/android-release/SHA256SUMS-Android.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-24-Sources
+          path: |
+            mobile/build/android-release/*-Source.tar.gz
+            mobile/build/android-release/SHA256SUMS-Sources.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  preview-23-apk-only:
+    name: Repack the already signed Preview 23 without sources
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-23
+          repository: kentinya/Jellyfin-Player
+          run-id: 50471517217
+          github-token: ${{ github.token }}
+          path: preview-23-original
+      - name: Verify against the original APK checksum
+        run: |
+          set -euo pipefail
+          apk=Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-23.apk
+          cd preview-23-original
+          grep -F "  $apk" SHA256SUMS-Android.txt | sha256sum --check -
+          mkdir -p ../preview-23-apk
+          cp -- "$apk" ../preview-23-apk/
+          cd ../preview-23-apk
+          sha256sum -- "$apk" > SHA256SUMS-Android.txt
+          printf '%s\n' 'Original run: 50471517217' \
+            'Original artifact: 17302739876' \
+            'Original commit: b7af3424aa5005ad55aff4a8dc290455c1d3d9b2' > BUILD.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-23-APK-only
+          path: preview-23-apk/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7

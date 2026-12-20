@@ -1697,7 +1697,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         final kind = hdrSourceKind(video);
         final base = mobileDolbyCompatibleBase(kind) ??
             (kind == null ? null : mobileSdrToneMapBase(kind));
-        final hardware = !retry && !preferSoftware && (base != null &&
+        final hardware = !preferSoftware && (base != null &&
             base != MobileHdrFormat.sdrBase
             ? await hdrCaps.supports(base, video) || await videoCaps.supportsHardware(video)
             : await videoCaps.supportsHardware(video));

@@ -13,7 +13,7 @@ on:
         type: string
         required: true
   push:
-    branches: [main, fix/jellyfin-modern-auth-header, "refactor/rc9-playback-reporting"]
+    branches: [main]
   pull_request:
     branches: [main]
 permissions:

@@ -29,7 +29,7 @@ on:
       ANDROID_KEY_PASSWORD:
         required: true
   push:
-    branches: [main, android/mobile-preview]
+    branches: [main]
     paths:
       - 'mobile/**'
       - 'lib/**'

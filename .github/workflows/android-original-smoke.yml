@@ -10,7 +10,12 @@ jobs:
   play:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: ['h264', '0001', '0002', '0018']
     env:
+      SMOKE_CASE: ${{ matrix.sample }}
       PREVIEW_RUN: '50533238167'
       PREVIEW_SHA: 'a52e9a5a3e8a4eff509f7eb61a0060032f42eb76'
       PREVIEW_ARTIFACT: 'Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37'
@@ -77,8 +82,26 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/smoke-venv"
           source "$RUNNER_TEMP/smoke-venv/bin/activate"
           pip install --disable-pip-version-check pillow
-          f="$RUNNER_TEMP/android-smoke/sample.mp4"
-          ffmpeg -loglevel error -f lavfi -i color=magenta:size=240x270:rate=25 -f lavfi -i color=lime:size=240x270:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -filter_complex '[0:v][1:v]hstack,format=yuv420p[v]' -map '[v]' -map 2:a -t 45 -c:v libx264 -c:a aac -movflags +faststart "$f"
+          if [ "$SMOKE_CASE" = h264 ]; then
+            f="$RUNNER_TEMP/android-smoke/sample.mp4"
+            ffmpeg -loglevel error -f lavfi -i color=magenta:size=240x270:rate=25 -f lavfi -i color=lime:size=240x270:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -filter_complex '[0:v][1:v]hstack,format=yuv420p[v]' -map '[v]' -map 2:a -t 45 -c:v libx264 -c:a aac -movflags +faststart "$f"
+          else
+            python - <<'PY'
+          import hashlib, os, pathlib, urllib.request
+          case = os.environ["SMOKE_CASE"]
+          name, sha, ext = {
+              "0001": ("blackwhite_yuv444p_av1.mp4", "a684c18c3242e8e99e717bbe46e1eb56fe2897dce2d5f3f9fd44137a6a651850", "mp4"),
+              "0002": ("blackwhite_yuv444p_av1.webm", "ca561a495afac229e812ac834fd5444f25817b1a01b8870228af12a1d3bb3ae2", "webm"),
+              "0018": ("four-colors-av1.mp4", "11ee0e19a0f2f579efa6f20c1398b6388ffa3965a0fcecdd4d68444848e51754", "mp4"),
+          }[case]
+          base = "https://raw.githubusercontent.com/chromium/chromium/148.0.7774.0/media/test/data/"
+          with urllib.request.urlopen(base + name, timeout=30) as response:
+              data = response.read()
+          assert hashlib.sha256(data).hexdigest() == sha
+          (pathlib.Path(os.environ["RUNNER_TEMP"]) / "android-smoke" / ("sample." + ext)).write_bytes(data)
+          PY
+            ffmpeg -v error -i "$RUNNER_TEMP"/android-smoke/sample.* -frames:v 1 "$RUNNER_TEMP/android-smoke/reference.png"
+          fi
           python tools/ci/android_original_smoke.py server >"$RUNNER_TEMP/android-smoke/fixture-server.log" 2>&1 &
           trap 'kill $!' EXIT
           python tools/ci/android_original_smoke.py test
@@ -87,10 +110,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/android-smoke"
           timeout 15 adb logcat -d -t 3500 >"$RUNNER_TEMP/android-smoke/logcat.txt" || true
-          rm -f "$RUNNER_TEMP/android-smoke/sample.mp4"
+          rm -f "$RUNNER_TEMP/android-smoke/sample.mp4" "$RUNNER_TEMP/android-smoke/sample.webm"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Android-Preview-37-Smoke-Evidence
+          name: Android-Preview-37-Evidence-${{ matrix.sample }}
           path: ${{ runner.temp }}/android-smoke/
           retention-days: 7

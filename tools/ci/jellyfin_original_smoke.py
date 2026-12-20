@@ -66,7 +66,7 @@ for attempt in range(65):
 print('fixtures indexed',list(ids),'items returned',len(arr),
       'sample names',[x.get('Name') for x in arr[:8]])
 assert all(n in ids for n in want)
-profile={'Name':'Jellyfin Cinema Android · Original','MaxStreamingBitrate':200000000,'MaxStaticBitrate':200000000,
+profile={'Name':'Jellyfin Cinema Android · Original','MaxStreamingBitrate':None,'MaxStaticBitrate':None,
 'DirectPlayProfiles':[{'Type':'Video','Container':'','VideoCodec':'','AudioCodec':''},{'Type':'Audio','Container':'','AudioCodec':''}],'CodecProfiles':[],'TranscodingProfiles':[],'SubtitleProfiles':[]}
 for name in ('CIH264.mp4','CIAV1Single.mp4','CIAV1WebM.webm','CIAV1Main.mp4'):
  ident=ids[name]

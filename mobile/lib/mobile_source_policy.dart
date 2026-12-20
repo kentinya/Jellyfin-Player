@@ -19,6 +19,11 @@ enum MobileSourceMode {
 
   bool get directPlayOnly => this == originalOnly;
   int? get maxStreamingBitrate => this == smooth ? 12000000 : null;
+
+  // An explicit null disables the client profile limit. Omission defaults to
+  // 8 Mbps in Jellyfin, and the server can still apply its own limits.
+  int? get _profileBitrate =>
+      directPlayOnly ? null : (maxStreamingBitrate ?? 200000000);
 }
 
 /// Advertise only detected capabilities. Admission of each HDR10 file also
@@ -44,12 +49,8 @@ Map<String, Object?> androidSourceProfile(
               vp9HdrRanges.isNotEmpty
           ? 'Jellyfin Cinema Android · HDR10'
           : 'Jellyfin Cinema Android · SDR',
-      // Jellyfin defaults both omitted fields to 8 Mbps, which can turn
-      // an otherwise compatible 4K original into an unnecessary transcode.
-      // Match the desktop profile for originals; keep the smooth preset
-      // and Jellyfin's own per-user/remote limits intact.
-      'MaxStreamingBitrate': mode.maxStreamingBitrate ?? 200000000,
-      'MaxStaticBitrate': mode.maxStreamingBitrate ?? 200000000,
+      'MaxStreamingBitrate': mode._profileBitrate,
+      'MaxStaticBitrate': mode._profileBitrate,
       'DirectPlayProfiles': [
         if (allowAllOriginalTracks)
           {
@@ -237,8 +238,8 @@ const _androidSubtitleProfiles = [
 /// Jellyfin's empty direct-play fields accept all matching stream types.
 const _fixedAndroidOriginalProfile = <String, Object?>{
   'Name': 'Jellyfin Cinema Android · Original',
-  'MaxStreamingBitrate': 200000000,
-  'MaxStaticBitrate': 200000000,
+  'MaxStreamingBitrate': null,
+  'MaxStaticBitrate': null,
   'DirectPlayProfiles': [
     {'Type': 'Video', 'Container': '', 'VideoCodec': '', 'AudioCodec': ''},
     {'Type': 'Audio', 'Container': '', 'AudioCodec': ''},

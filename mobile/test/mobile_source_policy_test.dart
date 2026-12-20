@@ -296,6 +296,9 @@ void main() {
     expect(requests.every((r) => r['EnableTranscoding'] == false &&
         r['EnableDirectStream'] == false), isTrue);
     final profile = requests.first['DeviceProfile'] as Map;
+    expect(profile, containsPair('MaxStreamingBitrate', null));
+    expect(profile, containsPair('MaxStaticBitrate', null));
+    expect(requests.first.containsKey('MaxStreamingBitrate'), isFalse);
     expect(profile['CodecProfiles'], isEmpty);
     expect(profile['TranscodingProfiles'], isEmpty);
     expect(profile['DirectPlayProfiles'], [
@@ -454,21 +457,25 @@ void main() {
     expect(source.plan.serverSubtitleStreamIndex, isNull);
     expect(source.delivery, VideoDelivery.directPlay);
   });
-  test('4K Main10 HEVC with a confirmed decoder and EAC3 stays original',
+  test('400 Mbps Main10 HEVC with a confirmed decoder and EAC3 stays original',
       () async {
+    const sourceBitrate = 400000000;
     final requests = <Map<String, dynamic>>[];
     final cap = _Caps({'main 10'}, maxWidth: 3840);
     final source = await negotiateMobileSource(
       _negotiator(requests, (request) {
           final profile = request['DeviceProfile'] as Map;
-          final limit = profile['MaxStreamingBitrate'] as int? ?? 8000000;
-          final staticLimit = profile['MaxStaticBitrate'] as int? ?? 8000000;
+          int? limit(String key) =>
+              profile.containsKey(key) ? profile[key] as int? : 8000000;
+          final streamingLimit = limit('MaxStreamingBitrate');
+          final staticLimit = limit('MaxStaticBitrate');
           return [
             {
               ..._withAudio(_hevc('4k-sdr', 3840, profile: 'Main10'), 'eac3'),
-              'Bitrate': 11000000,
+              'Bitrate': sourceBitrate,
               'SupportsDirectPlay':
-                  limit >= 11000000 && staticLimit >= 11000000,
+                  (streamingLimit == null || streamingLimit >= sourceBitrate) &&
+                      (staticLimit == null || staticLimit >= sourceBitrate),
             },
           ];
         }),
@@ -1179,6 +1186,7 @@ void main() {
       expect(smooth['AllowVideoStreamCopy'], isTrue);
       expect(smooth['MaxStreamingBitrate'], 12000000);
       expect(smooth['DeviceProfile']['MaxStreamingBitrate'], 12000000);
+      expect(smooth['DeviceProfile']['MaxStaticBitrate'], 12000000);
       expect(
         requests.last.url.queryParameters['MaxStreamingBitrate'],
         '12000000',

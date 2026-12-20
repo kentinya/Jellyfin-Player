@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:media_kit/media_kit.dart';
 
+import 'mobile_lan_http.dart';
 import 'mobile_video_audio_focus.dart';
 
 /// One stable single-video player for the page, controls and progress reporter.
@@ -197,7 +198,7 @@ class MobilePlaybackSession extends PlatformPlayer {
         if (engine is NativePlayer &&
             playable is Media &&
             playable.extras?['lanRelay'] == true) {
-          await _openNativeRelay(
+          await openLanMpvMedia(
             engine,
             playable,
             sameSource: sameSource,
@@ -220,46 +221,6 @@ class MobilePlaybackSession extends PlatformPlayer {
         if (sameSource() && !_requestedPlaying && needsFocus) {
           await videoAudioFocus!.release();
         }
-      }
-    });
-  }
-
-  Future<void> _openNativeRelay(
-    NativePlayer engine,
-    Media media, {
-    required bool Function() sameSource,
-    required bool Function() shouldPlay,
-  }) async {
-    final uri = Uri.parse(media.uri);
-    if (uri.scheme != 'http' ||
-        uri.host != '127.0.0.1' ||
-        !uri.hasPort ||
-        uri.userInfo.isNotEmpty ||
-        uri.hasQuery ||
-        uri.hasFragment ||
-        !RegExp(r'^/media/[a-f0-9]{48}(\.[a-z0-9]+)?$').hasMatch(uri.path) ||
-        (media.httpHeaders?.isNotEmpty ?? false)) {
-      throw StateError('Invalid protected loopback media');
-    }
-    // NativePlayer.open writes a temporary playlist and invokes loadlist,
-    // which conflicts with mpv's protected reference policy. add uses
-    // loadfile for the one approved URL, preserving Media (resume/headers)
-    // for media_kit's on-load hooks. Never relax the demuxer's guards.
-    await NativePlayer.lock.synchronized(() async {
-      if (!sameSource()) return;
-      await engine.stop(synchronized: false);
-      if (!sameSource()) return;
-      await engine.pause(synchronized: false);
-      engine.current = <Media>[];
-      await engine.add(media, synchronized: false);
-      if (!sameSource()) return;
-      if (await engine.getProperty('playlist-count') != '1') {
-        throw StateError('Native player rejected the loopback media');
-      }
-      if (!sameSource()) return;
-      await engine.setProperty('playlist-pos', '0');
-      if (sameSource() && shouldPlay()) {
-        await engine.play(synchronized: false);
       }
     });
   }

@@ -22,8 +22,10 @@ abstract interface class MobileMusicEngine implements MusicPlaybackEngine {
 
 /// Creates no native player until a song is selected.
 class NativeMobileMusicEngine implements MobileMusicEngine, MusicNetworkStream {
-  NativeMobileMusicEngine({this.resolve});
+  NativeMobileMusicEngine({this.resolve, Player Function()? createPlayer})
+      : _createPlayer = createPlayer ?? Player.new;
   final MobileLanMedia Function(Uri)? resolve;
+  final Player Function() _createPlayer;
   Player? _player;
   final _changes = StreamController<void>.broadcast();
   final _completed = StreamController<bool>.broadcast();
@@ -32,6 +34,7 @@ class NativeMobileMusicEngine implements MobileMusicEngine, MusicNetworkStream {
   bool _background = false;
   bool _networkStream = false;
   bool _lanHlsApplied = false;
+  int _openRevision = 0;
 
   @override
   bool get networkStream => _networkStream;
@@ -58,7 +61,7 @@ class NativeMobileMusicEngine implements MobileMusicEngine, MusicNetworkStream {
   @override
   Future<void> prepare() async {
     if (_player != null) return;
-    final player = Player();
+    final player = _createPlayer();
     _player = player;
     _subscriptions.addAll([
       player.stream.position.listen((_) => _changes.add(null)),
@@ -75,28 +78,36 @@ class NativeMobileMusicEngine implements MobileMusicEngine, MusicNetworkStream {
     required Map<String, String> headers,
     Duration? start,
   }) async {
+    final player = _player!;
+    final revision = ++_openRevision;
+    bool sameSource() =>
+        identical(_player, player) && revision == _openRevision;
     final media = resolve?.call(uri) ?? MobileLanMedia(uri, headers);
-    if (media.relay) {
-      final native = _player!.platform;
-      if (native is! NativePlayer) throw StateError('本地安全播放不可用');
-      await protectLanMpv(native, hls: media.hls);
-      _lanHlsApplied = media.hls;
-    } else if (_player?.platform case final NativePlayer native
-        when _lanHlsApplied) {
-      await clearLanMpvHls(native);
-      _lanHlsApplied = false;
-    }
-    _updateNetworkStream(
-      isRemoteMusicStream(media.url, trustedRelay: media.relay),
-    );
+    final native = player.platform;
+    final playable =
+        Media(media.url.toString(), httpHeaders: media.headers, start: start);
     try {
-      await _player!.open(
-        Media(media.url.toString(), httpHeaders: media.headers, start: start),
-        play: !_background,
+      if (media.relay) {
+        if (native is! NativePlayer) throw StateError('本地安全播放不可用');
+        await protectLanMpv(native, hls: media.hls);
+        _lanHlsApplied = media.hls;
+      } else if (native is NativePlayer && _lanHlsApplied) {
+        await clearLanMpvHls(native);
+        _lanHlsApplied = false;
+      }
+      if (!sameSource()) return;
+      _updateNetworkStream(
+        isRemoteMusicStream(media.url, trustedRelay: media.relay),
       );
-      if (_background) await _player?.pause();
+      if (media.relay && native is NativePlayer) {
+        await openLanMpvMedia(native, playable,
+            sameSource: sameSource, shouldPlay: () => !_background);
+      } else {
+        await player.open(playable, play: !_background);
+      }
+      if (sameSource() && _background) await player.pause();
     } catch (_) {
-      _updateNetworkStream(false);
+      if (sameSource()) _updateNetworkStream(false);
       rethrow;
     }
   }
@@ -129,12 +140,14 @@ class NativeMobileMusicEngine implements MobileMusicEngine, MusicNetworkStream {
 
   @override
   Future<void> stop() async {
+    ++_openRevision;
     _updateNetworkStream(false);
     await _player?.stop();
   }
 
   @override
   Future<void> dispose() async {
+    ++_openRevision;
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }

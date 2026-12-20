@@ -45,6 +45,7 @@ void main() {
     expect(await quality.start(MobileHdrFormat.sdrBase, const {}, () async {
       expect(values['vid'], 'auto');
       expect(values['options/hwdec'], 'mediacodec-copy');
+      expect(values['options/hwdec-software-fallback'], 'no');
       expect(values['options/vf'], 'format=dolbyvision=no');
     }, gpuNext: true, displayModes: const ['sdr'], dolbyBaseOnly: true), isTrue);
     expect(await quality.close(), isTrue);
@@ -92,6 +93,7 @@ void main() {
     );
     expect(await quality.start(MobileHdrFormat.hdr10, const {}, () async {
       expect(values['options/hwdec'], 'no');
+      expect(values['options/hwdec-software-fallback'], 'yes');
       expect(values['options/target-trc'], 'pq');
     }, gpuNext: true, manualSoftware: true, verifyInputTransfer: true), isTrue);
     expect(diagnostics, [

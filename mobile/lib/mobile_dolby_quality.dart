@@ -92,7 +92,9 @@ class MobileDolbyQuality {
             'vid': 'auto',
             'options/hwdec': manualSoftware ? 'no' :
                 directDecode ? 'mediacodec' : 'mediacodec-copy',
-            'options/hwdec-software-fallback': 'no',
+            // mpv forces video EOF if no hardware decoder is selected and
+            // software fallback is disabled, even with hwdec=no.
+            'options/hwdec-software-fallback': manualSoftware ? 'yes' : 'no',
             if (manualSoftware && preferDav1d)
               'options/vd': 'lavc:libdav1d',
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',

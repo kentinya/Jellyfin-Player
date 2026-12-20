@@ -1016,8 +1016,13 @@ class JellyfinApi {
     }
     bool didExactRetry = false;
     Future<List<PlaybackPlan>?> retryExactOriginal(List<dynamic> sources) async {
-      if (didExactRetry || !directPlayOnly || forceVideoTranscode ||
-          serverPathOnly || item.isAudio) return null;
+      if (didExactRetry ||
+          !directPlayOnly ||
+          forceVideoTranscode ||
+          serverPathOnly ||
+          item.isAudio) {
+        return null;
+      }
       final eligible = sources.whereType<Map<String, dynamic>>().where(
           (source) => mediaSourceId == null || source['Id'] == mediaSourceId).toList();
       if (eligible.length != 1) return null;

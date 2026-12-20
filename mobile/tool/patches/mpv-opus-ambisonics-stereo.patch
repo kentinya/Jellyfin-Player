@@ -1,0 +1,85 @@
+diff --git a/audio/decode/ad_lavc.c b/audio/decode/ad_lavc.c
+index 92b7af8..ae56102 100644
+--- a/audio/decode/ad_lavc.c
++++ b/audio/decode/ad_lavc.c
+@@ -199,6 +199,63 @@ static int send_packet(struct mp_filter *da, struct demux_packet *mpkt)
+     return ret;
+ }
+
++// Opus mapping family 2 carries ACN/SN3D Ambisonics, optionally followed
++// by a conventional stereo pair. Sample the horizontal sound field at
++// virtual speakers 30 degrees either side of the front.
++static AVFrame *opus_ambisonic_stereo(const AVFrame *src)
++{
++    const AVChannelLayout *layout = &src->ch_layout;
++    if (!av_channel_layout_check(layout) || src->format != AV_SAMPLE_FMT_FLTP ||
++        (layout->u.mask != 0 && layout->u.mask != AV_CH_LAYOUT_STEREO))
++        return NULL;
++
++    bool has_stereo = layout->u.mask == AV_CH_LAYOUT_STEREO;
++    int components = layout->nb_channels - (has_stereo ? 2 : 0);
++    if (components != 4 && components != 9)
++        return NULL;
++
++    AVFrame *stereo = av_frame_alloc();
++    if (!stereo)
++        return NULL;
++    stereo->format = AV_SAMPLE_FMT_FLTP;
++    stereo->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
++    stereo->sample_rate = src->sample_rate;
++    stereo->nb_samples = src->nb_samples;
++    if (av_frame_get_buffer(stereo, 0) < 0 || av_frame_copy_props(stereo, src) < 0) {
++        av_frame_free(&stereo);
++        return NULL;
++    }
++
++    const float *planes[11];
++    for (int ch = 0; ch < layout->nb_channels; ch++)
++        planes[ch] = (const float *)src->extended_data[ch];
++
++    float *left = (float *)stereo->extended_data[0];
++    float *right = (float *)stereo->extended_data[1];
++    const float front = 0.8660254038f;
++    const float horizontal_second = 0.4330127019f;
++    const bool second_order = components == 9;
++    // Normalize by the absolute weights for each output to leave headroom
++    // when the directional components and the stereo pair coincide.
++    const float gain = 1.0f / (1.0f + front + 0.5f +
++                               (second_order ? 1.25f + horizontal_second : 0.0f) +
++                               (has_stereo ? 1.0f : 0.0f));
++
++    for (int n = 0; n < src->nb_samples; n++) {
++        float mid = planes[0][n] + front * planes[3][n];
++        float side = 0.5f * planes[1][n];
++        if (second_order) {
++            // At zero elevation ACN 2, 5 and 7 have no contribution.
++            mid += horizontal_second * planes[8][n] - 0.5f * planes[6][n];
++            side += 0.75f * planes[4][n];
++        }
++        left[n] = gain * (mid + side + (has_stereo ? planes[components][n] : 0.0f));
++        right[n] = gain * (mid - side + (has_stereo ? planes[components + 1][n] : 0.0f));
++    }
++
++    return stereo;
++}
++
+ static int receive_frame(struct mp_filter *da, struct mp_frame *out)
+ {
+     struct priv *priv = da->priv;
+@@ -227,7 +284,15 @@ static int receive_frame(struct mp_filter *da, struct mp_frame *out)
+
+     double out_pts = mp_pts_from_av(priv->avframe->pts, &priv->codec_timebase);
+
+-    struct mp_aframe *mpframe = mp_aframe_from_avframe(priv->avframe);
++    AVFrame *stereo = NULL;
++    if (avctx->codec_id == AV_CODEC_ID_OPUS &&
++        priv->avframe->ch_layout.order == AV_CHANNEL_ORDER_AMBISONIC)
++    {
++        stereo = opus_ambisonic_stereo(priv->avframe);
++    }
++
++    struct mp_aframe *mpframe = mp_aframe_from_avframe(stereo ? stereo : priv->avframe);
++    av_frame_free(&stereo);
+     if (!mpframe) {
+         MP_ERR(da, "Converting libavcodec frame to mpv frame failed.\n");
+         return ret;

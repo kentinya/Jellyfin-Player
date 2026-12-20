@@ -29,7 +29,8 @@ for dependency in ffmpeg mpv; do
   done
 done
 (cd deps/ffmpeg && git apply "$work/ffmpeg-8.1-dovi-split.patch")
-(cd deps/mpv && git apply "$work/mpv-compatible-dolby-base.patch")
+(cd deps/mpv && git apply "$work/mpv-compatible-dolby-base.patch" \
+  "$work/mpv-opus-ambisonics-stereo.patch")
 cp flavors/full.sh scripts/ffmpeg.sh
 bash build.sh --arch arm64 mpv
 

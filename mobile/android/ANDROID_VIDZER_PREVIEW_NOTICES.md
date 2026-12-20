@@ -4,6 +4,7 @@ This ARM64 preview rebuilds libmpv and its JNI helper from Vidzer's pinned
 recipe. The FFmpeg 8.1.3 source receives the upstream `dovi_split` bitstream
 filter and its HEVC configuration side-data prerequisite. The mpv patch lets
 the compatible base play without waiting for an unused enhancement layer.
+A second mpv patch renders first- and second-order Ambisonics Opus as stereo.
 The patches and build scripts are provided in the corresponding source archive.
 The producer's exact [build recipe and FFmpeg/mpv patches](https://github.com/vidzer-app/libmpv-android-video-build/tree/33c9ecc122e5a730e7eedb32e5b351fb495ba860)
 are provided together with the corresponding third-party source bundle, including

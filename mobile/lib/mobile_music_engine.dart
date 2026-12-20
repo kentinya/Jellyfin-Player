@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:jellyfin_universal_player/music_playback_session.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -70,6 +71,12 @@ class NativeMobileMusicEngine implements MobileMusicEngine, MusicNetworkStream {
       player.stream.completed.listen(_completed.add),
       player.stream.error.listen(_errors.add),
     ]);
+    if (player.platform case final NativePlayer native
+        when defaultTargetPlatform == TargetPlatform.android) {
+      // Short tracks can reach EOF before OpenSL ES delivers its default
+      // 250 ms batch. Submit smaller batches on the Android music player.
+      await native.setProperty('options/opensles-frames-per-enqueue', '1024');
+    }
   }
 
   @override

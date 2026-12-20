@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
 import 'package:jellyfin_cinema_mobile/mobile_lan_http.dart';
 import 'package:jellyfin_cinema_mobile/mobile_music_engine.dart';
 import 'package:media_kit/media_kit.dart';
@@ -65,6 +66,20 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final song = Uri.parse('http://192.168.1.2/Audio/song/stream');
   final relay = Uri.parse('http://127.0.0.1:9000/media/${'a' * 48}.mp3');
+
+  test('Android music configures shorter OpenSL ES batches before opening',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final native = _NativeEngine();
+    final music = NativeMobileMusicEngine(
+      createPlayer: () => Player(platformPlayer: native),
+    );
+    addTearDown(music.dispose);
+    await music.prepare();
+    expect(native.properties['options/opensles-frames-per-enqueue'], '1024');
+    expect(native.calls, isEmpty);
+  });
 
   for (final background in [false, true]) {
     test('protected music opens one URL with background=$background', () async {

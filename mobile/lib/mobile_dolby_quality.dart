@@ -37,6 +37,7 @@ class MobileDolbyQuality {
   static bool hasNativeHandle(int handle) => handle != 0;
 
   String? outputTransfer;
+  bool usedCompatibleBase = false;
   bool filtersEnabled = false;
   String failure = '未取得画质渲染窗口';
 
@@ -56,7 +57,7 @@ class MobileDolbyQuality {
     bool manualSoftware = false,
     bool preferDav1d = false,
     bool dolbyBaseOnly = false,
-    bool discardDolbyEnhancementLayer = false,
+    MobileHdrFormat? compatibleDolbyBase,
     bool verifyInputTransfer = false,
     bool directDecode = false,
   }) async {
@@ -64,9 +65,25 @@ class MobileDolbyQuality {
       return false;
     }
     filtersEnabled = gpuNext && pictureOptions.isNotEmpty;
+    final startupClock = Stopwatch()..start();
+    var stage = 'acquire-window';
+    var lastCheck = 'no-state';
+    var ready = false;
+    Future<T?> readSurface<T>(String method) async {
+      try {
+        return await channel.invokeMethod<T>(method)
+            .timeout(const Duration(milliseconds: 450));
+      } catch (error) {
+        diagnostic?.call('libmpv surface-check failed method=$method '
+            'type=${error.runtimeType} elapsedMs=${startupClock.elapsedMilliseconds}');
+        rethrow;
+      }
+    }
     channel.setMethodCallHandler((call) async {
       if (call.method == 'surfaceLost' && _close == null) {
         _lost = true;
+        diagnostic?.call('libmpv surface-lost '
+            'reason=${startupStateValue("${call.arguments ?? ''}")} stage=$stage');
         onLost();
       }
     });
@@ -76,6 +93,7 @@ class MobileDolbyQuality {
         _leaseRequested = true;
         final acquired = await channel.invokeMethod<Object?>('acquireMpvPq', {
           'handle': handle, 'modes': displayModes, 'gpuNext': gpuNext,
+          if (diagnostic != null) 'diagnose': true,
         }).timeout(const Duration(milliseconds: 450));
         if (acquired == false) {
           failure = '系统显示窗口或 gpu-next 初始化失败';
@@ -101,18 +119,19 @@ class MobileDolbyQuality {
             'options/target-trc': hdrOutput ? acquired : 'srgb',
             'options/target-peak': hdrOutput ? '1000' : '100',
             if (!gpuNext || dolbyBaseOnly) 'options/vf': 'format=dolbyvision=no',
-            if (discardDolbyEnhancementLayer) 'options/vd-lavc-dovi-fel': 'no',
             for (final entry in pictureOptions.entries)
               'options/${entry.key}': entry.value,
             'mute': 'yes',
           };
           for (final setting in settings.entries) {
             if (!_live) return false;
+            stage = 'configure:${setting.key}';
             failure = '画质参数设置失败（${setting.key}）';
             _saved[setting.key] = await read(setting.key);
             await write(setting.key, setting.value);
           }
           if (!_live) return false;
+          stage = 'verify-decoder-options';
           if ((await read('vid')).trim() != 'auto') {
             failure = 'Vidzer 无法启用视频轨';
             return false;
@@ -122,14 +141,33 @@ class MobileDolbyQuality {
             return false;
           }
           _opened = true;
+          stage = 'open-source';
           failure = '未能打开原片';
           await open();
           diagnostic?.call('libmpv open-command-complete software=$manualSoftware');
           failure = '未收到解码状态';
+          stage = 'first-frame-check';
           final frames = Stopwatch()..start();
+          const dolbyDeadline = Duration(seconds: 6);
+          const baseDeadline = Duration(seconds: 2);
+          int? framesBeforeBase;
           var reportedOutput = false;
           var reportedSubmission = false;
-          while (_live && frames.elapsed < const Duration(seconds: 6)) {
+          while (_live) {
+            if (frames.elapsed >= dolbyDeadline && framesBeforeBase == null) {
+              if (compatibleDolbyBase == null) break;
+              stage = 'compatible-base-switch';
+              final count = await readSurface<int>('mpvFrameCount');
+              _saved['options/vf'] = await read('options/vf');
+              if (!_live || count == null) break;
+              // Reconfigure the existing filter chain on the same source.
+              await write('options/vf', 'format=dolbyvision=no:enhancement-layer=no');
+              framesBeforeBase = count;
+              frames.reset();
+              stage = 'compatible-base-check';
+              diagnostic?.call('libmpv requesting compatible Dolby base');
+            }
+            if (framesBeforeBase != null && frames.elapsed >= baseDeadline) break;
             final state = await Future.wait([
               read('current-vo'),
               read('hwdec-current'),
@@ -138,8 +176,9 @@ class MobileDolbyQuality {
               // The stream Profile is selected separately. Per-frame RPU
               // presence is exposed by the Dolby color system, not a Profile property.
               read('video-out-params/colormatrix'),
-              channel.invokeMethod<bool>('pqShown')
-                  .timeout(const Duration(milliseconds: 450)),
+              readSurface<bool>('pqShown'),
+              if (framesBeforeBase != null)
+                readSurface<int>('mpvFrameCount'),
             ]);
             final baseSignal = !verifyInputTransfer ||
                 hasBaseTransfer(input, '${state[2]}');
@@ -168,6 +207,21 @@ class MobileDolbyQuality {
               }
             }
             final matrix = '${state[4]}'.trim().toLowerCase();
+            final baseReady = compatibleDolbyBase != null &&
+                matrix.isNotEmpty && matrix != 'dolbyvision' &&
+                hasCompatibleBaseFrame(compatibleDolbyBase, '${state[2]}', pixel) &&
+                acceptsProcessedFrame(null, '${state[0]}', decoder, pixel, matrix,
+                    manualSoftware: manualSoftware, directDecode: directDecode);
+            final firstFrame = state[5] == true &&
+                (framesBeforeBase == null || (state[6] is int &&
+                    (state[6] as int) > framesBeforeBase));
+            if (diagnostic != null) {
+              lastCheck = 'vo=${startupStateValue("${state[0]}")} '
+                  'hwdec=${startupStateValue(decoder)} pixel=${startupStateValue(pixel)} '
+                  'transfer=${startupStateValue("${state[2]}")} matrix=${startupStateValue(matrix)} '
+                  'pqShown=${state[5]} decoderMatches=$decoderMatches '
+                  'transferMatches=$baseSignal frameMatches=$processed compatibleBase=$baseReady';
+            }
             final safeMatrix = const {
               'dolbyvision', 'bt.2020-ncl', 'bt.2020-cl', 'bt.709', 'bt.601',
             }.contains(matrix) ? matrix : '未报告';
@@ -178,13 +232,21 @@ class MobileDolbyQuality {
                     : dolbyProfile != null && matrix != 'dolbyvision'
                         ? 'GPU 已提交画面，但视频帧未报告杜比色彩数据（$safeMatrix）'
                         : 'GPU 已提交画面，但片源格式未通过检查';
-            if (_live && state[5] == true && processed) {
+            if (_live && firstFrame &&
+                (baseReady || (framesBeforeBase == null && processed))) {
+              usedCompatibleBase = baseReady;
+              if (usedCompatibleBase) {
+                diagnostic?.call('libmpv compatible Dolby base verified');
+              }
               diagnostic?.call('libmpv startup verified');
+              stage = 'unmute';
               await write('mute', _saved['mute'] ?? 'no');
-              return _live;
+              ready = _live;
+              return ready;
             }
             await Future<void>.delayed(const Duration(milliseconds: 90));
           }
+          if (_live && stage != 'compatible-base-switch') stage = 'first-frame-deadline';
           if (_live && manualSoftware) {
             final detail = await Future.wait([
               read('hwdec-current'),
@@ -214,8 +276,15 @@ class MobileDolbyQuality {
         }
         await Future<void>.delayed(const Duration(milliseconds: 90));
       }
-    } catch (_) {
+      if (_live) stage = 'acquire-window-deadline';
+    } catch (error) {
       // Caller restores the original playback path after the renderer closes.
+      diagnostic?.call('libmpv startup exception stage=$stage type=${error.runtimeType}');
+    } finally {
+      if (!ready) {
+        diagnostic?.call('libmpv startup exit stage=$stage elapsedMs=${startupClock.elapsedMilliseconds} '
+            'current=${current()} surfaceLost=$_lost closing=${_close != null} $lastCheck');
+      }
     }
     return false;
   }
@@ -236,8 +305,8 @@ class MobileDolbyQuality {
       (profile == null ||
           (colorMatrix.trim().toLowerCase() == 'dolbyvision' &&
               (allow8BitDolby || (const {5, 8}.contains(profile) && trustDolbyFrameMetadata) ||
-                  (directDecode && pixelFormat.trim() == 'mediacodec') || RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
-                  .hasMatch(pixelFormat.trim().toLowerCase()))));
+                  (directDecode && pixelFormat.trim() == 'mediacodec') ||
+                  is10Bit420(pixelFormat))));
 
   static bool hasBaseTransfer(MobileHdrFormat base, String gamma) {
     final transfer = gamma.trim().toLowerCase();
@@ -248,12 +317,24 @@ class MobileDolbyQuality {
     };
   }
 
+  static bool hasCompatibleBaseFrame(
+      MobileHdrFormat base, String gamma, String pixelFormat) {
+    if (base == MobileHdrFormat.sdrBase) {
+      return const {'bt.1886', 'bt.709', 'srgb', 'gamma2.2', 'gamma2.4'}
+          .contains(gamma.trim().toLowerCase());
+    }
+    return hasBaseTransfer(base, gamma) && is10Bit420(pixelFormat);
+  }
+
+  static bool is10Bit420(String pixelFormat) =>
+      RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
+          .hasMatch(pixelFormat.trim().toLowerCase());
+
   static bool acceptsFrame(
     MobileHdrFormat base, String vo, String hwdec, String gamma, String pixelFormat,
   ) {
     return vo.trim() == 'libmpv' && hwdec.trim() == 'mediacodec-copy' &&
-        hasBaseTransfer(base, gamma) && RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
-            .hasMatch(pixelFormat.trim().toLowerCase());
+        hasBaseTransfer(base, gamma) && is10Bit420(pixelFormat);
   }
 
   Future<bool> close() => _close ??= _shutdown();

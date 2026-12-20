@@ -9,6 +9,20 @@ MobileHdrFormat? mobileDolbyCompatibleBase(MobileHdrSourceKind? source) =>
       _ => mobileAv1Dolby10Base(source),
     };
 
+/// Keep the EGL window usable by both Dolby processing and its compatible
+/// base, so the player can render either from the same open source.
+List<String> mobileLocalDolbyDisplayModes(
+  MobileHdrSourceKind source, Set<int> displays,
+) {
+  final base = mobileDolbyCompatibleBase(source);
+  final modes = mobileProcessedDisplayModes(source, true, displays);
+  return switch (base) {
+    MobileHdrFormat.hdr10 => modes.where((mode) => mode != 'hlg').toList(),
+    MobileHdrFormat.hlg => modes.where((mode) => mode != 'pq').toList(),
+    _ => modes,
+  };
+}
+
 bool isSameEditionDolbyBase({
   required String originalId,
   required MobileHdrRoute? originalRoute,

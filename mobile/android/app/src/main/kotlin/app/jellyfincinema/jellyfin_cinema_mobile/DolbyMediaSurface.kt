@@ -711,6 +711,7 @@ private class DolbyMediaSurface(
                             require(FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_TRUEHD))
                         }
                         expectedProfile = if (expectHdr10Base || processingSdr) null else when (call.argument<Int>("dvProfile")) {
+                            4 -> CodecProfileLevel.DolbyVisionProfileDvheDtr
                             5 -> CodecProfileLevel.DolbyVisionProfileDvheStn
                             7 -> CodecProfileLevel.DolbyVisionProfileDvheDtb
                             8 -> CodecProfileLevel.DolbyVisionProfileDvheSt

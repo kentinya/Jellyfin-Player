@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.util.Log
 import android.view.Display
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicBoolean
@@ -16,6 +17,7 @@ internal class MpvPqRenderer(
     private val display: Display,
     private val candidates: List<String>,
     private val gpuNext: Boolean,
+    private val diagnostic: Boolean,
     private val ready: (String?) -> Unit,
     private val shown: () -> Unit,
     private val lost: () -> Unit,
@@ -31,6 +33,8 @@ internal class MpvPqRenderer(
     private var window = EGL14.EGL_NO_SURFACE
     private var render = 0L
     private var first = true
+    @Volatile var submittedFrames = 0
+        private set
     private var transfer = "sdr"
     private var bitDepth = 8
 
@@ -40,7 +44,10 @@ internal class MpvPqRenderer(
 
     init {
         worker.post {
-            val started = !closing.get() && runCatching { start() }.isSuccess
+            val started = !closing.get() && runCatching { start() }.onFailure {
+                if (diagnostic) Log.w("CinemaMpvSurface",
+                    "renderer-init-failed type=${it.javaClass.simpleName} eglError=${EGL14.eglGetError()}")
+            }.isSuccess
             main.post { if (!closing.get()) ready(if (started) transfer else null) }
             if (started) tick()
         }
@@ -79,21 +86,32 @@ internal class MpvPqRenderer(
     private val size = IntArray(2)
     private fun tick() {
         if (closing.get()) return
+        var stage = "surface-validity"
         val ok = runCatching {
             check(output.isValid && displaySupports(transfer))
+            stage = "eglQuerySurface"
             check(EGL14.eglQuerySurface(egl, window, EGL14.EGL_WIDTH, size, 0) &&
                 EGL14.eglQuerySurface(egl, window, EGL14.EGL_HEIGHT, size, 1))
             if (size[0] > 0 && size[1] > 0) {
+                stage = "mpv-render"
                 val draw = drawRender(render, size[0], size[1], bitDepth)
                 check(draw >= 0)
                 if (draw == 1) {
+                    stage = "eglSwapBuffers"
                     check(EGL14.eglSwapBuffers(egl, window))
+                    submittedFrames++
                     if (first) {
                         first = false
+                        if (diagnostic) Log.i("CinemaMpvSurface",
+                            "first-swap output=$transfer bits=$bitDepth window=${size[0]}x${size[1]}")
                         main.post { if (!closing.get()) shown() }
                     }
                 }
             }
+        }.onFailure {
+            if (diagnostic) Log.w("CinemaMpvSurface",
+                "renderer-exit stage=$stage type=${it.javaClass.simpleName} " +
+                    "eglError=${EGL14.eglGetError()} submitted=$submittedFrames")
         }.isSuccess
         if (ok) worker.postDelayed({ tick() }, 10)
         else main.post { if (!closing.get()) lost() }

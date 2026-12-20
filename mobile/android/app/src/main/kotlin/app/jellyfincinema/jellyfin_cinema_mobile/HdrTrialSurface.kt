@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -73,6 +74,8 @@ private class HdrTrialSurface(
     private var mpvPq: MpvPqRenderer? = null
     private var mpvReady: String? = null
     private var mpvFailed = false
+    private var diagnoseMpv = false
+    private var lastPqReply: Boolean? = null
 
     private fun startPq(holder: SurfaceHolder) {
         val display = view.display ?: return
@@ -143,13 +146,17 @@ private class HdrTrialSurface(
                         result.success(mpvReady)
                     } else {
                         if (pq && mpvPq == null && display != null && view.holder.surface.isValid) {
-                            mpvPq = MpvPqRenderer(handle, view.holder.surface, display, modes, gpuNext,
+                            diagnoseMpv = params?.get("diagnose") == true
+                            mpvPq = MpvPqRenderer(handle, view.holder.surface, display, modes, gpuNext, diagnoseMpv,
                                 ready = { mode -> mpvReady = mode; mpvFailed = mode == null },
-                                shown = { pqShown = true },
+                                shown = {
+                                    pqShown = true
+                                    if (diagnoseMpv) Log.i("CinemaMpvSurface", "first-swap callback received")
+                                },
                                 lost = {
                                     mpvFailed = true
                                     pqShown = false
-                                    invalidateLease()
+                                    invalidateLease("renderer-exit")
                                 },
                             )
                         }
@@ -157,6 +164,8 @@ private class HdrTrialSurface(
                     }
                 }
                 "releaseMpvPq" -> {
+                    if (diagnoseMpv) Log.i("CinemaMpvSurface",
+                        "release-requested submitted=${mpvPq?.submittedFrames}")
                     mpvReady = null
                     pqShown = false
                     lostLease = true
@@ -168,7 +177,16 @@ private class HdrTrialSurface(
                         result.success(null)
                     }
                 }
-                "pqShown" -> result.success(pq && pqShown && !pqFailed && !mpvFailed && !lostLease)
+                "pqShown" -> {
+                    val shown = pq && pqShown && !pqFailed && !mpvFailed && !lostLease
+                    if (diagnoseMpv && lastPqReply != shown) {
+                        lastPqReply = shown
+                        Log.i("CinemaMpvSurface", "pqShown=$shown firstSwapCallback=$pqShown " +
+                            "mpvFailed=$mpvFailed lostLease=$lostLease submitted=${mpvPq?.submittedFrames}")
+                    }
+                    result.success(shown)
+                }
+                "mpvFrameCount" -> result.success(mpvPq?.submittedFrames)
                 "valid" -> result.success(!destroyed && !lostLease && reference != 0L && view.holder.surface.isValid)
                 "release" -> {
                     val idToRelease = reference
@@ -192,21 +210,23 @@ private class HdrTrialSurface(
         }
     }
 
-    private fun invalidateLease() {
+    private fun invalidateLease(reason: String = "pq-bridge-failed") {
         if ((reference != 0L || mpvPq != null) && !lostLease) {
             lostLease = true
-            channel.invokeMethod("surfaceLost", null)
+            if (diagnoseMpv) Log.w("CinemaMpvSurface",
+                "surface-lost reason=$reason submitted=${mpvPq?.submittedFrames}")
+            channel.invokeMethod("surfaceLost", reason)
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        invalidateLease()
+        invalidateLease("surface-destroyed")
         if (reference == 0L) closePq()
     }
 
     override fun dispose() {
         destroyed = true
-        invalidateLease()
+        invalidateLease("view-disposed")
         view.holder.removeCallback(this)
         // Keep the channel alive while mpv is shutting down. An invalid
         // Surface is not a license to delete a global ref under the decoder.

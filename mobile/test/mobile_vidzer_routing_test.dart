@@ -4,8 +4,8 @@ import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 
 void main() {
   test('HDR mode is selected from the display capabilities and source', () {
-    expect(mobileProcessedDisplayModes(MobileHdrSourceKind.dv84, true, {2, 3}), ['hlg', 'pq']);
-    expect(mobileProcessedDisplayModes(MobileHdrSourceKind.dv81, true, {1, 2}), ['pq']);
+    expect(mobileProcessedDisplayModes(MobileHdrSourceKind.dv84, true, {2, 3}), ['hlg', 'pq', 'sdr']);
+    expect(mobileProcessedDisplayModes(MobileHdrSourceKind.dv81, true, {1, 2}), ['pq', 'sdr']);
     expect(mobileProcessedDisplayModes(MobileHdrSourceKind.dv5, true, {}), ['sdr']);
     expect(mobileProcessedDisplayModes(MobileHdrSourceKind.dv82, true, {2, 3}), ['sdr']);
     expect(mobileProcessedDisplayModes(null, false, {2, 3}), ['sdr']);

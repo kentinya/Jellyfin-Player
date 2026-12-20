@@ -54,7 +54,7 @@ List<(String, String)> mpvPictureToHdrOptions(
   ('gpu-context', 'android'),
   ('hwdec', manualSoftware ? 'no' : 'mediacodec-copy'),
   ('vid', 'auto'),
-  ('hwdec-software-fallback', 'no'),
+  ('hwdec-software-fallback', manualSoftware ? 'yes' : 'no'),
   ...pictureOptions,
   ('target-prim', 'bt.709'),
   ('target-trc', 'bt.1886'),

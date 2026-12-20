@@ -326,7 +326,7 @@ class MainActivity : FlutterActivity() {
                             val mode = when {
                                 codec == "hevc" && profile == "sdr" && bitDepth == 8 -> "main"
                                 codec == "hevc" && profile == "sdr" && bitDepth == 10 -> "main 10"
-                                codec == "hevc" && profile in setOf("hdr10", "hdr10plus", "hlg", "dv5", "dv7", "dv8") -> "hevc-$profile"
+                                codec == "hevc" && profile in setOf("hdr10", "hdr10plus", "hlg", "dv4", "dv5", "dv7", "dv8") -> "hevc-$profile"
                                 codec == "av1" && profile in setOf("hdr10", "hdr10plus", "hlg", "dv10") -> "av1-$profile"
                                 codec == "vp9" && profile in setOf("hdr10", "hlg") -> "vp9-$profile"
                                 else -> null
@@ -380,6 +380,7 @@ class MainActivity : FlutterActivity() {
             "main 10" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
             "hevc-hdr10" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
             "hevc-hdr10plus" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus
+            "hevc-dv4" -> MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION to MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheDtr
             "hevc-dv5" -> MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION to MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheStn
             "hevc-dv7" -> MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION to MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheDtb
             "hevc-dv8" -> MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION to MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt

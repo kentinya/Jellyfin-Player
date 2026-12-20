@@ -1,6 +1,7 @@
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 import 'mobile_dolby_compatibility.dart';
+import 'mobile_dolby_engine.dart';
 import 'mobile_hdr_format.dart';
 
 typedef MobileOriginalOutput = ({
@@ -84,12 +85,12 @@ MobileOriginalOutput? mpvOriginalOutput(
           convertSdr && displays.contains(MobileHdrFormat.hdr10.displayType)
     );
   }
-  if (kind == MobileHdrSourceKind.dv5) {
-    final output = displays.contains(MobileHdrFormat.hdr10.displayType)
-        ? MobileHdrFormat.hdr10
-        : displays.contains(MobileHdrFormat.hlg.displayType)
-            ? MobileHdrFormat.hlg
-            : MobileHdrFormat.sdrBase;
+  if (mobileLocalDolbyProfile(kind) != null) {
+    final output = switch (mobileLocalDolbyDisplayModes(kind, displays).first) {
+      'pq' => MobileHdrFormat.hdr10,
+      'hlg' => MobileHdrFormat.hlg,
+      _ => MobileHdrFormat.sdrBase,
+    };
     return (
       hdr: MobileHdrRoute(kind, output, localProcessed: true),
       software: software,
@@ -110,7 +111,27 @@ MobileOriginalOutput? mpvOriginalOutput(
   );
 }
 
-/// Only the initial Media3 attempt may hand over to a second engine.
+Future<bool> startMedia3Original({
+  required bool preferSoftware,
+  required bool Function() current,
+  required Future<MobileOriginalOutput?> Function(bool preferSoftware) select,
+  required Future<({DolbyStartup status, bool videoDecoderFailed})> Function(
+      MobileOriginalOutput output) tryOutput,
+}) async {
+  final output = await select(preferSoftware);
+  if (!current() || output == null) return false;
+  final first = await tryOutput(output);
+  if (first.status == DolbyStartup.ready) return true;
+  if (!current() || output.software ||
+      first.status != DolbyStartup.unsupported || !first.videoDecoderFailed) {
+    return false;
+  }
+  final software = await select(true);
+  if (!current() || software == null || !software.software) return false;
+  return (await tryOutput(software)).status == DolbyStartup.ready;
+}
+
+/// One Media3 path may hand over to a single libmpv attempt.
 Future<bool> startOriginalVideo({
   required bool pictureProcessing,
   required bool Function() current,

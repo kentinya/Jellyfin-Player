@@ -156,7 +156,8 @@ class MobilePlaybackSession extends PlatformPlayer {
   }) =>
       open(
         Media(url.toString(),
-            start: start,
+            // A zero start makes libmpv seek instead of reading from the beginning.
+            start: start.inMilliseconds == 0 ? null : start,
             extras: {
               if (dolbyProfile != null) 'dvProfile': dolbyProfile,
               if (hdr10Base || p7Hdr10Base) 'hdr10Base': true,

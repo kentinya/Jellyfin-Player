@@ -9,6 +9,7 @@ enum MobileHdrFormat {
   hdr10Plus('hdr10plus', 'HDR10+', 4),
   hlg('hlg', 'HLG', 3),
   sdrBase('sdr', 'SDR', 0),
+  dolby4('dv4', '杜比视界 P4', 1),
   dolby5('dv5', '杜比视界 P5', 1),
   dolby7('dv7', '杜比视界 P7', 1),
   dolby8('dv8', '杜比视界 P8', 1),
@@ -18,6 +19,7 @@ enum MobileHdrFormat {
   final String wire, label;
   final int displayType;
   int? get dolbyProfile => switch (this) {
+        dolby4 => 4,
         dolby5 => 5,
         dolby7 => 7,
         dolby8 => 8,
@@ -27,8 +29,19 @@ enum MobileHdrFormat {
 }
 
 enum MobileHdrSourceKind {
-  hdr10, hdr10Plus, hlg, dv5, dv7, dv81, dv82, dv84, dv100, dv101, dv104
+  hdr10, hdr10Plus, hlg, dv4, dv5, dv7, dv81, dv82, dv84, dv100, dv101, dv104
 }
+
+int? mobileLocalDolbyProfile(MobileHdrSourceKind? source) => switch (source) {
+  MobileHdrSourceKind.dv4 => 4,
+  MobileHdrSourceKind.dv5 => 5,
+  MobileHdrSourceKind.dv7 => 7,
+  MobileHdrSourceKind.dv81 || MobileHdrSourceKind.dv82 ||
+    MobileHdrSourceKind.dv84 => 8,
+  MobileHdrSourceKind.dv100 || MobileHdrSourceKind.dv101 ||
+    MobileHdrSourceKind.dv104 => 10,
+  _ => null,
+};
 
 bool mobileAv1Dolby10(MobileHdrSourceKind? kind) => const {
   MobileHdrSourceKind.dv100, MobileHdrSourceKind.dv101, MobileHdrSourceKind.dv104,
@@ -154,6 +167,10 @@ MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
       return null;
     }
     if (codec != 'hevc' || track.blPresentFlag == 0) return null;
+    if (track.dolbyVisionProfile == 4) {
+      if (track.rpuPresentFlag == 0 || track.elPresentFlag == 0) return null;
+      return MobileHdrSourceKind.dv4;
+    }
     if (track.dolbyVisionProfile == 5) {
       if ((bc != null && bc != 0) ||
           track.rpuPresentFlag == 0 ||
@@ -284,6 +301,7 @@ List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind,
           MobileHdrFormat.dolby8,
           MobileHdrFormat.sdrBase
         ],
+      MobileHdrSourceKind.dv4 => const [MobileHdrFormat.dolby4],
       MobileHdrSourceKind.dv5 => const [MobileHdrFormat.dolby5],
       MobileHdrSourceKind.dv100 => const [MobileHdrFormat.dolby10],
       MobileHdrSourceKind.dv101 => [
@@ -361,8 +379,8 @@ List<String> mobileProcessedDisplayModes(
     if (hlgSource && displays.contains(3)) 'hlg',
     if (displays.contains(2)) 'pq',
     if (!hlgSource && displays.contains(3)) 'hlg',
-    // Retain P5's RPU conversion if this device cannot create an HDR window.
-    if (source == MobileHdrSourceKind.dv5) 'sdr',
+    // Retain RPU conversion if this device cannot create an HDR window.
+    if (mobileLocalDolbyProfile(source) != null) 'sdr',
   ];
   return candidates.isEmpty ? const ['sdr'] : candidates;
 }

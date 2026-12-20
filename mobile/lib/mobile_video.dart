@@ -1193,6 +1193,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _nativeNetworkFailure |= networkFailure;
       if (!_dolbyQualityAttempt ||
           MobileDolbyQuality.abortOnPlayerError(networkFailure: networkFailure)) {
+        if (_playbackDiagnostics && !_nativeFailed && _dolbyQualityAttempt) {
+          _logPlayback('libmpv startup interrupted by player error network=$networkFailure');
+        }
         _nativeFailed = true;
       }
       return;
@@ -1641,40 +1644,51 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         try {
           final displays = await hdrCaps.displayTypes();
           showSdrOutputNotice(displays);
-          final output = await media3OriginalOutput(video,
-            displays: displays,
-            convertSdr: settings.sdrToHdr,
+          return await startMedia3Original(
             preferSoftware: preferSoftware,
-            supportsSystemSoftware: () async =>
-                (await MobileSoftwareVideo.probeMedia3(systemOnly: true)).acceptsManual(video),
-            supportsHardwareVideo: () => videoCaps.supportsHardware(video),
-            supportsHardwareHdr: (format) => hdrCaps.supports(format, video),
-            media3P7Base: _media3P7Base,
+            current: current,
+            select: (software) async {
+              final output = await media3OriginalOutput(video,
+                displays: displays,
+                convertSdr: settings.sdrToHdr,
+                preferSoftware: software,
+                supportsSystemSoftware: () async =>
+                    (await MobileSoftwareVideo.probeMedia3(systemOnly: true)).acceptsManual(video),
+                supportsHardwareVideo: () => videoCaps.supportsHardware(video),
+                supportsHardwareHdr: (format) => hdrCaps.supports(format, video),
+                media3P7Base: _media3P7Base,
+              );
+              if (output == null) {
+                failure = 'Media3 没有已确认的原片解码和输出路径。';
+              }
+              return output;
+            },
+            tryOutput: (output) async {
+              final source = original.withHdrRoute(output.hdr);
+              _source = source;
+              if (_playbackDiagnostics) {
+                _logPlayback('original route=Media3 software=${output.software} '
+                    'output=${output.hdr?.output.wire ?? (output.sdrToHdr ? "pq" : "sdr")}');
+              }
+              try {
+                final status = await _tryMedia3(source, strictSurface: true,
+                    softwareVideo: output.software, sdrToHdr: output.sdrToHdr,
+                    configuredOriginal: true);
+                if (status != DolbyStartup.ready) {
+                  failure = 'Media3 未能起播原片（${status.name}）。';
+                }
+                return (status: status,
+                    videoDecoderFailed: _dolby?.videoDecoderFailed == true);
+              } finally {
+                if (current() && !_dolbyReady && (_dolby != null || _dolbyVisible)) {
+                  await _releaseMedia3();
+                }
+              }
+            },
           );
-          if (!current()) return false;
-          if (output == null) {
-            failure = 'Media3 没有已确认的原片解码和输出路径。';
-            return false;
-          }
-          final source = original.withHdrRoute(output.hdr);
-          _source = source;
-          if (_playbackDiagnostics) {
-            _logPlayback('original route=Media3 software=${output.software} '
-                'output=${output.hdr?.output.wire ?? (output.sdrToHdr ? "pq" : "sdr")}');
-          }
-          final result = await _tryMedia3(source, strictSurface: true,
-              softwareVideo: output.software, sdrToHdr: output.sdrToHdr,
-              configuredOriginal: true);
-          if (result == DolbyStartup.ready) return true;
-          failure = 'Media3 未能起播原片（${result.name}）。';
-          return false;
         } catch (_) {
           failure = 'Media3 无法打开原片。';
           return false;
-        } finally {
-          if (current() && !_dolbyReady && (_dolby != null || _dolbyVisible)) {
-            await _releaseMedia3();
-          }
         }
       },
       tryMpv: ({required retry}) async {
@@ -1719,7 +1733,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         }
         _nativeOpening = _tryMpvOutput(source,
             applyFilters: settings.pictureProcessing,
-            manualSoftware: output.software);
+            manualSoftware: output.software,
+            displays: displays);
         if (await _nativeOpening!) return true;
         failure = _qualityStartupFailure ?? 'libmpv 未取得可验证的首帧。';
         return false;
@@ -1731,7 +1746,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<bool> _tryMpvOutput(MobileVideoSource source,
-      {required bool applyFilters, required bool manualSoftware}) async {
+      {required bool applyFilters, required bool manualSoftware,
+      required Set<int> displays}) async {
     _qualityStartupFailure = null;
     bool cannotStart(String reason) {
       _qualityStartupFailure = reason;
@@ -1740,10 +1756,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final engine = _playback.native;
     if (engine == null) return cannotStart('未取得 libmpv 播放器');
     final route = source.hdrRoute;
-    final base = mobileDolbyCompatibleBase(route?.source) ??
+    final compatibleBase = mobileDolbyCompatibleBase(route?.source);
+    final base = compatibleBase ??
         (route == null ? null : mobileSdrToneMapBase(route.source)) ??
         MobileHdrFormat.sdrBase;
-    final displayModes = [switch (route?.output) {
+    final dolbyProfile = mobileLocalDolbyProfile(route?.source);
+    final displayModes = dolbyProfile != null
+        ? mobileLocalDolbyDisplayModes(route!.source, displays)
+        : [switch (route?.output) {
       MobileHdrFormat.hdr10 => 'pq',
       MobileHdrFormat.hlg => 'hlg',
       _ => 'sdr',
@@ -1761,8 +1781,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         // Keep mpv's default selection when the exact decoder is unreported.
       }
     }
-    final useBaseOnly = mobileDolbyCompatibleBase(route?.source) != null;
-    final dolbyProfile = route?.source == MobileHdrSourceKind.dv5 ? 5 : null;
     final handle = await _playback.primary.handle;
     if (!mounted || _leaving) return false;
     if (!MobileDolbyQuality.hasNativeHandle(handle)) {
@@ -1787,6 +1805,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
       return cannotStart('Android 未创建画质处理显示窗口');
     }
+    final reportedPropertyErrors = <String>{};
     final quality = MobileDolbyQuality(
       channel: channel,
       handle: handle,
@@ -1794,7 +1813,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         try {
           return await engine.getProperty(name, waitForInitialization: false)
               .timeout(const Duration(milliseconds: 450));
-        } catch (_) {
+        } catch (error) {
+          if (_playbackDiagnostics && reportedPropertyErrors.add(name)) {
+            _logPlayback('libmpv property read failed name=$name type=${error.runtimeType}');
+          }
           return '';
         }
       },
@@ -1823,7 +1845,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }) : null;
     final formatDiagnostics = _playbackDiagnostics ? engine.stream.videoParams.listen((params) {
       if ((params.w ?? 0) > 0 && (params.h ?? 0) > 0) {
-        _logPlayback('libmpv video-params size=${params.w}x${params.h}');
+        _logPlayback('libmpv video-params size=${params.w}x${params.h} '
+            'pixel=${MobileDolbyQuality.startupStateValue(params.pixelformat ?? '')}');
       }
     }) : null;
     final selectionDiagnostics = _playbackDiagnostics ? engine.stream.track.listen((track) {
@@ -1847,20 +1870,42 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         trustDolbyFrameMetadata: dolbyProfile == 5,
         manualSoftware: manualSoftware,
         preferDav1d: preferDav1d,
-        dolbyBaseOnly: useBaseOnly,
-        discardDolbyEnhancementLayer: route?.source == MobileHdrSourceKind.dv7,
-        verifyInputTransfer: const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(base)).whenComplete(() async {
+        compatibleDolbyBase: compatibleBase,
+        verifyInputTransfer: dolbyProfile == null &&
+            const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(base)).whenComplete(() async {
           await trackDiagnostics?.cancel();
           await formatDiagnostics?.cancel();
           await selectionDiagnostics?.cancel();
         });
     if (ready && _nativeCurrent) {
       setState(() {
+        if (dolbyProfile != null && route != null) {
+          final actualOutput = switch (quality.outputTransfer) {
+            'pq' => MobileHdrFormat.hdr10,
+            'hlg' => MobileHdrFormat.hlg,
+            _ => MobileHdrFormat.sdrBase,
+          };
+          if (actualOutput != route.output || quality.usedCompatibleBase) {
+            _source = source.withHdrRoute(MobileHdrRoute(
+              route.source,
+              actualOutput,
+              localProcessed: !quality.usedCompatibleBase,
+              toneMapToSdr: quality.usedCompatibleBase &&
+                  compatibleBase != actualOutput,
+            ));
+          }
+        }
         _nativeActive = true;
         _dolbyQualityReady = true;
         _hasShownInitialPicture = true;
       });
       return true;
+    }
+    if (_playbackDiagnostics) {
+      _logPlayback('libmpv startup teardown ready=$ready '
+          'nativeFailed=$_nativeFailed networkFailure=$_nativeNetworkFailure '
+          'visible=$_nativeVisible mounted=$mounted leaving=$_leaving '
+          'disposing=$_disposeStarted');
     }
     _qualityStartupFailure = _nativeNetworkFailure
         ? 'libmpv 无法读取当前片源。' : '${quality.failure}。';

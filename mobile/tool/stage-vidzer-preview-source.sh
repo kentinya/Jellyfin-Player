@@ -76,7 +76,8 @@ rm -rf license-scan
 test -s "$input/ffmpeg_jni.o" && test -s "$input/ffmpeg-6.1.7.tar.xz"
 cp -R "$input/." media3/
 cp "$root/../LICENSE" "$root/android/ANDROID_VIDZER_PREVIEW_NOTICES.md" .
-cp "$root/tool/"{prepare-vidzer-preview,stage-vidzer-preview-source}.sh .
+cp "$root/tool/"{build-vidzer-preview,prepare-vidzer-preview,stage-vidzer-preview-source}.sh .
+cp "$root/tool/patches/"{ffmpeg-8.1-dovi-split,mpv-compatible-dolby-base}.patch .
 cp "$root/android/ANDROID_VIDZER_PREVIEW_NOTICES.md" "$assets/Android-Native-Notices.md"
 cp "$root/../LICENSE" "$assets/Jellyfin-Cinema-GPL-3.0.txt"
 find . -type f ! -name SOURCE-SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SOURCE-SHA256SUMS.txt

@@ -30,6 +30,16 @@ void main() {
     expect(MobileVideoOutputSettings.decode('bad').encode(), '00');
   });
 
+  test('libmpv SDR to HDR permits explicitly selected software decoding', () {
+    final options = mpvPictureToHdrOptions(
+      const MobileHdrSurfaceHandle(21, 1920, 1080),
+      const [],
+      manualSoftware: true,
+    );
+    expect(options, contains(('hwdec', 'no')));
+    expect(options, contains(('hwdec-software-fallback', 'yes')));
+  });
+
   testWidgets('settings page returns both switches after Save', (tester) async {
     MobileVideoOutputSettings? saved;
     await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {

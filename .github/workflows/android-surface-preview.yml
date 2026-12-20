@@ -77,7 +77,20 @@ jobs:
           source "$RUNNER_TEMP/media3-extensions-venv/bin/activate"
           python -m pip install meson==1.7.2 ninja==1.11.1.4
           bash tool/build-media3-extensions.sh "$ndk" "$RUNNER_TEMP/cinema-media3-extensions"
-      - name: Prepare official Vidzer ARM64 runtime
+      - name: Build Vidzer ARM64 runtime with dovi_split
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if ! test -x "$sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            test -n "$manager"
+            "$manager" --sdk_root="$sdk" "ndk;28.2.13676358"
+          fi
+          source "$RUNNER_TEMP/media3-extensions-venv/bin/activate"
+          bash tool/build-vidzer-preview.sh "$sdk" \
+            "build/android-release/Jellyfin-Cinema-1.1.0-Android-ARM64-Native-Source.tar.gz" \
+            "$RUNNER_TEMP/cinema-vidzer"
+      - name: Stage rebuilt Vidzer ARM64 runtime
         run: bash tool/prepare-vidzer-preview.sh "$RUNNER_TEMP/cinema-vidzer"
       - name: Build and verify signed ARM64 release
         env:
@@ -173,9 +186,11 @@ jobs:
                   for lib in ('libmpv.so', 'libmediakitandroidhelper.so'):
                       name = 'lib/arm64-v8a/' + lib
                       expected = vidzer.read(name)
-                      assert apk.read(name) == expected, lib + ' differs from pinned Vidzer JAR'
+                      assert apk.read(name) == expected, lib + ' differs from rebuilt Vidzer JAR'
                       print(lib, hashlib.sha256(expected).hexdigest())
-                  assert b'mpv 0.42.0' in vidzer.read('lib/arm64-v8a/libmpv.so') or b'35efcf53d' in vidzer.read('lib/arm64-v8a/libmpv.so')
+                  mpv = vidzer.read('lib/arm64-v8a/libmpv.so')
+                  assert b'mpv 0.42.0' in mpv or b'35efcf53d' in mpv
+                  assert b'\0dovi_split\0' in mpv, 'APK libmpv is missing the dovi_split filter name'
               assert 'lib/arm64-v8a/libcinema_mpv_pq.so' in apk.namelist()
               assert data == open('build/media3-audio/jniLibs/arm64-v8a/libffmpegJNI.so', 'rb').read()
               for document in ['Jellyfin-Cinema-GPL-3.0.txt', 'Android-Native-Notices.md']:

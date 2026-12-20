@@ -1,0 +1,14 @@
+diff --git a/filters/f_enhancement_pair.c b/filters/f_enhancement_pair.c
+--- a/filters/f_enhancement_pair.c
++++ b/filters/f_enhancement_pair.c
+@@ -139,3 +139,10 @@ static void pair_process(struct mp_filter *f)
+         struct mp_image *bl = p->bl_pending[0];
++        // A compatible base explicitly selected by the caller needs neither
++        // the EL residual nor its RPU. Do not stall it waiting for the EL.
++        if (bl->params.no_enhancement_layer && bl->params.no_dovi) {
++            take_head(&p->bl_pending, &p->num_bl_pending);
++            mp_pin_in_write(out, MAKE_FRAME(MP_FRAME_VIDEO, bl));
++            continue;
++        }
+         int cmp = p->num_el_pending > 0
+                 ? pts_cmp(p->el_pending[0]->pts, bl->pts) : 0;

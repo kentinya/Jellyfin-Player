@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_cinema_mobile/mobile_dolby_engine.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 import 'package:jellyfin_cinema_mobile/mobile_original_output.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
@@ -24,6 +25,60 @@ MediaTrackInfo video(String range, {int? profile, int? base}) =>
     });
 
 void main() {
+  test('Media3 runtime decoder rejection tries system software before libmpv',
+      () async {
+    for (final (range, initial, decoderFailed, softwareAvailable, softwareReady,
+        expected) in [
+      ('HDR10', DolbyStartup.unsupported, true, true, true,
+        ['Media3 hardware', 'Media3 software']),
+      ('SDR', DolbyStartup.unsupported, true, true, false,
+        ['Media3 hardware', 'Media3 software', 'libmpv']),
+      ('HDR10', DolbyStartup.unsupported, true, false, false,
+        ['Media3 hardware', 'libmpv']),
+      ('SDR', DolbyStartup.unsupported, false, true, false,
+        ['Media3 hardware', 'libmpv']),
+      ('SDR', DolbyStartup.mediaFormat, false, true, false,
+        ['Media3 hardware', 'libmpv']),
+      ('HDR10', DolbyStartup.network, false, true, false,
+        ['Media3 hardware', 'libmpv']),
+    ]) {
+      final attempts = <String>[];
+      final ready = await startOriginalVideo(
+        pictureProcessing: false,
+        current: () => true,
+        tryMedia3: () => startMedia3Original(
+          preferSoftware: false,
+          current: () => true,
+          select: (software) => media3OriginalOutput(video(range),
+            displays: {2},
+            convertSdr: true,
+            preferSoftware: software,
+            supportsSystemSoftware: () async => softwareAvailable,
+            supportsHardwareVideo: () async => true,
+            supportsHardwareHdr: (_) async => true,
+          ),
+          tryOutput: (output) async {
+            attempts.add(output.software ? 'Media3 software' : 'Media3 hardware');
+            expect(output.sdrToHdr, range == 'SDR');
+            expect(output.hdr?.output,
+                range == 'HDR10' ? MobileHdrFormat.hdr10 : null);
+            return (
+              status: output.software && softwareReady ? DolbyStartup.ready : initial,
+              videoDecoderFailed: decoderFailed,
+            );
+          },
+        ),
+        tryMpv: ({required retry}) async {
+          expect(retry, isTrue);
+          attempts.add('libmpv');
+          return true;
+        },
+      );
+      expect(ready, isTrue);
+      expect(attempts, expected);
+    }
+  });
+
   test(
       'engine order has one fallback, and picture processing never calls Media3',
       () async {
@@ -193,9 +248,84 @@ void main() {
             ?.hdr
             ?.output,
         MobileHdrFormat.sdrBase);
-    expect(
-        mpvOriginalOutput(video('DOVI', profile: 10, base: 0),
-            displays: {}, convertSdr: false, software: true),
-        isNull);
+  });
+
+  test('P4, P5 and P10.0 share the local Dolby output path', () async {
+    final original = MediaTrackInfo.fromJson({
+      'Type': 'Video',
+      'Codec': 'hevc',
+      'Profile': 'Main 10',
+      'BitDepth': 10,
+      'Width': 3840,
+      'Height': 2160,
+      'AverageFrameRate': 23.976,
+      'DvProfile': 4,
+      'DvBlSignalCompatibilityId': 0,
+      'BlPresentFlag': 1,
+      'ElPresentFlag': 1,
+      'RpuPresentFlag': 1,
+    });
+    expect(hdrSourceKind(original), MobileHdrSourceKind.dv4);
+    Future<MobileOriginalOutput?> native(Set<int> displays, bool supportsP4) =>
+        media3OriginalOutput(original,
+            displays: displays,
+            convertSdr: true,
+            preferSoftware: false,
+            supportsSystemSoftware: () async => fail('no compatible base'),
+            supportsHardwareVideo: () async => fail('requires the P4 profile'),
+            supportsHardwareHdr: (format) async =>
+                supportsP4 && format == MobileHdrFormat.dolby4);
+    expect((await native({1, 2}, true))?.hdr?.output, MobileHdrFormat.dolby4);
+    expect(await native({1, 2}, false), isNull);
+    expect(await native({2}, true), isNull);
+
+    for (final (track, kind) in [
+      (original, MobileHdrSourceKind.dv4),
+      (video('DOVI', profile: 5, base: 0), MobileHdrSourceKind.dv5),
+      (video('DOVI', profile: 10, base: 0), MobileHdrSourceKind.dv100),
+    ]) {
+      expect(mobileProcessedDisplayModes(kind, true, {1, 2, 3}),
+          ['pq', 'hlg', 'sdr']);
+      for (final (displays, expected) in [
+        ({1, 2, 3}, MobileHdrFormat.hdr10),
+        ({3}, MobileHdrFormat.hlg),
+        (<int>{}, MobileHdrFormat.sdrBase),
+      ]) {
+        for (final software in [false, true]) {
+          final output = mpvOriginalOutput(track,
+              displays: displays, convertSdr: true, software: software);
+          expect(output?.hdr?.source, kind);
+          expect(output?.hdr?.output, expected);
+          expect(output?.hdr?.localProcessed, isTrue);
+          expect(output?.hdr?.baseLayer, isFalse);
+          expect(output?.software, software);
+          expect(output?.sdrToHdr, isFalse);
+        }
+      }
+    }
+  });
+
+  test('compatible Dolby profiles keep a window usable by their base', () {
+    for (final (track, profile, base) in [
+      (video('DOVIWithEL', profile: 7, base: 6), 7, MobileHdrFormat.hdr10),
+      (video('DOVIWithHDR10', profile: 8, base: 1), 8, MobileHdrFormat.hdr10),
+      (video('DOVIWithSDR', profile: 8, base: 2), 8, MobileHdrFormat.sdrBase),
+      (video('DOVIWithHLG', profile: 8, base: 4), 8, MobileHdrFormat.hlg),
+      (video('DOVIWithHDR10', profile: 10, base: 1), 10, MobileHdrFormat.hdr10),
+      (video('DOVIWithHLG', profile: 10, base: 4), 10, MobileHdrFormat.hlg),
+    ]) {
+      expect(mobileLocalDolbyProfile(hdrSourceKind(track)), profile);
+      for (final (displays, expected) in [
+        ({1, 2, 3, 4}, base),
+        ({1, 4}, MobileHdrFormat.sdrBase),
+        ({if (base == MobileHdrFormat.hlg) 2 else 3}, MobileHdrFormat.sdrBase),
+      ]) {
+        final route = mpvOriginalOutput(track,
+            displays: displays, convertSdr: true, software: true);
+        expect(route?.hdr?.output, expected);
+        expect(route?.hdr?.localProcessed, isTrue);
+        expect(route?.sdrToHdr, isFalse);
+      }
+    }
   });
 }

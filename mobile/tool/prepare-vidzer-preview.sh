@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Official Vidzer ARM64 prebuilt for this preview only. Never edit the shared SDK / pub cache.
+# Install the rebuilt Vidzer ARM64 runtime into a private plugin copy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 stage="$(realpath -m "${1:?runner staging directory}")"
 mkdir -p "$stage"
-url=https://github.com/vidzer-app/libmpv-android-video-build/releases/download/v1.1.11-vidzer.2/full-arm64-v8a.jar
-curl -fsSL --retry 2 --max-time 140 "$url" -o "$stage/arm64.jar"
-printf '%s  %s\n' d1d7be9ef36fdeb8fcf49b27d20567737aa135795230344d3b8230b1fb345a4b "$stage/arm64.jar" | sha256sum -c -
+test -s "$stage/arm64.jar"
 python3 - "$stage" <<'PY'
 import hashlib, json, pathlib, shutil, sys, urllib.parse
 stage = pathlib.Path(sys.argv[1])

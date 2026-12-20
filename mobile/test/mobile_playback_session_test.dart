@@ -168,6 +168,11 @@ void main() {
     expect(args.$1.start, start);
     expect(args.$1.httpHeaders, headers);
     expect(args.$2, isFalse);
+    await session.openSource(
+        url: url, headers: headers, start: Duration.zero, play: true);
+    final fromBeginning = primary.calls.last as (Media, bool);
+    expect(fromBeginning.$1.start, isNull);
+    expect(fromBeginning.$2, isTrue);
     await sub.cancel();
     await session.dispose();
     await session.dispose();

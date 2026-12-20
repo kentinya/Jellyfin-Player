@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_dolby_quality.dart';
@@ -14,6 +16,18 @@ void main() {
     expect(accepts('mediacodec-copy', 'p010le', 'dolbyvision'), isFalse);
     expect(accepts('no', '', 'dolbyvision'), isFalse);
     expect(accepts('no', 'yuv420p10le', 'bt.2020-ncl'), isFalse);
+  });
+
+  test('P4 and P10.0 software output require 10-bit Dolby frames', () {
+    for (final profile in [4, 10]) {
+      bool accepts(String pixel, String matrix) =>
+          MobileDolbyQuality.acceptsProcessedFrame(
+            profile, 'libmpv', 'no', pixel, matrix, manualSoftware: true,
+          );
+      expect(accepts('yuv420p10le', 'dolbyvision'), isTrue);
+      expect(accepts('yuv420p10le', 'bt.2020-ncl'), isFalse);
+      expect(accepts('yuv420p', 'dolbyvision'), isFalse);
+    }
   });
   testWidgets('SDR Dolby base enables video and verifies a submitted SDR frame',
       (tester) async {
@@ -60,6 +74,68 @@ void main() {
     expect(decoded, tagged);
     expect(MobileDolbyQuality.hasNativeHandle(decoded), isTrue);
     expect(MobileDolbyQuality.hasNativeHandle(0), isFalse);
+  });
+
+  test('compatible base uses the existing open file and a new frame', () async {
+    const channel = MethodChannel('dolby-fallback-test');
+    final messenger = TestWidgetsFlutterBinding.ensureInitialized()
+        .defaultBinaryMessenger;
+    final checkedOldFrame = Completer<void>();
+    var frameCountReads = 0;
+    var submittedFrames = 1;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'mpvFrameCount' && ++frameCountReads == 3) {
+        checkedOldFrame.complete();
+      }
+      return switch (call.method) {
+        'acquireMpvPq' => 'pq',
+        'pqShown' => true,
+        'mpvFrameCount' => submittedFrames,
+        _ => null,
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final values = <String, String>{
+      'current-vo': 'libmpv',
+      'hwdec-current': 'no',
+      'video-out-params/gamma': 'pq',
+      'video-out-params/pixelformat': 'yuv420p10le',
+      'video-out-params/colormatrix': 'dolbyvision',
+      'options/vf': 'original',
+    };
+    final quality = MobileDolbyQuality(
+      channel: channel,
+      handle: 1,
+      read: (key) async => values[key] ?? '',
+      write: (key, value) async {
+        values[key] = value;
+        if (key == 'options/vf') {
+          values['video-out-params/colormatrix'] = 'bt.2020-ncl';
+          values['video-out-params/pixelformat'] = 'yuv420p10le';
+        }
+      },
+      stop: () async {},
+      current: () => true,
+      onLost: () {},
+    );
+    var opens = 0;
+    bool? ready;
+    final start = quality.start(MobileHdrFormat.hdr10, const {}, () async {
+      opens++;
+      expect(values['options/vf'], 'original');
+      values['video-out-params/pixelformat'] = 'nv12';
+    }, gpuNext: true, dolbyProfile: 7, manualSoftware: true,
+        compatibleDolbyBase: MobileHdrFormat.hdr10).then((result) => ready = result);
+
+    await checkedOldFrame.future.timeout(const Duration(seconds: 10));
+    expect(values['options/vf'], 'format=dolbyvision=no:enhancement-layer=no');
+    expect(ready, isNull);
+    submittedFrames++;
+    expect(await start, isTrue);
+    expect(quality.usedCompatibleBase, isTrue);
+    expect(opens, 1);
+    expect(await quality.close(), isTrue);
+    expect(values['options/vf'], 'original');
   });
 
   testWidgets('HDR10 software rendering accepts a submitted PQ 4:2:2 frame',
@@ -109,6 +185,37 @@ void main() {
   test('a non-network player error does not abort the quality first-frame check', () {
     expect(MobileDolbyQuality.abortOnPlayerError(networkFailure: false), isFalse);
     expect(MobileDolbyQuality.abortOnPlayerError(networkFailure: true), isTrue);
+  });
+
+  test('libmpv logs the failing surface request and startup exit stage', () async {
+    const channel = MethodChannel('libmpv-surface-check-failure');
+    final messenger = TestWidgetsFlutterBinding.ensureInitialized()
+        .defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'acquireMpvPq') return 'pq';
+      if (call.method == 'pqShown') throw PlatformException(code: 'surface-check');
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final properties = <String, String>{};
+    final logs = <String>[];
+    final quality = MobileDolbyQuality(
+      channel: channel,
+      handle: 1,
+      read: (key) async => properties[key] ?? '',
+      write: (key, value) async { properties[key] = value; },
+      stop: () async {},
+      current: () => true,
+      onLost: () {},
+      diagnostic: logs.add,
+    );
+    expect(await quality.start(MobileHdrFormat.hdr10, const {}, () async {},
+        gpuNext: true, manualSoftware: true), isFalse);
+    expect(logs, contains(startsWith(
+        'libmpv surface-check failed method=pqShown type=PlatformException')));
+    expect(logs, contains(startsWith(
+        'libmpv startup exit stage=first-frame-check')));
+    expect(await quality.close(), isTrue);
   });
 
   test('SDR quality accepts copy frames without Dolby metadata', () {

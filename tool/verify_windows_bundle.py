@@ -16,6 +16,7 @@ REQUIRED = {
     "LICENSING.md",
     "THIRD_PARTY_NOTICES.md",
     "third_party/windows/GPL-3.0.txt",
+    "third_party/windows/libmpv-LICENSE.GPL",
     "third_party/windows/ANGLE-BSD-3-Clause.txt",
     "third_party/windows/zlib-1.2.12.txt",
     "third_party/windows/media_kit_hdr-MIT.txt",

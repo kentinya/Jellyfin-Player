@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       upload_packages:
-        description: Upload candidate packages if binary-distribution gates pass
+        description: Upload the verified Windows installer and portable package
         type: boolean
         default: false
   workflow_call:
@@ -40,16 +40,11 @@ jobs:
           persist-credentials: false
       - name: Verify the Windows publication gate
         shell: pwsh
-        env:
-          PUBLIC_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_packages }}
         run: |
           python -m unittest discover -s tool -p test_windows_release_gate.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:RELEASE_TAG) {
             python tool/windows_release_gate.py --tag $env:RELEASE_TAG
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } elseif ($env:PUBLIC_PREVIEW -eq 'true') {
-            python tool/windows_release_gate.py --artifact-preview
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Ensure unzip is available for Flutter SDK setup
@@ -73,6 +68,9 @@ jobs:
       - name: Build portable ZIP and setup EXE
         shell: pwsh
         run: ./tool/package_windows.ps1 -RequireInstaller
+      - name: Decode synthetic audio using the packaged official libmpv
+        shell: pwsh
+        run: python tool/smoke_windows_candidate.py --dll build/windows/x64/runner/Release/libmpv-2.dll
       - name: Verify package hashes
         shell: pwsh
         run: ./tool/verify_release.ps1

@@ -15,6 +15,8 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
 if ($versionLine -notmatch '^version:\s*([^+\s]+)\+(\d+)\s*$') { throw 'Invalid pubspec version' }
 $version = $Matches[1]
+python (Join-Path $PSScriptRoot 'stage_windows_libmpv.py') $release
+if ($LASTEXITCODE -ne 0) { throw 'Official libmpv staging failed' }
 # Keep the notice tied to the exact native DLLs actually being shipped.
 $runtimeDir = Join-Path (Get-Location) 'third_party/windows'
 $runtimePins = Join-Path $runtimeDir 'runtime-sha256.txt'

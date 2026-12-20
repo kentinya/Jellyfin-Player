@@ -93,9 +93,17 @@ def smoke_loaded(lib, audio, *, video=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, help="Local copy of the exact 7z instead of downloading")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--archive", type=Path, help="Local copy of the exact 7z instead of downloading")
+    source.add_argument("--dll", type=Path, help="Test an already staged Windows libmpv DLL")
     parser.add_argument("--verify-only", action="store_true", help="Verify archive and DLL SHA256 without loading")
     args = parser.parse_args()
+    if args.dll:
+        if args.verify_only:
+            parser.error("--verify-only requires the pinned candidate archive")
+        with tempfile.TemporaryDirectory(prefix="cinema-mpv-smoke-") as working:
+            smoke_pcm(args.dll.resolve(strict=True), Path(working))
+        return
     tool = shutil.which("7z") or shutil.which("7za")
     if tool is None:
         raise RuntimeError("7-Zip executable (7z or 7za) is required")
@@ -116,11 +124,15 @@ def main():
             return
         dll = folder / DLL
         dll.write_bytes(result.stdout)
-        audio = folder / "synthetic.wav"
-        with wave.open(str(audio), "wb") as stream:
-            stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-            stream.writeframes(struct.pack("<h", 64) * 4000)
-        smoke(dll, audio)
+        smoke_pcm(dll, folder)
+
+
+def smoke_pcm(dll, folder):
+    audio = folder / "synthetic.wav"
+    with wave.open(str(audio), "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        stream.writeframes(struct.pack("<h", 64) * 4000)
+    smoke(dll, audio)
 
 if __name__ == "__main__":
     main()

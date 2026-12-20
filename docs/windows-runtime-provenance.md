@@ -1,6 +1,8 @@
 # Windows 运行时来源复核
 
-核对对象：候选分支当前锁定的 7 个 Windows x64 DLL（与 149 包核对相同）。本页只记录证据与缺项，不代表正式发布已获许可或签名。
+Windows 1.1.0 的打包脚本使用 mpv 官方 v0.42.0 x64 GPL 构建，包内包含官方许可证和 DLL 校验值。 [官方发布](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) · [随包声明](../THIRD_PARTY_NOTICES.md)
+
+以下记录的是既有 Windows 候选包中的 Shinchiro libmpv 和 ANGLE 组件。旧 libmpv 的来源记录只适用于旧包。
 
 ## libmpv：找到构建过程，未找到完整的对应源码快照
 
@@ -18,17 +20,3 @@
 | `vk_swiftshader.dll` | PE 版本 **5.0.0**，无可确认源码提交 | ANGLE DEPS 指向 [SwiftShader ee0d0b41](https://github.com/google/swiftshader/tree/ee0d0b41a62640e0c37d1611f84e7533072c7256)，有 [Apache 许可原文](https://github.com/google/swiftshader/blob/ee0d0b41a62640e0c37d1611f84e7533072c7256/LICENSE.txt)。这是复现线索，不能代替原归档的逐文件构建记录。 |
 | `vulkan-1.dll` | PE 版本 **1.0.1111.2222.Dev Build**，不足以识别提交 | ANGLE 的 [vulkan-deps 锁文件](https://chromium.googlesource.com/vulkan-deps/+/00594ab942b503de4abfb817394bf5970256d2e3/DEPS) 指向 [Vulkan-Loader c3601d4d](https://github.com/KhronosGroup/Vulkan-Loader/tree/c3601d4d914212a22e0ebed5329847b9ce89596f)。尚未证实独立 DLL 由该提交构建。 |
 | `d3dcompiler_47.dll` | PE 版本 **10.0.20348.1**，发布包 SHA-256 与原 ANGLE 归档一致 | [Microsoft 文档](https://learn.microsoft.com/en-us/windows/win32/directx-sdk--august-2009-)明确 SDK 提供可再分发的 DLL；[SDK 归档](https://learn.microsoft.com/windows/apps/windows-sdk/downloads-archive)列有 10.0.20348.0。仍需和官方 SDK 的 x64 Redist 实物比 SHA-256，并保存适用条款；版本相近不是匹配证据。 |
-
-## 关闭发布缺项的路径
-
-1. 如能获得上游构建时的完整源码快照、补丁与依赖清单，核对它们是否覆盖实际 DLL，并和对应二进制一起提供。
-2. 若拿不到快照，用相同 mpv/FFmpeg 主版本建立可追溯的自有构建，锁定全部源码、子模块和构建输入，构建时保留锁清单、补丁、许可证及哈希。目标是让**新发出的** DLL 有完整对应材料，不把重跑上游配置得到的新 DLL 误认为 149 的原文件。并行评估用来源明确的 ANGLE 构建与官方 SDK Redist 替换旧归档；不更换 Flutter 或 mpv。
-3. 更换任何 DLL 后，新建验证包，先测 D3D11/HDR 和兼容渲染路径，再做安装和覆盖升级；更新 DLL 校验清单。未完成前不出正式安装包。
-
-## 现有版本与后续发包
-
-mpv 官网把 shinchiro 列为第三方 Windows 构建，不是 mpv 官方二进制；这个链接能证明分发来源，不能提供对应源码。完整对应源码仍无可核验的公开快照；不能把当前 HEAD、仅 mpv/FFmpeg 的源码或 GitHub 自动打包的配方冒充实际二进制的对应源码。
-
-当前项目代码在权利人确认后采用 [GPL-3.0-only](../LICENSE)；随包的 MIT/BSD/GPL 文本仍描述相应依赖。这不等于已补齐所分发二进制的第三方许可、通知或对应源码，也不改变历史版本的发布记录。已发布的 v1.0.0–v1.0.2 不自动撤回或重打标签；新增门禁不是对旧资产的补救或认可。
-
-实物可追溯后的候选应记录候选 DLL 校验值、各源归档及哈希、 patches/子模块、工具链和构建安装脚本，并实际从该组材料完成构建。用新 DLL 走完图像、音频、安装回归后，依旧应为旧发行保留或补充其**原有二进制**所需的材料；新 DLL 的源码不能用于证明历史二进制符合要求。

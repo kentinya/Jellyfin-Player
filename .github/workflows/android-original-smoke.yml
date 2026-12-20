@@ -54,6 +54,7 @@ jobs:
             sleep 2
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell svc wifi enable
           adb shell input keyevent 82
           adb shell settings put system screen_off_timeout 600000
           adb shell getprop ro.product.cpu.abilist | tee "$RUNNER_TEMP/android-smoke/abi.txt"
@@ -104,6 +105,7 @@ jobs:
           fi
           python tools/ci/android_original_smoke.py server >"$RUNNER_TEMP/android-smoke/fixture-server.log" 2>&1 &
           trap 'kill $!' EXIT
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8096/System/Info/Public >/dev/null
           python tools/ci/android_original_smoke.py test
       - name: Save playback evidence
         if: always()

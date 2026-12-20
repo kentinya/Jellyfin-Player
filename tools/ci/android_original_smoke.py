@@ -107,7 +107,12 @@ def tap_login_field(index, password=False):
     deadline=time.monotonic()+35
     while time.monotonic()<deadline:
         try:
-            fields=[n for n in ui().iter("node")
+            current = list(ui().iter("node"))
+            if any("Pixel Launcher isn't responding" in n.get("text","") for n in current):
+                tap("Close app", exact=True)
+                shell("am","start","-W","-n",APP+"/app.jellyfincinema.jellyfin_cinema_mobile.MainActivity")
+                continue
+            fields=[n for n in current
                     if n.get("package")==APP and
                     n.get("class")=="android.widget.EditText" and
                     n.get("enabled")=="true"]
@@ -139,7 +144,13 @@ def check():
     shell("input","text","fixture")
     shell("input","keyevent","4")
     tap("登录",exact=True)
-    time.sleep(2)
+    # A fresh emulator sometimes reports no reachable private address while
+    # its Wi-Fi connection is starting. Retrying login is not a media retry.
+    for _ in range(3):
+        time.sleep(3)
+        if not nodes("未找到可直达的私有 IPv4 服务器"):
+            break
+        tap("登录", exact=True)
     # Capture during navigation too: a single-frame fixture can finish before
     # uiautomator returns, and transport progress is not a first-frame signal.
     recorder = subprocess.Popen(["adb", "shell", "screenrecord", "--size", "1280x720", "--time-limit", "35",

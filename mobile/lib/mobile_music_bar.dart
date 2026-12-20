@@ -237,7 +237,9 @@ class _MobileMusicBarState extends State<MobileMusicBar> {
                               Text(
                                   music.playRequested && !music.playing
                                       ? '播放暂时中断 · 歌词和队列'
-                                      : '正在播放 · 歌词和队列',
+                                      : music.playRequested
+                                          ? '正在播放 · 歌词和队列'
+                                          : '已暂停 · 歌词和队列',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 11)),
@@ -280,6 +282,12 @@ class _MobileMusicBarState extends State<MobileMusicBar> {
                       : null,
                   icon: const Icon(Icons.skip_next_rounded),
                 ),
+                if (!detailed)
+                  IconButton(
+                    tooltip: '关闭音乐条',
+                    onPressed: () => _run(music.reset),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
                 if (detailed) ...[
                   IconButton(
                     tooltip: switch (repeat) {

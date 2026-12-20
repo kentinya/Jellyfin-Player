@@ -1,0 +1,221 @@
+name: Android Vidzer Preview 37
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  FLUTTER_VERSION: '3.47.9'
+  CINEMA_SURFACE_PREVIEW: 'true'
+  CINEMA_MEDIA3_RC: 'true'
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.47.9"
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+      - name: Install Android API 37 for Media3 RC
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if ! test -r "$sdk/platforms/android-37.0/android.jar"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            test -n "$manager" || { echo "Android sdkmanager not found"; exit 1; }
+            "$manager" --sdk_root="$sdk" "platforms;android-37.0"
+          fi
+          test -r "$sdk/platforms/android-37.0/android.jar"
+      - name: Build ARM64 Media3 software audio decoder
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ndk="$sdk/ndk/27.3.13750724"
+          if ! test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            test -n "$manager" || { echo "Android SDK command-line tools not found in $sdk"; exit 1; }
+            "$manager" --sdk_root="$sdk" "ndk;27.3.13750724"
+          fi
+          bash tool/build-media3-audio.sh "$ndk" "$RUNNER_TEMP/media3-audio"
+      - name: Stage exact Vidzer corresponding source and notices
+        run: |
+          bash tool/stage-vidzer-preview-source.sh "$RUNNER_TEMP/media3-audio/corresponding-source" \
+            "build/android-release/Jellyfin-Cinema-1.1.0-Android-ARM64-Native-Source.tar.gz" \
+            "build/media3-audio/assets/licenses"
+      - name: Build pinned ARM64 Media3 decoder extensions
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ndk="$sdk/ndk/29.0.14206865"
+          if ! test -x "$ndk/ndk-build"; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+            test -n "$manager"
+            "$manager" --sdk_root="$sdk" "ndk;29.0.14206865"
+          fi
+          if ! command -v nasm >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y nasm
+          fi
+          python3 -m venv "$RUNNER_TEMP/media3-extensions-venv"
+          source "$RUNNER_TEMP/media3-extensions-venv/bin/activate"
+          python -m pip install meson==1.7.2 ninja==1.11.1.4
+          bash tool/build-media3-extensions.sh "$ndk" "$RUNNER_TEMP/cinema-media3-extensions"
+      - name: Prepare official Vidzer ARM64 runtime
+        run: bash tool/prepare-vidzer-preview.sh "$RUNNER_TEMP/cinema-vidzer"
+      - name: Build and verify signed ARM64 release
+        env:
+          DISPOSABLE_SIGNING: 'false'
+          PRODUCTION_SIGNING_SMOKE: 'false'
+          RELEASE_TAG: v1.1.0
+          SIGNER_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ "$DISPOSABLE_SIGNING" == true || "$PRODUCTION_SIGNING_SMOKE" == true ]]; then
+            RELEASE_TAG="v$(sed -nE 's/^version: ([^+ ]+)\+[0-9]+$/\1/p' pubspec.yaml)"
+          fi
+          [[ "$RELEASE_TAG" =~ ^v([1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || { echo "Expected vMAJOR.MINOR.PATCH"; exit 1; }
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          version="${RELEASE_TAG#v}"
+          version_code=$((major * 1000000 + minor * 1000 + patch))
+          test "$(sed -nE 's/^version: ([^+ ]+)\+[0-9]+$/\1/p' pubspec.yaml)" = "$version"
+          umask 077
+          export ANDROID_KEYSTORE_PATH
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/cinema-android-signing.XXXXXX")"
+          ANDROID_KEYSTORE_PATH="$signing_dir/release.p12"
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          if [[ "$DISPOSABLE_SIGNING" == true ]]; then
+            export ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+            export ANDROID_KEY_ALIAS=ci-test
+            export ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            keytool -genkeypair -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 \
+              -dname 'CN=Cinema CI Disposable' -keystore "$ANDROID_KEYSTORE_PATH" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD -noprompt
+            keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -keystore "$ANDROID_KEYSTORE_PATH" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD -file "$signing_dir/public.der"
+            expected="$(sha256sum "$signing_dir/public.der" | cut -d' ' -f1)"
+          else
+            expected="$(printf '%s' "$SIGNER_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "Missing or invalid production signer fingerprint"; exit 1; }
+            : "${ANDROID_KEYSTORE_BASE64:?Missing Android keystore}" "${ANDROID_KEYSTORE_PASSWORD:?Missing Android keystore password}" "${ANDROID_KEY_ALIAS:?Missing Android key alias}" "${ANDROID_KEY_PASSWORD:?Missing Android key password}"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+            unset ANDROID_KEYSTORE_BASE64
+          fi
+          for attempt in 1 2 3; do
+            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=APP_VERSION="$version (Vidzer Preview 37)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
+              break
+            fi
+            if [[ "$attempt" = 3 ]] || ! grep -qiE 'status code 429|HTTP 429|Too Many Requests' "$RUNNER_TEMP/vidzer-apk-build.log"; then
+              exit 1
+            fi
+            sleep $((30 * attempt))
+          done
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          python3 tool/verify-release-apk.py --sdk "$sdk" --apk "$apk" \
+            --expected-sha256 "$expected" --version "$version" --version-code "$version_code" \
+            --package app.jellyfincinema.jellyfin_cinema_mobile.surfacepreview
+          mkdir -p build/android-release
+          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Vidzer-Preview-37.apk"
+          (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
+      - name: Verify APK and native libraries
+        env:
+          APK_MODE: release
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, struct, zipfile
+          with zipfile.ZipFile('build/app/outputs/flutter-apk/app-' + os.environ['APK_MODE'] + '.apk') as apk:
+              assert 'AndroidManifest.xml' in apk.namelist()
+              assert 'lib/arm64-v8a/libffmpegJNI.so' in apk.namelist(), 'Missing Media3 software audio decoder'
+              assert 'assets/sonivox_wave_data.dat' in apk.namelist(), 'Missing MIDI waveform data'
+              for lib in ('libdav1dJNI.so', 'libvpx.so', 'libvpxV2JNI.so', 'libflacJNI.so',
+                          'libopusV2JNI.so', 'libiamfJNI.so'):
+                  native = apk.read('lib/arm64-v8a/' + lib)
+                  assert native == open('build/media3-extensions/jniLibs/arm64-v8a/' + lib, 'rb').read(), lib
+                  assert native[:6] == b'\x7fELF\x02\x01'
+                  assert struct.unpack_from('<H', native, 18)[0] == 183
+                  start, = struct.unpack_from('<Q', native, 32)
+                  step, total = struct.unpack_from('<HH', native, 54)
+                  load_segments = [struct.unpack_from('<IIQQQQQQ', native, start + i * step)
+                                   for i in range(total)]
+                  aligns = [seg[-1] for seg in load_segments if seg[0] == 1]
+                  assert aligns and min(aligns) >= 16384, lib + ' must support 16 KiB pages'
+              assert any(name.endswith('licenses/ffmpeg-LGPL-2.1.txt') for name in apk.namelist())
+              data = apk.read('lib/arm64-v8a/libffmpegJNI.so')
+              assert data[:6] == b'\x7fELF\x02\x01' and struct.unpack_from('<H', data, 18)[0] == 183
+              phoff, = struct.unpack_from('<Q', data, 32)
+              entry_size, count = struct.unpack_from('<HH', data, 54)
+              segments = [struct.unpack_from('<IIQQQQQQ', data, phoff + i * entry_size) for i in range(count)]
+              aligns = [s[-1] for s in segments if s[0] == 1]  # PT_LOAD
+              assert aligns and min(aligns) >= 16384, 'FFmpeg JNI must support 16 KiB pages'
+              with zipfile.ZipFile(os.path.join(os.environ['RUNNER_TEMP'], 'cinema-vidzer', 'arm64.jar')) as vidzer:
+                  for lib in ('libmpv.so', 'libmediakitandroidhelper.so'):
+                      name = 'lib/arm64-v8a/' + lib
+                      expected = vidzer.read(name)
+                      assert apk.read(name) == expected, lib + ' differs from pinned Vidzer JAR'
+                      print(lib, hashlib.sha256(expected).hexdigest())
+                  assert b'mpv 0.42.0' in vidzer.read('lib/arm64-v8a/libmpv.so') or b'35efcf53d' in vidzer.read('lib/arm64-v8a/libmpv.so')
+              assert 'lib/arm64-v8a/libcinema_mpv_pq.so' in apk.namelist()
+              assert data == open('build/media3-audio/jniLibs/arm64-v8a/libffmpegJNI.so', 'rb').read()
+              for document in ['Jellyfin-Cinema-GPL-3.0.txt', 'Android-Native-Notices.md']:
+                  assert 'assets/licenses/' + document in apk.namelist(), document
+          PY
+          if [ "$APK_MODE" = debug ]; then
+            sha256sum build/app/outputs/flutter-apk/app-debug.apk | sed 's@build/app/outputs/flutter-apk/@@' > build/app/outputs/flutter-apk/SHA256SUMS.txt
+          fi
+      - name: Verify native decoder Java entry points survived R8
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          analyzer="$(find "$sdk/cmdline-tools" -type f -path '*/bin/apkanalyzer' -print -quit)"
+          test -n "$analyzer"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          check_method() {
+            local class="$1" sig="$2" dex
+            dex="$("$analyzer" dex code --class "$class" "$apk")"
+            if ! grep -F '.method ' <<< "$dex" | grep -F " $sig" > /dev/null; then
+              echo "Missing Java entry point: $class.$sig"
+              return 1
+            fi
+          }
+          check_method androidx.media3.extractor.FlacStreamMetadata '<init>(IIIIIIIJLjava/util/ArrayList;Ljava/util/ArrayList;)V'
+          check_method androidx.media3.extractor.metadata.flac.PictureFrame '<init>(ILjava/lang/String;Ljava/lang/String;IIII[B)V'
+          check_method androidx.media3.decoder.SimpleDecoderOutputBuffer 'init(JI)Ljava/nio/ByteBuffer;'
+      - name: Hash APK and corresponding source separately
+        run: |
+          cd build/android-release
+          sha256sum -- *.apk > SHA256SUMS-Android.txt
+          sha256sum -- *-Source.tar.gz > SHA256SUMS-Sources.txt
+          du -mh -- *.apk *-Source.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37
+          path: |
+            mobile/build/android-release/*.apk
+            mobile/build/android-release/SHA256SUMS-Android.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37-Sources
+          path: |
+            mobile/build/android-release/*-Source.tar.gz
+            mobile/build/android-release/SHA256SUMS-Sources.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

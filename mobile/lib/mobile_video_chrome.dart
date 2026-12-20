@@ -34,6 +34,8 @@ class MobileVideoChrome extends StatefulWidget {
     this.gestureCurrent,
     this.loadPreview,
     this.secondaryText,
+    this.playbackStatus,
+    this.decoderPicker,
     this.hideAfter = const Duration(seconds: 4),
   });
 
@@ -50,6 +52,7 @@ class MobileVideoChrome extends StatefulWidget {
   final Future<TrickplayPreviewSource?> Function()? loadPreview;
   final Duration hideAfter;
   final ValueListenable<String>? secondaryText;
+  final Widget? playbackStatus, decoderPicker;
 
   @override
   State<MobileVideoChrome> createState() => _MobileVideoChromeState();
@@ -347,12 +350,13 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                             child: _header(),
                           ),
                           if (widget.ready) ...[
-                            Positioned(
-                              top: math.max(top + 50, center - 31),
-                              left: l,
-                              right: r,
-                              child: _transport(),
-                            ),
+                            if (widget.playbackStatus == null)
+                              Positioned(
+                                top: math.max(top + 50, center - 31),
+                                left: l,
+                                right: r,
+                                child: _transport(),
+                              ),
                             Positioned(
                               bottom: bottom,
                               left: l,
@@ -383,6 +387,15 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                   ),
                 ),
               ),
+              if (widget.playbackStatus case final status?)
+                Positioned(
+                  top: math.min(top + 54, height * .35),
+                  bottom: math.min(bottom + (widget.ready ? 88 : 8),
+                      height * .40),
+                  left: l,
+                  right: r,
+                  child: status,
+                ),
             ],
           );
         },
@@ -392,7 +405,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           _roundButton(
-            tooltip: widget.fullscreen ? '退出全屏' : '返回',
+            tooltip: '返回',
             icon: Icons.arrow_back_rounded,
             action: widget.back,
             size: 44,
@@ -430,6 +443,10 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
               ],
             ),
           ),
+          if (widget.decoderPicker case final picker?) ...[
+            const SizedBox(width: 6),
+            picker,
+          ],
           if (widget.enterPictureInPicture case final enter?)
             _roundButton(
               tooltip: '画中画',

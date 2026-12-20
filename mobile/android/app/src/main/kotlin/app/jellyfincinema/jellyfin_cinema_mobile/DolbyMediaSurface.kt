@@ -2,10 +2,12 @@ package app.jellyfincinema.jellyfin_cinema_mobile
 
 import android.content.Context
 import android.media.MediaCodecInfo.CodecProfileLevel
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
@@ -15,6 +17,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -29,10 +32,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
@@ -51,7 +56,8 @@ import javax.net.ssl.SSLException
 internal class DolbyMediaSurfaceFactory(private val messenger: BinaryMessenger) :
     PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, id: Int, args: Any?): PlatformView =
-        DolbyMediaSurface(context, messenger, id)
+        DolbyMediaSurface(context, messenger, id,
+            softwareVideo = (args as? Map<*, *>)?.get("softwareVideo") == true)
 }
 
 @OptIn(UnstableApi::class)
@@ -59,6 +65,7 @@ private class DolbyMediaSurface(
     context: Context,
     messenger: BinaryMessenger,
     id: Int,
+    private val softwareVideo: Boolean,
 ) : PlatformView {
     private val channel = MethodChannel(messenger, "app.jellyfincinema/dolby_surface/$id")
     private val main = Handler(Looper.getMainLooper())
@@ -71,7 +78,27 @@ private class DolbyMediaSurface(
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
     private val loopbackHttp = http.newBuilder().proxy(Proxy.NO_PROXY).build()
+    // The Dart resolver returns a cross-origin CDN URL with no credentials.
+    // Let this anonymous HTTPS-only client follow further HTTPS redirects.
+    private val anonymousHttps = http.newBuilder().followRedirects(true).build()
     private var expectedProfile: Int? = null
+    @Volatile private var strictSurface = false
+    @Volatile private var processingSdr = false
+    private var expectServerSdr = false
+    private var expectServerAudioOnly = false
+    private var serverDeclaredSdr = false
+    @Volatile private var pqBridge: SdrPqBridge? = null
+    private var pqHolderCallback: SurfaceHolder.Callback? = null
+    private var pqShown = false
+    private var pqFailed = false
+    @Volatile private var sdrInputExplicitlyTagged = false
+    private var expectHdr10Base = false
+    private var expectBaseTrueHd = false
+    private var nativeMain10Decoder = false
+    private var ffmpegTrueHdDecoder = false
+    private var trueHdSelectedOnce = false
+    private val hevcMain10Profiles = setOf(CodecProfileLevel.HEVCProfileMain10,
+        CodecProfileLevel.HEVCProfileMain10HDR10, CodecProfileLevel.HEVCProfileMain10HDR10Plus)
     private val hdmiAudio = AndroidHdmiAudio(context)
     @Volatile private var preferHdmiAudio = false
     @Volatile private var audioAtNormalRate = true
@@ -105,6 +132,19 @@ private class DolbyMediaSurface(
     private val player = ExoPlayer.Builder(
         context,
         object : DefaultRenderersFactory(context) {
+            override fun buildVideoRenderers(
+                context: Context, extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
+                eventHandler: Handler, eventListener: VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>,
+            ) {
+                // Extensions belong only to explicitly requested video software mode.
+                super.buildVideoRenderers(context,
+                    if (softwareVideo) extensionRendererMode else EXTENSION_RENDERER_MODE_OFF,
+                    mediaCodecSelector, softwareVideo && enableDecoderFallback,
+                    eventHandler, eventListener, allowedVideoJoiningTimeMs, out)
+            }
+
             override fun buildAudioSink(
                 context: Context, enableFloatOutput: Boolean,
                 enableAudioOutputPlaybackParams: Boolean,
@@ -133,10 +173,35 @@ private class DolbyMediaSurface(
             // Use the system renderer first. The official FFmpeg extension
             // supplies PCM when the current device/route cannot play a track.
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .setEnableDecoderFallback(true)
+            .setEnableDecoderFallback(softwareVideo)
             .setMediaCodecSelector { mime, secure, tunnel ->
                 val candidates = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnel)
-                if (mime != MimeTypes.VIDEO_DOLBY_VISION) candidates else {
+                if (softwareVideo && mime.startsWith("video/")) {
+                    candidates.filter { it.softwareOnly && !it.hardwareAccelerated }
+                } else if (strictSurface && mime.startsWith("video/")) {
+                    // Pass qualified hardware candidates to Media3 so it can
+                    // sort them against the actual video format. A Dolby
+                    // decoder still has to advertise the admitted profile.
+                    candidates.asSequence().filter { codec ->
+                        codec.hardwareAccelerated &&
+                            (!expectHdr10Base || mime != MimeTypes.VIDEO_H265 ||
+                                codec.profileLevels.any { it.profile in hevcMain10Profiles }) &&
+                            (mime != MimeTypes.VIDEO_DOLBY_VISION ||
+                                (expectedProfile != null &&
+                                    codec.profileLevels.any { it.profile == expectedProfile }))
+                    }.toList()
+                } else if (expectBaseTrueHd && mime == MimeTypes.AUDIO_TRUEHD) {
+                    // This route is only admitted after checking the FFmpeg
+                    // extension. Use its PCM output rather than bitstream.
+                    emptyList()
+                } else if (expectHdr10Base && mime == MimeTypes.VIDEO_DOLBY_VISION) {
+                    // Media3 knows the alternate HEVC MIME for DV Profile 8.
+                    // Do not select a native Dolby decoder for this route.
+                    emptyList()
+                } else if (expectHdr10Base && mime == MimeTypes.VIDEO_H265) {
+                    candidates.filter { codec -> codec.hardwareAccelerated &&
+                        codec.profileLevels.any { it.profile in hevcMain10Profiles } }
+                } else if (mime != MimeTypes.VIDEO_DOLBY_VISION) candidates else {
                     val expected = expectedProfile
                     candidates.filter { codec ->
                         expected != null && codec.hardwareAccelerated &&
@@ -147,6 +212,7 @@ private class DolbyMediaSurface(
     ).setTrackSelector(textSelector).build()
     private val view = PlayerView(context).apply {
         useController = false
+        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         keepScreenOn = true
         if (Build.VERSION.SDK_INT >= 34) {
@@ -167,12 +233,21 @@ private class DolbyMediaSurface(
     private var prepared = false
     private var disposed = false
     private var firstFrame = false
+    // Frame metadata arrives on Media3's playback thread, not the UI thread.
+    @Volatile private var frameOutputTransfer: Int? = null
+    @Volatile private var frameOutputStandard: Int? = null
+    private var videoDecoderName: String? = null
+    private var videoDecoderHardware: Boolean? = null
+    private var videoFrameRate: Float? = null
     private var inputMime: String? = null
     private var nativeDolbyDecoder = false
     private var audio = emptyList<Choice>()
     private var hasAudio = false
     private var audioFailureSent = false
     private var manualAudioOff = false
+    private var preserveOriginalTracks = false
+    private var subtitleRetried = false
+    private var videoUnsupportedSent = false
     private var audioRetried = false
     private var openGeneration = 0
     private var foreground = true
@@ -207,7 +282,9 @@ private class DolbyMediaSurface(
                     MimeTypes.AUDIO_DTS -> "dts"
                     MimeTypes.AUDIO_DTS_HD -> "dts-hd"
                     MimeTypes.AUDIO_DTS_EXPRESS -> "dts-express"
-                    else -> media3TextMime(f)?.substringAfter('/')
+                    else -> if (f.sampleMimeType?.startsWith("audio/") == true) {
+                        f.sampleMimeType?.substringAfter('/')
+                    } else media3TextMime(f)?.substringAfter('/')
                 },
                 "channels" to f.channelCount.takeIf { it > 0 },
                 "sampleRate" to f.sampleRate.takeIf { it > 0 },
@@ -221,6 +298,29 @@ private class DolbyMediaSurface(
     init {
         player.setAudioAttributes(AudioAttributes.DEFAULT, true)
         player.setHandleAudioBecomingNoisy(true)
+        player.setVideoFrameMetadataListener { _, _, _, output ->
+            // Use the actual MediaCodec frame format, not the Media3 input
+            // Format, device capability list or Jellyfin's media tags.
+            frameOutputTransfer = output?.let {
+                if (it.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                    runCatching { it.getInteger(MediaFormat.KEY_COLOR_TRANSFER) }.getOrNull()
+                } else null
+            }
+            frameOutputStandard = output?.let {
+                if (it.containsKey(MediaFormat.KEY_COLOR_STANDARD)) {
+                    runCatching { it.getInteger(MediaFormat.KEY_COLOR_STANDARD) }.getOrNull()
+                } else null
+            }
+            if (processingSdr) {
+                val transfer = frameOutputTransfer
+                if (transfer != null && transfer != MediaFormat.COLOR_TRANSFER_SDR_VIDEO) {
+                    pqBridge?.revokeSdr()
+                    main.post { failPq() }
+                } else if (sdrInputExplicitlyTagged) {
+                    pqBridge?.confirmSdr()
+                }
+            }
+        }
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onVideoInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
@@ -228,6 +328,29 @@ private class DolbyMediaSurface(
                 decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
             ) {
                 inputMime = format.sampleMimeType
+                // Renderer initialization and input-format callbacks can arrive
+                // in either order. Recheck once both decoder and MIME are known.
+                if (softwareVideo) {
+                    videoDecoderHardware = videoDecoderName
+                        ?.takeIf { Media3SoftwareVideo.confirmed(inputMime, it) }
+                        ?.let { false }
+                }
+                videoFrameRate = format.frameRate.takeIf { it.isFinite() && it > 0f }
+                if (expectServerSdr) {
+                    serverDeclaredSdr = format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_SDR ||
+                        format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_GAMMA_2_2
+                }
+                if (processingSdr) {
+                    val color = format.colorInfo
+                    sdrInputExplicitlyTagged = color != null &&
+                        color.colorSpace == C.COLOR_SPACE_BT709 &&
+                        (color.colorTransfer == C.COLOR_TRANSFER_SDR ||
+                            color.colorTransfer == C.COLOR_TRANSFER_GAMMA_2_2)
+                    if (!sdrInputExplicitlyTagged) {
+                        pqBridge?.revokeSdr()
+                        if (color != null) failPq()
+                    }
+                }
                 publish()
             }
 
@@ -237,7 +360,25 @@ private class DolbyMediaSurface(
                 initializedTimestampMs: Long,
                 initializationDurationMs: Long,
             ) {
-                nativeDolbyDecoder = runCatching {
+                videoDecoderName = decoderName
+                videoDecoderHardware = if (softwareVideo) {
+                    if (Media3SoftwareVideo.confirmed(inputMime, decoderName)) false else null
+                } else runCatching {
+                    sequenceOf(inputMime, MimeTypes.VIDEO_DOLBY_VISION, MimeTypes.VIDEO_H265,
+                        MimeTypes.VIDEO_H264, MimeTypes.VIDEO_VP9, MimeTypes.VIDEO_AV1)
+                        .filterNotNull().distinct()
+                        .flatMap { mime ->
+                            MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false).asSequence()
+                        }
+                        .firstOrNull { it.name == decoderName }
+                        ?.hardwareAccelerated
+                }.getOrNull()
+                nativeMain10Decoder = expectHdr10Base && runCatching {
+                    MediaCodecSelector.DEFAULT.getDecoderInfos(MimeTypes.VIDEO_H265, false, false)
+                        .any { codec -> codec.name == decoderName && codec.hardwareAccelerated &&
+                            codec.profileLevels.any { it.profile in hevcMain10Profiles } }
+                }.getOrDefault(false)
+                nativeDolbyDecoder = !expectHdr10Base && runCatching {
                     MediaCodecSelector.DEFAULT
                         .getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)
                         .any { codec ->
@@ -245,6 +386,16 @@ private class DolbyMediaSurface(
                                 codec.profileLevels.any { it.profile == expectedProfile }
                         }
                 }.getOrDefault(false)
+                publish()
+            }
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                ffmpegTrueHdDecoder = decoderName.startsWith("ffmpeg") &&
+                    decoderName.endsWith("-truehd")
                 publish()
             }
         })
@@ -258,14 +409,39 @@ private class DolbyMediaSurface(
                 publish()
             }
             override fun onTracksChanged(tracks: Tracks) {
+                if (strictSurface && !videoUnsupportedSent) {
+                    val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                    if (videoGroups.isNotEmpty() && videoGroups.none { it.isSupported }) {
+                        videoUnsupportedSent = true
+                        channel.invokeMethod("failure", "videoDecoder")
+                    }
+                }
                 audio = choices(tracks, C.TRACK_TYPE_AUDIO)
+                if (expectBaseTrueHd && !trueHdSelectedOnce) {
+                    val options = audio.filter {
+                        it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_TRUEHD
+                    }
+                    val initial = options.firstOrNull {
+                        it.group.isTrackSelected(it.index)
+                    } ?: options.firstOrNull {
+                        (it.group.getTrackFormat(it.index).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0
+                    } ?: options.firstOrNull()
+                    if (initial != null) {
+                        trueHdSelectedOnce = true
+                        if (!initial.group.isTrackSelected(initial.index)) {
+                            applySelection(C.TRACK_TYPE_AUDIO, false, initial)
+                        }
+                    }
+                }
                 text = choices(tracks, C.TRACK_TYPE_TEXT)
                 if (embeddedSecondaryGroup != null &&
                     embeddedSecondaryGroup == textSelector.activePrimaryId) {
                     setEmbeddedSecondary(null)
                 }
                 hasAudio = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
-                if (hasAudio && audio.isEmpty() && !manualAudioOff) reportAudioFailure()
+                if (hasAudio && audio.isEmpty() && !manualAudioOff) {
+                    if (!keepOriginalWithoutTrack(C.TRACK_TYPE_AUDIO, false)) reportAudioFailure()
+                }
                 publish()
             }
             override fun onPlayerError(error: PlaybackException) {
@@ -273,9 +449,18 @@ private class DolbyMediaSurface(
                     error.type == ExoPlaybackException.TYPE_RENDERER &&
                     (error.rendererFormat?.sampleMimeType?.startsWith("audio/") == true ||
                         error.rendererName?.contains("AudioRenderer") == true)) {
-                    if (!retryPcmOutput() && !tryAlternateAudio(error.rendererFormat)) reportAudioFailure()
+                    if (preserveOriginalTracks) {
+                        if (!retryPcmOutput() && !tryAlternateAudio(error.rendererFormat) &&
+                            !keepOriginalWithoutTrack(C.TRACK_TYPE_AUDIO, true)) reportAudioFailure()
+                    } else if (strictSurface ||
+                        (!retryPcmOutput() && !tryAlternateAudio(error.rendererFormat))) reportAudioFailure()
                     return
                 }
+                if (error is ExoPlaybackException &&
+                    error.type == ExoPlaybackException.TYPE_RENDERER &&
+                    (error.rendererFormat?.sampleMimeType?.let { MimeTypes.isText(it) } == true ||
+                        error.rendererName == "TextRenderer") &&
+                    keepOriginalWithoutTrack(C.TRACK_TYPE_TEXT, true)) return
                 val causes = generateSequence(error.cause) { it.cause }.take(8).toList()
                 val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                     .firstOrNull()?.responseCode
@@ -289,9 +474,18 @@ private class DolbyMediaSurface(
                     refused || status != null ||
                         error.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..
                             PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE -> "source"
+                    error.errorCode in setOf(
+                        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                        PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                        PlaybackException.ERROR_CODE_DECODING_FAILED,
+                        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    ) && (error !is ExoPlaybackException ||
+                        error.rendererFormat?.sampleMimeType?.startsWith("video/") == true ||
+                        error.rendererName?.contains("VideoRenderer") == true) -> "videoDecoder"
                     else -> "decoder"
                 }
-                if (kind == "network" && retryNetworkOnce()) return
+                if (!strictSurface && kind == "network" && retryNetworkOnce()) return
                 cancelRecovery()
                 channel.invokeMethod("failure", kind)
                 publish()
@@ -308,24 +502,55 @@ private class DolbyMediaSurface(
                         val raw = call.argument<String>("uri") ?: error("No URI")
                         val url = Uri.parse(raw)
                         val relay = call.argument<Boolean>("lanRelay") == true
+                        val serverSdr = call.argument<Boolean>("expectServerSdr") == true
+                        val serverAudioOnly = call.argument<Boolean>("serverAudioOnly") == true
+                        val serverHls = serverSdr || serverAudioOnly
                         if (relay) {
                             require(url.scheme == "http" && url.host == "127.0.0.1" &&
                                 url.port in 1..65535 && url.userInfo == null &&
                                 url.encodedQuery == null && url.fragment == null &&
-                                Regex("^/media/[a-f0-9]{48}$").matches(url.encodedPath.orEmpty()))
+                                (if (serverHls) Regex("^/media/[a-f0-9]{48}[.]m3u8$")
+                                 else Regex("^/media/[a-f0-9]{48}$"))
+                                    .matches(url.encodedPath.orEmpty()))
                         } else {
                             require(url.scheme == "https" && !url.host.isNullOrEmpty() &&
                                 url.userInfo == null)
                         }
-                        expectedProfile = when (call.argument<Int>("dvProfile")) {
+                        closePq()
+                        strictSurface = call.argument<Boolean>("strictSurface") == true
+                        processingSdr = strictSurface && call.argument<Boolean>("sdrToHdr") == true
+                        require(!serverHls || (strictSurface && !processingSdr))
+                        expectServerAudioOnly = serverAudioOnly
+                        expectServerSdr = serverSdr
+                        preserveOriginalTracks = !serverHls &&
+                            call.argument<Boolean>("originalLocalTracks") == true
+                        subtitleRetried = false
+                        videoUnsupportedSent = false
+                        serverDeclaredSdr = false
+                        pqFailed = false
+                        pqShown = false
+                        sdrInputExplicitlyTagged = false
+                        expectHdr10Base = call.argument<Boolean>("hdr10Base") == true
+                        expectBaseTrueHd = expectHdr10Base && call.argument<Boolean>("p7Hdr10Base") != true
+                        if (expectBaseTrueHd) {
+                            require(FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_TRUEHD))
+                        }
+                        expectedProfile = if (expectHdr10Base || processingSdr) null else when (call.argument<Int>("dvProfile")) {
                             5 -> CodecProfileLevel.DolbyVisionProfileDvheStn
                             7 -> CodecProfileLevel.DolbyVisionProfileDvheDtb
                             8 -> CodecProfileLevel.DolbyVisionProfileDvheSt
+                            10 -> CodecProfileLevel.DolbyVisionProfileDvav110
+                            null -> if (strictSurface) null else error("Unverified Dolby Vision profile")
                             else -> error("Unverified Dolby Vision profile")
                         }
                         val headers = call.argument<Map<String, String>>("headers") ?: emptyMap()
                         require(!relay || headers.isEmpty())
-                        val upstream = OkHttpDataSource.Factory(if (relay) loopbackHttp else http)
+                        val connection = when {
+                            relay -> loopbackHttp
+                            headers.isEmpty() -> anonymousHttps
+                            else -> http
+                        }
+                        val upstream = OkHttpDataSource.Factory(connection)
                             .setDefaultRequestProperties(headers)
                         val media = MediaItem.fromUri(url)
                         openGeneration++
@@ -352,14 +577,39 @@ private class DolbyMediaSurface(
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                             .build()
                         firstFrame = false
+                        frameOutputTransfer = null
+                        frameOutputStandard = null
+                        videoDecoderName = null
+                        videoDecoderHardware = null
+                        videoFrameRate = null
                         inputMime = null
                         nativeDolbyDecoder = false
+                        nativeMain10Decoder = false
+                        ffmpegTrueHdDecoder = false
+                        trueHdSelectedOnce = false
                         // Muted until Flutter verifies the actual Dolby decoder.
                         player.volume = 0f
-                        player.setMediaSource(ProgressiveMediaSource.Factory(upstream)
-                            .createMediaSource(media), call.argument<Number>("start")?.toLong() ?: 0L)
-                        player.prepare()
-                        player.playWhenReady = call.argument<Boolean>("play") == true
+                        val start = call.argument<Number>("start")?.toLong() ?: 0L
+                        val play = call.argument<Boolean>("play") == true
+                        val startPlayer = {
+                            val mediaSource = if (expectServerSdr || expectServerAudioOnly) {
+                                HlsMediaSource.Factory(upstream).createMediaSource(media)
+                            } else {
+                                ProgressiveMediaSource.Factory(upstream).createMediaSource(media)
+                            }
+                            player.setMediaSource(mediaSource, start)
+                            player.prepare()
+                            player.playWhenReady = play
+                        }
+                        val videoSurface = view.videoSurfaceView as? SurfaceView
+                        if (strictSurface) requireNotNull(videoSurface) { "SurfaceView unavailable" }
+                        if (processingSdr) {
+                            attachPq(requireNotNull(videoSurface),
+                                call.argument<Boolean>("pictureProcessing") == true, startPlayer)
+                        } else {
+                            if (strictSurface) player.setVideoSurfaceView(requireNotNull(videoSurface))
+                            startPlayer()
+                        }
                         main.removeCallbacks(tick)
                         main.post(tick)
                     }
@@ -454,6 +704,76 @@ private class DolbyMediaSurface(
         }
     }
 
+    private fun attachPq(
+        surfaceView: SurfaceView, pictureProcessing: Boolean, startPlayer: () -> Unit,
+    ) {
+        player.clearVideoSurfaceView(surfaceView)
+        val holder = surfaceView.holder
+        val generation = openGeneration
+        val callback = object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (disposed || generation != openGeneration || pqFailed ||
+                    pqBridge != null || !holder.surface.isValid) return
+                val display = surfaceView.display
+                if (display == null) {
+                    failPq()
+                    return
+                }
+                pqBridge = SdrPqBridge(
+                    output = holder.surface,
+                    display = display,
+                    pictureProcessing = pictureProcessing,
+                    onInput = { input ->
+                        if (!disposed && generation == openGeneration && !pqFailed) {
+                            player.setVideoSurface(input)
+                            startPlayer()
+                        }
+                    },
+                    onFirstPqFrame = {
+                        if (!disposed && generation == openGeneration && !pqFailed) {
+                            pqShown = true
+                            publish()
+                        }
+                    },
+                    onFailure = { if (generation == openGeneration) failPq() },
+                )
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                // The bridge queries the current EGL width and height per frame.
+            }
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                if (generation == openGeneration && !disposed) failPq()
+            }
+        }
+        pqHolderCallback = callback
+        holder.addCallback(callback)
+        if (holder.surface.isValid) callback.surfaceCreated(holder)
+    }
+
+    private fun failPq() {
+        if (!processingSdr || pqFailed || disposed) return
+        pqFailed = true
+        pqShown = false
+        player.pause()
+        closePq()
+        channel.invokeMethod("failure", "hdrProcessing")
+    }
+
+    private fun closePq() {
+        pqHolderCallback?.let {
+            (view.videoSurfaceView as? SurfaceView)?.holder?.removeCallback(it)
+        }
+        pqHolderCallback = null
+        val bridge = pqBridge
+        pqBridge = null
+        if (bridge != null) {
+            player.clearVideoSurface()
+            bridge.close()
+        }
+    }
+
     private fun suspendRecoveryTimers() {
         recoveryJob?.let(main::removeCallbacks)
         recoveryTimeout?.let(main::removeCallbacks)
@@ -473,6 +793,8 @@ private class DolbyMediaSurface(
         recoverPosition = player.currentPosition.coerceAtLeast(0L)
         repreparePending = true
         firstFrame = false
+        frameOutputTransfer = null
+        frameOutputStandard = null
         player.volume = 0f
         scheduleReprepare()
         publish()
@@ -618,6 +940,33 @@ private class DolbyMediaSurface(
         return true
     }
 
+    private fun keepOriginalWithoutTrack(type: Int, reprepare: Boolean): Boolean {
+        if (!preserveOriginalTracks || disposed || !prepared) return false
+        val audioType = type == C.TRACK_TYPE_AUDIO
+        if (audioType) {
+            if (manualAudioOff) return false
+            manualAudioOff = true
+            audioFailureSent = false
+        } else {
+            if (subtitleRetried) return false
+            subtitleRetried = true
+            setEmbeddedSecondary(null)
+        }
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val generation = openGeneration
+        main.post {
+            if (prepared && !disposed && generation == openGeneration) {
+                applySelection(type, true, null)
+                if (reprepare) {
+                    player.seekTo(position)
+                    player.prepare()
+                }
+                channel.invokeMethod("localTrackNotice", if (audioType) "audio" else "subtitle")
+            }
+        }
+        return true
+    }
+
     private fun reportAudioFailure() {
         if (!prepared || disposed || audioFailureSent) return
         audioFailureSent = true
@@ -687,9 +1036,23 @@ private class DolbyMediaSurface(
         if (!prepared || disposed) return
         val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         val shownDolby = firstFrame && inputMime == MimeTypes.VIDEO_DOLBY_VISION && nativeDolbyDecoder
-        val audioReady = player.playbackState == Player.STATE_READY && !audioFailureSent &&
+        val shownHdr10Base = expectHdr10Base && firstFrame && nativeMain10Decoder &&
+            (inputMime == MimeTypes.VIDEO_H265 || inputMime == MimeTypes.VIDEO_DOLBY_VISION) &&
+            player.videoSize.width > 0 && player.videoSize.height > 0
+        val trueHdPcmWritten = ffmpegTrueHdDecoder && audioOutputSink?.writtenMode == "pcm" &&
+            audio.any { it.group.isTrackSelected(it.index) &&
+                it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_TRUEHD }
+        val serverAacSelected = !expectServerAudioOnly ||
+            audio.any { it.group.isTrackSelected(it.index) &&
+                it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_AAC }
+        val audioReady = serverAacSelected &&
+            (!expectBaseTrueHd || unmutedOnce || trueHdPcmWritten || manualAudioOff) &&
+            (player.playbackState == Player.STATE_READY ||
+                (player.playbackState == Player.STATE_ENDED && firstFrame &&
+                    !hasAudio && !expectServerAudioOnly && !expectBaseTrueHd)) &&
+            !audioFailureSent &&
             (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })
-        if (recoverPosition != null && !repreparePending && shownDolby && audioReady) {
+        if (recoverPosition != null && !repreparePending && (shownDolby || shownHdr10Base) && audioReady) {
             cancelRecovery()
             if (unmutedOnce) player.volume = 1f
         }
@@ -705,6 +1068,45 @@ private class DolbyMediaSurface(
             "height" to player.videoSize.height,
             "rate" to player.playbackParameters.speed.toDouble(),
             "dolby" to shownDolby,
+            "hdr10Base" to shownHdr10Base,
+            "surfaceReady" to (strictSurface &&
+                (!softwareVideo || videoDecoderHardware == false) &&
+                (if (processingSdr) pqShown else firstFrame) &&
+                (!expectServerSdr || (inputMime == MimeTypes.VIDEO_H264 &&
+                    (frameOutputTransfer == MediaFormat.COLOR_TRANSFER_SDR_VIDEO ||
+                        (frameOutputTransfer == null && serverDeclaredSdr)))) &&
+                player.videoSize.width > 0 && player.videoSize.height > 0),
+            "videoCodec" to inputMime,
+            "videoDecoderName" to videoDecoderName,
+            "videoHardware" to videoDecoderHardware,
+            "videoSoftwareMode" to softwareVideo,
+            "videoFrameRate" to videoFrameRate?.toDouble(),
+            "bufferedMs" to player.totalBufferedDuration.takeIf { it >= 0L },
+            "videoDroppedBuffers" to player.videoDecoderCounters?.let { counters ->
+                counters.ensureUpdated()
+                counters.droppedBufferCount
+            },
+            "decoderTransfer" to if (firstFrame) when (frameOutputTransfer) {
+                MediaFormat.COLOR_TRANSFER_ST2084 -> "pq"
+                MediaFormat.COLOR_TRANSFER_HLG -> "hlg"
+                MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> "sdr"
+                else -> null
+            } else null,
+            "decoderStandard" to if (firstFrame) when (frameOutputStandard) {
+                MediaFormat.COLOR_STANDARD_BT2020 -> "bt2020"
+                MediaFormat.COLOR_STANDARD_BT709 -> "bt709"
+                MediaFormat.COLOR_STANDARD_BT601_NTSC, MediaFormat.COLOR_STANDARD_BT601_PAL -> "bt601"
+                else -> null
+            } else null,
+            "pqSurfaceSubmitted" to (processingSdr && pqShown),
+            "outputTransfer" to if (processingSdr) {
+                if (pqShown) "pq" else null
+            } else if (firstFrame) when (frameOutputTransfer) {
+                MediaFormat.COLOR_TRANSFER_ST2084 -> "pq"
+                MediaFormat.COLOR_TRANSFER_HLG -> "hlg"
+                MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> "sdr"
+                else -> null
+            } else null,
             "audioReady" to audioReady,
             "audio" to audio.map { it.serialize() },
             "audioOutput" to audioOutputSink?.writtenMode,
@@ -724,6 +1126,7 @@ private class DolbyMediaSurface(
         clearCaptions()
         captionWorker.shutdown()
         main.removeCallbacks(tick)
+        closePq()
         view.player = null
         player.release()
         channel.setMethodCallHandler(null)

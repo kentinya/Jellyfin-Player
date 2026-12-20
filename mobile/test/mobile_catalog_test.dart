@@ -41,6 +41,58 @@ Map<String, Object?> _movie(String id, String name) =>
     {'Id': id, 'Name': name, 'Type': 'Movie'};
 
 void main() {
+  testWidgets('generic Jellyfin Video appears in a video library and can open',
+      (tester) async {
+    final api = JellyfinApi(client: MockClient((request) async {
+      final query = request.url.queryParameters;
+      if (request.url.path == '/jf/UserViews') {
+        return _page([_view('samples', '测试片库', 'homevideos')]);
+      }
+      if (request.url.path == '/jf/Items/sdr-clip/PlaybackInfo') {
+        expect(request.method, 'GET');
+        return http.Response(jsonEncode({
+          'MediaSources': [{
+            'Id': 'original',
+            'Container': 'mp4',
+            'MediaStreams': [{
+              'Type': 'Video', 'Codec': 'h264', 'Width': 480, 'Height': 480,
+            }],
+          }],
+        }), 200, headers: {'content-type': 'application/json'});
+      }
+      if (query['ParentId'] == 'samples' && query.containsKey('StartIndex')) {
+        expect(query['IncludeItemTypes']!.split(','), contains('Video'));
+        return _page([
+          {'Id': 'sdr-clip', 'Name': '测试短片', 'Type': 'Video'},
+        ]);
+      }
+      return _page([]);
+    }));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MobileApp(
+      api: api,
+      sessions: _Session(),
+      playbackBuilder: (_, item) => Scaffold(body: Text('打开 ${item.type}')),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('mobile-library-samples')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('mobile-item-sdr-clip')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('媒体规格'));
+    await tester.pumpAndSettle();
+    expect(find.text('H264'), findsOneWidget);
+    expect(find.text('480 × 480'), findsOneWidget);
+    Navigator.of(tester.element(find.text('H264'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+    expect(find.text('打开 Video'), findsOneWidget);
+  });
+
   testWidgets(
       'same-type Jellyfin libraries stay separate and pagination is scoped',
       (tester) async {

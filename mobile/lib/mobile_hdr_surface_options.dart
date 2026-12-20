@@ -32,6 +32,7 @@ List<(String, String)> nativeHdrOptions(
       ('android-surface-size', '${surface.width}x${surface.height}'),
       ('wid', '${surface.window}'),
       ('hwdec', 'mediacodec'),
+      ('vid', 'auto'),
       ('hwdec-codecs', codec),
       ('vo', 'mediacodec_embed'),
     ];
@@ -39,3 +40,23 @@ List<(String, String)> nativeHdrOptions(
 bool isNativeHdrPath(String? output, String? hardwareDecoder) =>
     output?.trim() == 'mediacodec_embed' &&
     hardwareDecoder?.trim() == 'mediacodec';
+
+/// mpv owns decode and quality filters. Its BT.709 intermediate feeds the
+/// Android EGL bridge, which owns the validated 10-bit PQ output.
+List<(String, String)> mpvPictureToHdrOptions(
+  MobileHdrSurfaceHandle surface,
+  List<(String, String)> pictureOptions, {
+  bool manualSoftware = false,
+}) => [
+  ('vo', 'null'),
+  ('android-surface-size', '${surface.width}x${surface.height}'),
+  ('wid', '${surface.window}'),
+  ('gpu-context', 'android'),
+  ('hwdec', manualSoftware ? 'no' : 'mediacodec-copy'),
+  ('vid', 'auto'),
+  ('hwdec-software-fallback', 'no'),
+  ...pictureOptions,
+  ('target-prim', 'bt.709'),
+  ('target-trc', 'bt.1886'),
+  ('vo', 'gpu'),
+];

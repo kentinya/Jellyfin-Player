@@ -14,6 +14,8 @@ import android.media.MediaFormat
 import android.os.Build
 import android.provider.OpenableColumns
 import android.view.Display
+import androidx.media3.common.MimeTypes
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -208,6 +210,7 @@ class MainActivity : FlutterActivity() {
         videoLevels = VideoGestureLevels(this, flutterEngine.dartExecutor.binaryMessenger)
         MusicSystemBridge.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         LanNetworkProbe.bind(this, flutterEngine.dartExecutor.binaryMessenger)
+        PlaybackMetrics.bind(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger, "app.jellyfincinema/subtitle_picker",
         ).setMethodCallHandler { call, result ->
@@ -226,6 +229,28 @@ class MainActivity : FlutterActivity() {
             "app.jellyfincinema/android_video_capabilities"
         ).setMethodCallHandler { call, result ->
             val method = call.method
+            if (method == "media3SoftwareVideoInventory") {
+                result.success(Media3SoftwareVideo.inventory())
+                return@setMethodCallHandler
+            }
+            if (method == "media3AudioInventory") {
+                result.success(Media3AudioInventory.inventory())
+                return@setMethodCallHandler
+            }
+            if (method == "media3AudioTrackSupport") {
+                result.success(Media3AudioInventory.support(
+                    call.argument<String>("codec").orEmpty(),
+                    call.argument<Int>("sampleRate") ?: 0,
+                    call.argument<Int>("channels") ?: 0,
+                ))
+                return@setMethodCallHandler
+            }
+            if (method == "media3TrueHdDecoder") {
+                result.success(runCatching {
+                    FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_TRUEHD)
+                }.getOrDefault(false))
+                return@setMethodCallHandler
+            }
             if (method == "hdmiBitstreamEligible") {
                 val codec = call.argument<String>("codec")
                 val rate = call.argument<Int>("rate") ?: 0
@@ -300,7 +325,7 @@ class MainActivity : FlutterActivity() {
                                 codec == "hevc" && profile == "sdr" && bitDepth == 8 -> "main"
                                 codec == "hevc" && profile == "sdr" && bitDepth == 10 -> "main 10"
                                 codec == "hevc" && profile in setOf("hdr10", "hdr10plus", "hlg", "dv5", "dv7", "dv8") -> "hevc-$profile"
-                                codec == "av1" && profile in setOf("hdr10", "hdr10plus", "hlg") -> "av1-$profile"
+                                codec == "av1" && profile in setOf("hdr10", "hdr10plus", "hlg", "dv10") -> "av1-$profile"
                                 codec == "vp9" && profile in setOf("hdr10", "hlg") -> "vp9-$profile"
                                 else -> null
                             }
@@ -358,6 +383,7 @@ class MainActivity : FlutterActivity() {
             "vp9-8" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile0
             "vp9-10" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile2
             "vp9-hdr10", "vp9-hlg" -> MediaFormat.MIMETYPE_VIDEO_VP9 to MediaCodecInfo.CodecProfileLevel.VP9Profile2HDR
+            "av1-dv10" -> MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION to MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvav110
             "av1-8" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain8
             "av1-10", "av1-hlg" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10
             "av1-hdr10" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10
@@ -367,22 +393,37 @@ class MainActivity : FlutterActivity() {
         return capabilities(mime).any { caps ->
             runCatching {
                 val video = caps.videoCapabilities ?: return@runCatching false
-                if ((androidProfile != null && caps.profileLevels.none { it.profile == androidProfile }) ||
-                    !video.areSizeAndRateSupported(width, height, fps) ||
+                // Main10 carries the HDR10 base bitstream. Some vendors list
+                // Main10 but not the Android HDR10 profile alias. Only try it
+                // with the *same* PQ/BT.2020 and size/rate/bitrate query below.
+                // HDR10+ and native Dolby continue to require exact profiles.
+                val acceptedProfiles = when (profile) {
+                    "hevc-hdr10" -> setOf(
+                        androidProfile, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                    )
+                    else -> setOf(androidProfile)
+                }
+                val exactProfile = if (androidProfile != null) {
+                    caps.profileLevels.firstOrNull { it.profile == androidProfile }?.profile
+                        ?: caps.profileLevels.firstOrNull { it.profile in acceptedProfiles }?.profile
+                        ?: return@runCatching false
+                } else null
+                if (!video.areSizeAndRateSupported(width, height, fps) ||
                     (bitrate != null && bitrate > video.bitrateRange.upper.toLong())
                 ) return@runCatching false
+                // For HEVC, the format checks above and below determine
+                // whether we can try playback. A missing throughput guarantee
+                // is not a reason to force a transcode.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                    profile in setOf("main", "main 10", "vp8", "vp9-8", "vp9-10", "av1-8", "av1-10")) {
+                    profile in setOf("vp8", "vp9-8", "vp9-10", "av1-8", "av1-10")) {
                     val points = video.supportedPerformancePoints
-                    // Null means the vendor did not report these data; do
-                    // not treat that as a negative capability on older HALs.
                     val requested = MediaCodecInfo.VideoCapabilities.PerformancePoint(
                         width, height, kotlin.math.ceil(fps).toInt()
                     )
                     if (points != null && points.none { it.covers(requested) }) return@runCatching false
                 }
                 val format = MediaFormat.createVideoFormat(mime, width, height)
-                if (androidProfile != null) format.setInteger(MediaFormat.KEY_PROFILE, androidProfile)
+                if (exactProfile != null) format.setInteger(MediaFormat.KEY_PROFILE, exactProfile)
                 format.setFloat(MediaFormat.KEY_FRAME_RATE, fps.toFloat())
                 if (profile.endsWith("-hdr10") || profile.endsWith("-hdr10plus") || profile.endsWith("-hlg")) {
                     format.setInteger(MediaFormat.KEY_COLOR_TRANSFER,

@@ -57,7 +57,10 @@ class AndroidHdrDisplayCapabilities {
 enum MobileHdrSurfacePath {
   flutterTexture('MediaKit → Flutter 纹理（非屏幕回读）'),
   nativeDirect('MediaCodec → Android SurfaceView（非屏幕回读）'),
-  media3Dolby('Media3 → Dolby Vision 解码器 → Android SurfaceView（非屏幕回读）');
+  vidzerGpu('Vidzer libmpv gpu-next → Android EGL 窗口（非屏幕回读）'),
+  mpvGpuToPq('libmpv GPU → HDR 转换 → Android EGL 窗口（非屏幕回读）'),
+  media3Dolby('Media3 → Dolby Vision 解码器 → Android SurfaceView（非屏幕回读）'),
+  media3Hdr10Base('Media3 → HEVC Main 10 → Android SurfaceView（非屏幕回读）');
 
   const MobileHdrSurfacePath(this.label);
   final String label;
@@ -127,10 +130,12 @@ class MobileHdrDiagnostics {
     'HDR10 原片试播',
     '原片动态范围（Jellyfin）',
     '解码后色彩（mpv）',
+    '解码后色彩（MediaCodec）',
     '滤镜后色彩（mpv）',
     '渲染目标色彩（mpv）',
     '链路观察',
     '安卓视频表面',
+    '窗口输出',
     '当前屏幕支持的 HDR 格式',
     '屏幕实际输出',
   ];
@@ -192,7 +197,7 @@ class MobileHdrDiagnostics {
       };
 
   Map<String, String> get rows => {
-        '原片动态范围（Jellyfin）': _sourceLabel(source),
+        '原片动态范围（Jellyfin）': sourceLabel(source),
         '解码后色彩（mpv）': _colour(decoderGamma, decoderPrimaries),
         '滤镜后色彩（mpv）': _colour(filterGamma, filterPrimaries),
         '渲染目标色彩（mpv）': _colour(targetGamma, targetPrimaries),
@@ -204,7 +209,7 @@ class MobileHdrDiagnostics {
         '屏幕实际输出': '未确认（未取得安卓显示链路状态）',
       };
 
-  static String _sourceLabel(MediaTrackInfo? source) {
+  static String sourceLabel(MediaTrackInfo? source) {
     if (source == null) return unknown;
     if (source.isHdr) return source.hdrLabel;
     final type =

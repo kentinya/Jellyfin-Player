@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_chapters.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 
 import 'mobile_diagnostics_panel.dart';
+import 'mobile_media_info.dart';
 import 'mobile_player_panel.dart';
 import 'mobile_picture_panel.dart';
 import 'mobile_picture_quality.dart';
@@ -24,6 +26,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
     required this.setRate,
     required this.readChapters,
     required this.readDiagnostics,
+    this.readMediaInfo,
     required this.currentPosition,
     required this.readSegment,
     required this.seekTo,
@@ -37,6 +40,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
   final Future<void> Function(double) setRate;
   final Future<List<VideoChapter>> Function() readChapters;
   final Future<Map<String, String>> Function() readDiagnostics;
+  final PlaybackPlan? Function()? readMediaInfo;
   final Duration Function() currentPosition;
   final VideoSegment? Function() readSegment;
   final Future<void> Function(Duration) seekTo;
@@ -68,6 +72,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
         tooltip: '播放设置',
         icon: const Icon(Icons.settings_outlined),
         onPressed: () async {
+          final anchor = MobilePlayerAnchor.capture(context);
           final nav = Navigator.of(context, rootNavigator: true);
           // Keep the navigator when fullscreen's control timer hides the gear.
           final surface = nav.context;
@@ -75,6 +80,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
           final rate = readRate();
           final choice = await showMobilePlayerPanel<String>(
             surface,
+            anchor: anchor,
             title: '播放设置',
             icon: Icons.settings_outlined,
             builder: (sheet) => ListView(
@@ -94,6 +100,9 @@ class MobileVideoOptionsButton extends StatelessWidget {
                       () => nav.pop('skip'), mobilePlaybackClock(segment.end)),
                 if (pictureQuality != null)
                   _option(Icons.tune_rounded, '画质', () => nav.pop('picture')),
+                if (readMediaInfo != null)
+                  _option(Icons.description_outlined, '媒体信息',
+                      () => nav.pop('media-info')),
                 _option(Icons.info_outline_rounded, '播放诊断',
                     () => nav.pop('diagnostics')),
                 if (readSmoothness != null)
@@ -107,6 +116,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
             if (choice == 'rate') {
               final chosen = await showMobilePlayerPanel<double>(
                 surface,
+                anchor: anchor,
                 title: '播放速度',
                 icon: Icons.speed_rounded,
                 builder: (sheet) => SingleChildScrollView(
@@ -130,6 +140,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
               final chapters = readChapters();
               final result = await showMobilePlayerPanel<Duration>(
                 surface,
+                anchor: anchor,
                 title: '影片章节',
                 icon: Icons.bookmarks_outlined,
                 builder: (sheet) => FutureBuilder<List<VideoChapter>>(
@@ -184,6 +195,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
             } else if (choice == 'smoothness' && readSmoothness != null) {
               await showMobilePlayerPanel<void>(
                 surface,
+                anchor: anchor,
                 title: '播放流畅度',
                 icon: Icons.monitor_heart_outlined,
                 builder: (_) => MobileSmoothnessPanel(
@@ -194,10 +206,20 @@ class MobileVideoOptionsButton extends StatelessWidget {
             } else if (choice == 'picture') {
               await showMobilePlayerPanel<void>(
                 surface,
+                anchor: anchor,
                 title: '画质',
                 icon: Icons.tune_rounded,
                 builder: (_) =>
                     MobilePicturePanel(tuning: pictureQuality?.call()),
+              );
+            } else if (choice == 'media-info') {
+              final plan = readMediaInfo?.call();
+              await showMobilePlayerPanel<void>(
+                surface,
+                anchor: anchor,
+                title: '媒体信息',
+                icon: Icons.description_outlined,
+                builder: (_) => MobileMediaInfoPanel(plan: plan),
               );
             } else if (choice == 'diagnostics') {
               await showMobileDiagnostics(surface, read: readDiagnostics);

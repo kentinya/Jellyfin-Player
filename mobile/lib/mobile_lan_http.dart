@@ -58,6 +58,26 @@ bool isPrivateLanHost(String host) {
       (nums[0] == 192 && nums[1] == 168);
 }
 
+/// Per-attempt counters only. No addresses, headers, or media data are retained.
+class MobileLanReadTrace {
+  int requests = 0;
+  int bytes = 0;
+  int? upstreamStatus;
+  int? relayStatus;
+
+  String get summary {
+    if (requests == 0) return '局域网原画：手机中转未收到内核读取请求';
+    final upstream = upstreamStatus?.toString() ?? '未收到响应';
+    final relay = relayStatus?.toString() ?? '处理中';
+    return '局域网原画：上游 $upstream · 手机中转 $relay · 中转读取 $bytes 字节';
+  }
+
+  Stream<List<int>> count(Stream<List<int>> input) => input.map((chunk) {
+    bytes += chunk.length;
+    return chunk;
+  });
+}
+
 class MobileLanMedia {
   const MobileLanMedia(this.url, this.headers,
       {this.relay = false, this.hls = false});
@@ -65,16 +85,37 @@ class MobileLanMedia {
   final Map<String, String> headers;
   final bool relay, hls;
 
+  /// Keep native HTTPS streaming on its original URI unless the server
+  /// actually redirects a progressive video to another HTTPS origin.
+  static Future<MobileLanMedia> resolveVideo(JellyfinApi api, Uri uri,
+      {MobileLanReadTrace? trace}) async {
+    if (uri.scheme != 'https') return resolve(api, uri, image: false, trace: trace);
+    final base = Uri.parse(api.baseUrl);
+    if (!_sameMediaOrigin(base, uri)) return MobileLanMedia(uri, const {});
+    final transport = mobileLanSessions[api];
+    if (transport != null && !isLanManifest(uri)) {
+      final redirected = await transport.httpsVideoRedirect(uri, api.mediaHeaders);
+      if (redirected != null) {
+        return MobileLanMedia(redirected,
+            _sameMediaOrigin(base, redirected) ? api.mediaHeaders : const {});
+      }
+    }
+    return resolve(api, uri, image: false);
+  }
+
   static MobileLanMedia resolve(JellyfinApi api, Uri uri,
-      {required bool image}) {
+      {required bool image, MobileLanReadTrace? trace}) {
     if (uri.scheme == 'https') return MobileLanMedia(uri, api.mediaHeaders);
     final lan = mobileLanSessions[api];
     if (lan == null) throw StateError('局域网 HTTP 未获授权');
     return MobileLanMedia(
-        lan.relay(uri, api.mediaHeaders, image: image), const {},
+        lan.relay(uri, api.mediaHeaders, image: image, trace: trace), const {},
         relay: true, hls: !image && _isHls(uri));
   }
 }
+
+bool _sameMediaOrigin(Uri a, Uri b) =>
+    a.scheme == b.scheme && a.host == b.host && a.port == b.port;
 
 class MobileLanNetwork {
   const MobileLanNetwork(this.identity, this.localIp, this.peerIp);
@@ -136,7 +177,7 @@ class MobileLanHttp extends http.BaseClient {
   HttpClient? _upstream;
   IOClient? _client;
   HttpServer? _bridge;
-  final _tickets = <String, (Uri, Map<String, String>, bool, String)>{};
+  final _tickets = <String, (Uri, Map<String, String>, bool, String, MobileLanReadTrace?)>{};
   final _paths = <(Uri, bool, String), String>{};
   int _revision = 0;
   bool _closed = false;
@@ -311,6 +352,11 @@ class MobileLanHttp extends http.BaseClient {
     }
     await _ensureNetwork(request.url);
     request.followRedirects = false;
+    // Only the small LAN API responses: avoid proxy compression/charset
+    // mismatches without retrying login or changing media streaming.
+    if (request.headers[HttpHeaders.acceptHeader] == 'application/json') {
+      request.headers[HttpHeaders.acceptEncodingHeader] = 'identity';
+    }
     final response = await _client!.send(request);
     if (response.statusCode >= 300 &&
         response.statusCode < 400 &&
@@ -321,7 +367,7 @@ class MobileLanHttp extends http.BaseClient {
     return response;
   }
 
-  Uri relay(Uri uri, Map<String, String> headers, {required bool image}) {
+  Uri relay(Uri uri, Map<String, String> headers, {required bool image, MobileLanReadTrace? trace}) {
     final bridge = _bridge;
     if (bridge == null || !permits(uri)) {
       throw const JellyfinApiException('局域网 HTTP 未获授权或网络已变更，请重新连接。');
@@ -330,22 +376,128 @@ class MobileLanHttp extends http.BaseClient {
     if (!image && !hls && isLanManifest(uri)) {
       throw const JellyfinApiException('局域网 HTTP 不支持 DASH 或文件引用列表。');
     }
-    return _ticket(uri, headers, image: image, suffix: hls ? '.m3u8' : '');
+    return _ticket(uri, headers, image: image, suffix: hls ? '.m3u8' : '', trace: hls || image ? null : trace);
+  }
+
+  Future<Uri?> httpsVideoRedirect(Uri origin, Map<String, String> headers) async {
+    final revision = _revision;
+    var uri = origin;
+    final visited = <Uri>{};
+    final duration = Stopwatch()..start();
+    const budget = Duration(seconds: 2);
+    try {
+      while (visited.length < 5 && visited.add(uri) &&
+          revision == _revision && !_closed && duration.elapsed < budget) {
+        final request = http.Request('GET', uri)
+          ..followRedirects = false
+          ..headers.addAll(headers)
+          ..headers[HttpHeaders.rangeHeader] = 'bytes=0-0'
+          ..headers[HttpHeaders.acceptEncodingHeader] = 'identity';
+        final pending = _secure.send(request).then((response) {
+          unawaited(response.stream.listen((_) {}).cancel());
+          return response;
+        });
+        final response = await pending.timeout(budget - duration.elapsed);
+        if (!const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+          // A direct HTTPS source continues to use the original player path.
+          return uri == origin ? null : uri;
+        }
+        final location = response.headers[HttpHeaders.locationHeader];
+        if (location == null || location.isEmpty ||
+            location.contains(RegExp(r'[\x00-\x20\x7f\\]'))) {
+          throw const FormatException('服务器的视频跳转地址无效。');
+        }
+        final next = uri.resolve(location);
+        if (next.scheme != 'https' || next.host.isEmpty ||
+            next.authority.contains('@') || next.hasFragment) {
+          throw const FormatException('HTTPS 视频不能跳转到不安全的地址。');
+        }
+        if (!_sameMediaOrigin(origin, next)) {
+          // The player contacts the CDN directly; no Jellyfin headers cross.
+          return next;
+        }
+        uri = next;
+      }
+      if (visited.length > 1) {
+        throw const FormatException('服务器的视频跳转过多。');
+      }
+    } on TimeoutException {
+      // A slow probe must not prevent previously playable direct HTTPS media.
+    } on http.ClientException {
+      // Let the existing engine handle native transport errors as before.
+    } on IOException {
+      // Platform TLS/network problems are reported by the existing path.
+    }
+    return null;
+  }
+
+  Future<http.StreamedResponse> _readMedia(
+    Uri origin,
+    String method,
+    Map<String, String> headers, {
+    required bool redirects,
+    String? range,
+  }) async {
+    final revision = _revision;
+    var target = origin;
+    var forwardCredentials = true;
+    final visited = <Uri>{};
+    for (var hop = 0; hop <= 5; hop++) {
+      if (_closed || _revision != revision || !visited.add(target)) break;
+      final request = http.Request(method, target)..followRedirects = false;
+      if (forwardCredentials) request.headers.addAll(headers);
+      if (range != null) request.headers[HttpHeaders.rangeHeader] = range;
+      request.headers[HttpHeaders.acceptEncodingHeader] = 'identity';
+      final http.Client client;
+      if (target.scheme == 'http') {
+        await _ensureNetwork(target);
+        client = _client!;
+      } else {
+        client = _secure;
+      }
+      final response = await client.send(request)
+          .timeout(const Duration(seconds: 20));
+      if (!redirects || !const {301, 302, 303, 307, 308}
+          .contains(response.statusCode)) {
+        return response;
+      }
+      final location = response.headers[HttpHeaders.locationHeader];
+      await response.stream.listen((_) {}).cancel();
+      if (location == null || location.isEmpty ||
+          location.contains(RegExp(r'[\x00-\x20\x7f\\]'))) {
+        break;
+      }
+      final next = target.resolve(location);
+      if (next.host.isEmpty || next.authority.contains('@') || next.hasFragment ||
+          isLanManifest(next) ||
+          (next.scheme != 'https' &&
+              !(next.scheme == 'http' && _sameMediaOrigin(origin, next) &&
+                  _sameMediaOrigin(target, next) && permits(next)))) {
+        break;
+      }
+      // Never copy Jellyfin credentials to another origin, even if the
+      // redirect chain eventually returns to the starting host.
+      forwardCredentials = forwardCredentials && _sameMediaOrigin(origin, next);
+      target = next;
+    }
+    throw const FormatException('视频跳转地址不受支持或跳转过多。');
   }
 
   Uri _ticket(Uri uri, Map<String, String> headers,
-      {required bool image, required String suffix}) {
+      {required bool image, required String suffix, MobileLanReadTrace? trace}) {
     final key = (uri, image, suffix);
-    final existing = _paths[key];
+    final existing = trace == null ? _paths[key] : null;
     final ticket = existing ??
         List.generate(24,
                 (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'))
             .join();
-    _paths[key] = ticket;
-    _tickets[ticket] = (uri, Map.unmodifiable(headers), image, suffix);
+    if (trace == null) _paths[key] = ticket;
+    _tickets[ticket] = (uri, Map.unmodifiable(headers), image, suffix, trace);
     if (_tickets.length > 12000) {
-      _tickets.remove(_tickets.keys.first);
-      _paths.remove(_paths.keys.first);
+      final oldest = _tickets.keys.first;
+      final removed = _tickets.remove(oldest)!;
+      final oldKey = (removed.$1, removed.$3, removed.$4);
+      if (_paths[oldKey] == oldest) _paths.remove(oldKey);
     }
     return Uri.http('127.0.0.1:${_bridge!.port}', '/media/$ticket$suffix');
   }
@@ -353,6 +505,7 @@ class MobileLanHttp extends http.BaseClient {
   Future<void> _serve(HttpRequest request) async {
     final reply = request.response;
     reply.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    MobileLanReadTrace? trace;
     try {
       final match = RegExp(r'^/media/([a-f0-9]{48})(\.[a-z0-9]+)?$')
           .firstMatch(request.uri.path);
@@ -366,33 +519,32 @@ class MobileLanHttp extends http.BaseClient {
         reply.statusCode = HttpStatus.notFound;
         return;
       }
-      final (uri, headers, image, suffix) = entry;
+      final (uri, headers, image, suffix, candidateTrace) = entry;
+      if (request.method == 'GET') {
+        trace = candidateTrace;
+        if (trace != null) trace.requests++;
+      }
       final hls = suffix == '.m3u8';
       if (suffix != (match?.group(2) ?? '')) {
         reply.statusCode = HttpStatus.notFound;
         return;
       }
-      await _ensureNetwork(uri);
       final range = request.headers.value(HttpHeaders.rangeHeader);
       if (range != null && !RegExp(_singleRange).hasMatch(range)) {
         reply.statusCode = HttpStatus.badRequest;
         return;
       }
-      final upstream = await _upstream!.openUrl(request.method, uri);
-      upstream.followRedirects = false;
-      headers.forEach(upstream.headers.set);
-      if (!hls && range != null) {
-        upstream.headers.set(HttpHeaders.rangeHeader, range);
-      }
-      final response =
-          await upstream.close().timeout(const Duration(seconds: 20));
+      final response = await _readMedia(uri, request.method, headers,
+          redirects: !image && suffix.isEmpty, range: hls ? null : range);
+      if (trace != null) trace.upstreamStatus = response.statusCode;
       if (response.statusCode != 200 && response.statusCode != 206) {
-        await response.listen((_) {}).cancel();
+        await response.stream.listen((_) {}).cancel();
         reply.statusCode =
             response.statusCode == 416 ? 416 : HttpStatus.badGateway;
         return;
       }
-      final type = response.headers.contentType?.mimeType.toLowerCase() ?? '';
+      final type = response.headers[HttpHeaders.contentTypeHeader]
+          ?.split(';').first.trim().toLowerCase() ?? '';
       if (hls) {
         if (response.statusCode != 200 ||
             !const {
@@ -403,7 +555,7 @@ class MobileLanHttp extends http.BaseClient {
               'application/octet-stream',
               'text/plain'
             }.contains(type)) {
-          await response.listen((_) {}).cancel();
+          await response.stream.listen((_) {}).cancel();
           reply.statusCode = HttpStatus.unsupportedMediaType;
           return;
         }
@@ -412,7 +564,7 @@ class MobileLanHttp extends http.BaseClient {
         if (request.method == 'HEAD') return;
         final bytes = <int>[];
         await for (final chunk
-            in response.timeout(const Duration(seconds: 10))) {
+            in response.stream.timeout(const Duration(seconds: 10))) {
           if (bytes.length + chunk.length > 2 * 1024 * 1024) {
             throw const FormatException('局域网 HLS 列表过大');
           }
@@ -436,8 +588,9 @@ class MobileLanHttp extends http.BaseClient {
               !type.startsWith('audio/') &&
               type != 'application/octet-stream' &&
               type != 'application/mp4' &&
+              type != 'application/x-matroska' &&
               type != 'text/vtt') {
-        await response.listen((_) {}).cancel();
+        await response.stream.listen((_) {}).cancel();
         reply.statusCode = HttpStatus.unsupportedMediaType;
         return;
       }
@@ -450,13 +603,13 @@ class MobileLanHttp extends http.BaseClient {
         final value = response.headers[name];
         if (value != null) reply.headers.set(name, value);
       }
-      if (response.contentLength >= 0 &&
+      if (response.contentLength != null &&
           (suffix.isEmpty || request.method == 'HEAD')) {
-        reply.contentLength = response.contentLength;
+        reply.contentLength = response.contentLength!;
       }
       await reply.addStream(suffix.isEmpty || request.method == 'HEAD'
-          ? response
-          : _checkedSegment(response, suffix));
+          ? (trace?.count(response.stream) ?? response.stream)
+          : _checkedSegment(response.stream, suffix));
     } catch (_) {
       try {
         reply.statusCode = HttpStatus.badGateway;
@@ -464,6 +617,7 @@ class MobileLanHttp extends http.BaseClient {
         // The player may have disconnected after an intentional range seek.
       }
     } finally {
+      if (trace != null) trace.relayStatus = reply.statusCode;
       try {
         await reply.close();
       } catch (_) {}
@@ -564,30 +718,39 @@ bool isLanManifest(Uri uri) =>
 
 /// Keep generic containers from opening references. Only the loopback relay's
 /// validated HLS path may use nested requests, through FFmpeg's HLS demuxer.
-Future<void> protectLanMpv(NativePlayer player, {bool hls = false}) async {
+Future<void> protectLanMpv(NativePlayer player, {bool hls = false}) =>
+    protectLanMpvOptions(read: player.getProperty, write: player.setProperty,
+        hls: hls);
+
+Future<void> protectLanMpvOptions({
+  required Future<String> Function(String) read,
+  required Future<void> Function(String, String) write,
+  bool hls = false,
+}) async {
   final values = {
     'access-references': hls ? 'yes' : 'no',
     'autoload-files': 'no',
-    'ytdl': 'no',
+    // mpv does not register ytdl in builds without Lua. There is no
+    // downloader to disable there; still require the two actual safeguards.
+    if ((await read('options/ytdl')).trim().isNotEmpty) 'ytdl': 'no',
   };
-  await clearLanMpvHls(player);
+  await write('options/demuxer-lavf-format', '');
+  await write('options/demuxer-lavf-o', '');
   if (hls) {
-    await player.setProperty('options/demuxer-lavf-format', 'hls');
-    await player.setProperty(
-        'options/demuxer-lavf-o', 'protocol_whitelist=%8%http,tcp');
-    final format =
-        (await player.getProperty('options/demuxer-lavf-format')).trim();
-    final protocols =
-        (await player.getProperty('options/demuxer-lavf-o')).trim();
+    await write('options/demuxer-lavf-format', 'hls');
+    await write('options/demuxer-lavf-o', 'protocol_whitelist=%8%http,tcp');
+    final format = (await read('options/demuxer-lavf-format')).trim();
+    final protocols = (await read('options/demuxer-lavf-o')).trim();
     if (format != 'hls' || protocols != 'protocol_whitelist=http,tcp') {
-      throw StateError('无法验证安全的局域网 HLS 渲染路径。');
+      throw const JellyfinApiException(
+          '局域网片源未打开：播放内核不能确认安全的 HLS 设置。');
     }
   }
   for (final entry in values.entries) {
-    await player.setProperty('options/${entry.key}', entry.value);
-    if ((await player.getProperty('options/${entry.key}')).trim() !=
-        entry.value) {
-      throw StateError('无法启用安全局域网播放。');
+    await write('options/${entry.key}', entry.value);
+    if ((await read('options/${entry.key}')).trim() != entry.value) {
+      throw JellyfinApiException(
+          '局域网片源未打开：播放内核无法确认安全设置（${entry.key}）。');
     }
   }
 }

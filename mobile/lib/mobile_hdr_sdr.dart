@@ -18,15 +18,29 @@ class MobileHdrSdrSession {
     'options/tone-mapping': 'reinhard',
   };
 
-  Future<bool> prepare({required bool Function() current}) async {
+  Future<bool> prepare({
+    required bool Function() current,
+    bool manualSoftware = false,
+    bool hardwareOnly = false,
+  }) async {
     try {
-      for (final setting in settings.entries) {
+      final chosen = {
+        ...settings,
+        if (manualSoftware) 'options/hwdec': 'no',
+        if (hardwareOnly) 'options/hwdec-software-fallback': 'no',
+      };
+      for (final setting in chosen.entries) {
         if (!current()) return false;
         final before = (await read(setting.key)).trim();
         if (before.isEmpty || !current()) return false;
         _saved[setting.key] = before;
         await write(setting.key, setting.value);
-        if (!matches(setting.key, await read(setting.key))) return false;
+        final actual = (await read(setting.key)).trim().toLowerCase();
+        if (setting.key == 'options/target-peak'
+            ? double.tryParse(actual) != 100
+            : actual != setting.value) {
+          return false;
+        }
       }
       return current();
     } catch (_) {
@@ -51,6 +65,7 @@ class MobileHdrSdrSession {
     required String pixelFormat,
     required String activeDecoder,
     required bool softAllowed,
+    bool requireSoftware = false,
     String? targetGamma,
     String? targetPrimaries,
   }) {
@@ -64,8 +79,10 @@ class MobileHdrSdrSession {
         expected.contains(norm(gamma)) &&
         RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
             .hasMatch(norm(pixelFormat)) &&
-        (norm(activeDecoder) == 'mediacodec-copy' ||
-            (softAllowed && norm(activeDecoder) == 'no')) &&
+        (requireSoftware
+            ? const {'', 'no'}.contains(norm(activeDecoder))
+            : (norm(activeDecoder) == 'mediacodec-copy' ||
+                (softAllowed && norm(activeDecoder) == 'no'))) &&
         (const {'', 'srgb', 'gamma2.2'}.contains(transfer)) &&
         (const {'', 'bt.709', 'bt709'}.contains(primaries));
   }

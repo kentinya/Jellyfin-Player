@@ -73,7 +73,8 @@ class JellyfinItem {
     );
   }
 
-  bool get playable => type == 'Movie' || type == 'Episode' || type == 'Audio';
+  bool get playable =>
+      type == 'Movie' || type == 'Episode' || type == 'Video' || type == 'Audio';
   bool get isAudio => type == 'Audio';
   bool get hasResume => playable && playbackPositionTicks > 0 &&
       (runTimeTicks == null || playbackPositionTicks < runTimeTicks! * .95);
@@ -119,6 +120,11 @@ class JellyfinApiException implements Exception {
       (statusCode != null && {429, 502, 503, 504}.contains(statusCode));
   @override
   String toString() => message;
+}
+
+/// PlaybackInfo returned media metadata but no authorized delivery URL.
+class JellyfinNoPlaybackPath extends JellyfinApiException {
+  const JellyfinNoPlaybackPath(super.message);
 }
 
 class JellyfinApi {
@@ -266,15 +272,20 @@ class JellyfinApi {
         throw JellyfinApiException('服务器请求失败：HTTP ${response.statusCode}',
             statusCode: response.statusCode);
       }
-      if (response.body.isEmpty) return {};
+      final bytes = response.bodyBytes;
+      if (bytes.isEmpty) return {};
       try {
-        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        final decoded = jsonDecode(utf8.decode(bytes));
         if (decoded is Map<String, dynamic>) return decoded;
       } on FormatException {
-        // Keep the response parse error separate from a network outage.
+        // The raw body may contain tokens or proxy details; never echo it.
       }
-      throw const JellyfinApiException('服务器返回了无法解析的数据',
-          kind: JellyfinFailureKind.invalidResponse);
+      final type = response.headers['content-type']?.split(';').first.trim().toLowerCase();
+      throw JellyfinApiException(
+          type == 'text/html'
+              ? '服务器返回了网页，而不是 Jellyfin 接口数据（HTTP ${response.statusCode}）。请检查反向代理是否将接口请求改写为网页。'
+              : '已连到服务器，但响应不是有效的 UTF-8 JSON（HTTP ${response.statusCode}）。请检查 Jellyfin 接口或反向代理的响应编码。',
+          kind: JellyfinFailureKind.invalidResponse, statusCode: response.statusCode);
     }
     throw StateError('Unexpected request retry state');
   }
@@ -541,9 +552,11 @@ class JellyfinApi {
       'EnableUserData': 'true',
       'EnableTotalRecordCount': '$count',
       'Fields': 'Overview,ProductionYear,RunTimeTicks,Genres',
-      if (kind == VideoLibraryKind.movie && played != null)
+      if ((kind == VideoLibraryKind.movie || kind == VideoLibraryKind.movieAndVideo) &&
+          played != null)
         'IsPlayed': '$played',
-      if (kind == VideoLibraryKind.movie && genreId != null)
+      if ((kind == VideoLibraryKind.movie || kind == VideoLibraryKind.movieAndVideo) &&
+          genreId != null)
         'GenreIds': genreId,
       if (kind == VideoLibraryKind.episode)
         'IsMissing': 'false',
@@ -573,6 +586,35 @@ class JellyfinApi {
       'EnableImages': 'false',
     });
     return _itemsFromResponse(result);
+  }
+
+  /// Original source metadata without playback negotiation or a stream URL.
+  Future<List<PlaybackPlan>> fetchMediaSpecifications(JellyfinItem item) async {
+    final id = userId;
+    if (id == null || token == null) throw StateError('请先登录');
+    final data = await _request(
+      'Items/${Uri.encodeComponent(item.id)}/PlaybackInfo',
+      query: {'UserId': id},
+    );
+    final raw = data['MediaSources'];
+    if (raw is! List) {
+      throw const JellyfinApiException('服务器未返回媒体规格',
+        kind: JellyfinFailureKind.invalidResponse);
+    }
+    return [
+      for (final source in raw.whereType<Map<String, dynamic>>())
+        if (source['Id'] is String && (source['Id'] as String).isNotEmpty)
+          PlaybackPlan(
+            item: item,
+            mediaSourceId: source['Id'] as String,
+            container: source['Container']?.toString(),
+            bitrate: (source['Bitrate'] as num?)?.toInt(),
+            tracks: (source['MediaStreams'] as List<dynamic>? ?? const [])
+                .whereType<Map<String, dynamic>>()
+                .map(MediaTrackInfo.fromJson)
+                .toList(growable: false),
+          ),
+    ];
   }
 
   /// Browse music independently of the mixed, capped home listing.
@@ -836,7 +878,10 @@ class JellyfinApi {
       bool allowAudioStreamCopy = true, Duration? startAt, int? maxStreamingBitrate,
       Map<String, Object?>? deviceProfile, String? mediaSourceId,
       int? audioStreamIndex, int? subtitleStreamIndex,
-      bool serverPathOnly = false}) async {
+      bool serverPathOnly = false, bool preferDirectWithEmbeddedPgs = false,
+      bool preferLocalSubtitles = false,
+      void Function(List<PlaybackPlan>)? onSourceMetadata,
+      Future<Map<String, Object?>?> Function(List<MediaTrackInfo>)? scopedOriginalProfile}) async {
     if ((audioStreamIndex != null || subtitleStreamIndex != null) &&
         (mediaSourceId == null || mediaSourceId.isEmpty)) {
       throw ArgumentError('轨道编号必须与具体媒体源一起请求');
@@ -949,9 +994,73 @@ class JellyfinApi {
       },
     );
     final errorCode = result['ErrorCode']?.toString();
+    if (onSourceMetadata != null &&
+        (errorCode == null || errorCode.isEmpty || errorCode == 'NoCompatibleStream')) {
+      final raw = (result['MediaSources'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>();
+      // Metadata only: never expose an unapproved, constructed or transcode URL.
+      onSourceMetadata([
+        for (final entry in raw)
+          if (entry['Id'] is String && (entry['Id'] as String).isNotEmpty &&
+              (mediaSourceId == null || entry['Id'] == mediaSourceId))
+            PlaybackPlan(
+              item: item,
+              mediaSourceId: entry['Id'] as String,
+              container: entry['Container']?.toString(),
+              tracks: (entry['MediaStreams'] as List<dynamic>? ?? [])
+                  .whereType<Map<String, dynamic>>()
+                  .map(MediaTrackInfo.fromJson)
+                  .toList(growable: false),
+            ),
+      ]);
+    }
+    bool didExactRetry = false;
+    Future<List<PlaybackPlan>?> retryExactOriginal(List<dynamic> sources) async {
+      if (didExactRetry || !directPlayOnly || forceVideoTranscode ||
+          serverPathOnly || item.isAudio) return null;
+      final eligible = sources.whereType<Map<String, dynamic>>().where(
+          (source) => mediaSourceId == null || source['Id'] == mediaSourceId).toList();
+      if (eligible.length != 1) return null;
+      final exact = eligible.single;
+      if (exact['RequiresOpening'] == true) return null;
+      final id = exact['Id']?.toString();
+      if (id == null || id.isEmpty) return null;
+      final tracks = (exact['MediaStreams'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>().toList();
+      final scoped = await scopedOriginalProfile?.call(
+          tracks.map(MediaTrackInfo.fromJson).toList());
+      final hasEmbeddedSubtitle = tracks.any((track) => track['Type'] == 'Subtitle');
+      final hasDefaultSubtitle = ((_asInt(exact['DefaultSubtitleStreamIndex']) ?? -1) >= 0) ||
+          tracks.any((track) => track['Type'] == 'Subtitle' &&
+              (track['IsDefault'] == true || track['IsForced'] == true));
+      // The scoped retry replaces the old default-subtitle retry, so retain
+      // its no-burn behavior without overriding an explicit track selection.
+      final localSubtitles = subtitleStreamIndex == null && hasEmbeddedSubtitle &&
+          (preferLocalSubtitles || (scoped != null && hasDefaultSubtitle));
+      if (!localSubtitles && scoped == null) return null;
+      didExactRetry = true;
+      try {
+        final retry = await negotiateSources(item,
+          directPlayOnly: true, startAt: startAt, maxStreamingBitrate: maxStreamingBitrate,
+          allowAudioStreamCopy: allowAudioStreamCopy, deviceProfile: scoped ?? deviceProfile,
+          mediaSourceId: id, audioStreamIndex: audioStreamIndex,
+          subtitleStreamIndex: localSubtitles ? -1 : subtitleStreamIndex,
+          preferLocalSubtitles: localSubtitles);
+        return retry.any((plan) => plan.supportsDirectPlay && plan.mediaSourceId == id)
+            ? retry : null;
+      } on JellyfinNoPlaybackPath {
+        return null;
+      }
+    }
+
     if (errorCode != null && errorCode.isNotEmpty) {
+      if (directPlayOnly && errorCode == 'NoCompatibleStream') {
+        final retry = await retryExactOriginal(
+          result['MediaSources'] as List<dynamic>? ?? const []);
+        if (retry != null) return retry;
+        throw const JellyfinNoPlaybackPath(noDirectSource);
+      }
       final message = switch (errorCode) {
-        'NoCompatibleStream' when directPlayOnly => noDirectSource,
         'NoCompatibleStream' when noSmoothSource != null => noSmoothSource,
         'NoCompatibleStream' =>
           'Jellyfin 返回 NoCompatibleStream：服务器没有为该项目返回可读取的媒体源。这不是播放器解码失败；请检查该项目的文件版本/路径是否在线，以及当前账号是否有播放权限。',
@@ -964,11 +1073,37 @@ class JellyfinApi {
     final sources = (result['MediaSources'] as List<dynamic>? ?? [])
         .whereType<Map<String, dynamic>>().toList();
     if (sources.isEmpty) {
-      if (directPlayOnly) throw const JellyfinApiException(noDirectSource);
+      if (directPlayOnly) throw const JellyfinNoPlaybackPath(noDirectSource);
       if (noSmoothSource != null) throw JellyfinApiException(noSmoothSource);
       throw JellyfinApiException(
         'Jellyfin 的 PlaybackInfo 返回了空媒体源列表（itemId=${item.id}）。请检查服务端媒体源是否可读取；资源详情里的轨道元数据不代表当前文件路径仍可访问。');
     }
+    final directDeclines = <String>{};
+    for (final source in sources) {
+      if (source['SupportsDirectPlay'] == true ||
+          (mediaSourceId != null && source['Id'] != mediaSourceId)) {
+        continue;
+      }
+      final metadata = source['TranscodeReasons'];
+      directDeclines.addAll(ServerVideoDelivery.describeReasons(
+          metadata is List ? metadata.whereType<String>() :
+              (metadata is String ? [metadata] : const <String>[]),
+          knownOnly: true));
+      final path = source['TranscodingUrl'];
+      // Under strict-original only inspect allowlisted labels, never use the
+      // URL or expose its server, token, identifiers, or arbitrary values.
+      final uri = path is String ? Uri.tryParse(path) : null;
+      if (uri != null) {
+        try {
+          directDeclines.addAll(ServerVideoDelivery(uri).knownReasons);
+        } on FormatException {
+          // A malformed diagnostic field must not change playback.
+        }
+      }
+    }
+    final directDetail = directDeclines.isEmpty
+        ? ''
+        : ' Jellyfin 原因：${directDeclines.take(3).join('、')}。';
     final results = <PlaybackPlan>[];
     for (var i = 0; i < sources.length; i++) {
       final source = sources[i];
@@ -1024,7 +1159,9 @@ class JellyfinApi {
         container: source['Container']?.toString(),
         defaultAudioStreamIndex: _asInt(source['DefaultAudioStreamIndex']),
         serverAudioStreamIndex: audioStreamIndex,
-        serverSubtitleStreamIndex: subtitleStreamIndex,
+        serverSubtitleStreamIndex:
+            preferLocalSubtitles && directPlayOnly && subtitleStreamIndex == -1
+                ? null : subtitleStreamIndex,
         bitrate: sourceBitrate,
         playSessionId: result['PlaySessionId']?.toString(),
         supportsDirectPlay: supportsDirectPlay,
@@ -1035,11 +1172,94 @@ class JellyfinApi {
         videoTranscodeRequested: forceVideoTranscode,
         externalSubtitles: subtitles, tracks: trackInfo));
     }
+    if (results.every((plan) => !plan.supportsDirectPlay)) {
+      final retry = await retryExactOriginal(sources);
+      if (retry != null) return retry;
+    }
+
+    // A PGS burn-in offer is not evidence that the original cannot play.
+    // In an original-preferring Android profile, ask once for this exact
+    // edition without server-side subtitles. Static still carries all
+    // embedded tracks, including PGS, for local selection/composition.
+    if (!didExactRetry && (preferDirectWithEmbeddedPgs || scopedOriginalProfile != null) &&
+        !forceVideoTranscode && !serverPathOnly &&
+        !item.isAudio && audioStreamIndex == null && subtitleStreamIndex == null &&
+        sources.length == 1 &&
+        results.every((plan) => !plan.supportsDirectPlay)) {
+      final only = sources.single;
+      final id = only['Id']?.toString();
+      final defaultIndex = _asInt(only['DefaultSubtitleStreamIndex']);
+      final tracks = (only['MediaStreams'] as List<dynamic>? ?? const [])
+          .whereType<Map>();
+      final hasEmbeddedPgs = tracks.any((track) =>
+          track['Type'] == 'Subtitle' && track['IsExternal'] != true &&
+          const {'pgs', 'pgssub', 'hdmv_pgs_subtitle'}
+              .contains(track['Codec']?.toString().trim().toLowerCase()) &&
+          (track['IsDefault'] == true || track['IsForced'] == true ||
+              (defaultIndex != null && defaultIndex >= 0 &&
+                  _asInt(track['Index']) == defaultIndex)));
+      if (id != null && id.isNotEmpty && only['RequiresOpening'] != true &&
+          (mediaSourceId == null || mediaSourceId == id)) {
+        final scoped = await scopedOriginalProfile?.call(
+            tracks.whereType<Map<String, dynamic>>()
+                .map(MediaTrackInfo.fromJson).toList());
+        if (scoped != null ||
+            (preferDirectWithEmbeddedPgs && hasEmbeddedPgs && results.isNotEmpty)) {
+          try {
+            final retry = await negotiateSources(item,
+                directPlayOnly: true, allowAudioStreamCopy: allowAudioStreamCopy,
+                startAt: startAt, maxStreamingBitrate: maxStreamingBitrate,
+                deviceProfile: scoped ?? deviceProfile, mediaSourceId: id,
+                subtitleStreamIndex: hasEmbeddedPgs ? -1 : null);
+            if (retry.any((plan) => plan.supportsDirectPlay)) {
+              // Keep the original session/URL available if the device rejects
+              // the original's precise codec, audio, or display capabilities.
+              return [...retry, ...results];
+            }
+          } on JellyfinNoPlaybackPath catch (error) {
+            if (results.isEmpty) {
+              if (directDetail.isEmpty || error.message.contains('Jellyfin 原因：')) rethrow;
+              throw JellyfinNoPlaybackPath('${error.message}$directDetail');
+            }
+            // Keep the previously authorized stream; never construct an
+            // original URL for a server-rejected edition.
+          }
+        }
+      }
+    }
     if (results.isEmpty) {
-      if (directPlayOnly) throw const JellyfinApiException(noDirectSource);
+      // A default image subtitle can make the server insist on burning it
+      // even though the client can play the original. Ask once for the
+      // same version without server-side subtitles. Never override a
+      // requested track or invent a URL Jellyfin did not authorize.
+      if (!didExactRetry && !preferLocalSubtitles && !item.isAudio &&
+          subtitleStreamIndex == null && audioStreamIndex == null && sources.length == 1) {
+        final only = sources.single;
+        final id = only['Id']?.toString();
+        final streams = only['MediaStreams'] as List<dynamic>? ?? const [];
+        final hasDefaultSubtitle = ((_asInt(only['DefaultSubtitleStreamIndex']) ?? -1) >= 0) ||
+            streams.whereType<Map>().any((track) => track['Type'] == 'Subtitle' &&
+                (track['IsDefault'] == true || track['IsForced'] == true));
+        if (id != null && id.isNotEmpty && (mediaSourceId == null || id == mediaSourceId) &&
+            hasDefaultSubtitle) {
+          try {
+            return await negotiateSources(item, forceVideoTranscode: forceVideoTranscode,
+                directPlayOnly: directPlayOnly, allowAudioStreamCopy: allowAudioStreamCopy,
+                startAt: startAt, maxStreamingBitrate: maxStreamingBitrate,
+                deviceProfile: deviceProfile, mediaSourceId: id, subtitleStreamIndex: -1,
+                serverPathOnly: serverPathOnly);
+          } on JellyfinNoPlaybackPath catch (error) {
+            if (directDetail.isEmpty || error.message.contains('Jellyfin 原因：')) rethrow;
+            throw JellyfinNoPlaybackPath('${error.message}$directDetail');
+          }
+        }
+      }
+      if (directPlayOnly) {
+        throw JellyfinNoPlaybackPath('$noDirectSource$directDetail');
+      }
       if (noSmoothSource != null) throw JellyfinApiException(noSmoothSource);
-      throw JellyfinApiException(
-        'Jellyfin 返回了 ${sources.length} 个媒体源，但没有一个同时具备直放/封装能力或服务器转码地址。请检查账号的转码/重封装权限和服务器转码配置。');
+      throw JellyfinNoPlaybackPath(
+        'Jellyfin 找到了 ${sources.length} 个媒体源，但没有提供可播放的直放或转码链接。$directDetail');
     }
     return results;
   }
@@ -1243,12 +1463,17 @@ class MediaTrackInfo {
     bitRate: (json['BitRate'] as num?)?.toInt(),
     width: (json['Width'] as num?)?.toInt(),
     height: (json['Height'] as num?)?.toInt(),
-    frameRate: (json['AverageFrameRate'] as num?)?.toDouble() ??
-        (json['RealFrameRate'] as num?)?.toDouble(),
+    frameRate: _positiveFrameRate(json['AverageFrameRate']) ??
+        _positiveFrameRate(json['RealFrameRate']),
     isDefault: json['IsDefault'] as bool?,
     isForced: json['IsForced'] as bool?,
     isExternal: json['IsExternal'] as bool?,
   );
+  static double? _positiveFrameRate(Object? value) {
+    final rate = value is num ? value.toDouble() : null;
+    return rate != null && rate.isFinite && rate > 0 ? rate : null;
+  }
+
   bool get isDolbyVision {
     final range = (videoRangeType ?? videoRange ?? '').toLowerCase();
     final tag = (codecTag ?? '').toLowerCase();
@@ -1378,6 +1603,11 @@ class PlaybackPlan {
     );
   }
 
+  List<String> get knownServerDeliveryReasons {
+    final url = transcodeUrl;
+    return url == null ? const [] : ServerVideoDelivery(url).knownReasons;
+  }
+
   List<String> get serverDeliveryReasons {
     final url = transcodeUrl;
     return url == null ? const [] : ServerVideoDelivery(url).reasons;
@@ -1417,7 +1647,9 @@ class QuickConnectCredentials {
 
 enum VideoLibraryKind {
   movie('Movie'), series('Series'), episode('Episode'),
-  mixed('Movie,Series,MusicAlbum,Audio');
+  mixed('Movie,Series,MusicAlbum,Audio'),
+  movieAndVideo('Movie,Video'),
+  mixedVideos('Movie,Series,Video');
   const VideoLibraryKind(this.apiName);
   final String apiName;
   List<String> get types => apiName.split(',');

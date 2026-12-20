@@ -148,6 +148,8 @@ class MobilePlaybackSession extends PlatformPlayer {
     required Duration start,
     required bool play,
     int? dolbyProfile,
+    bool hdr10Base = false,
+    bool p7Hdr10Base = false,
     bool lanRelay = false,
   }) =>
       open(
@@ -155,6 +157,8 @@ class MobilePlaybackSession extends PlatformPlayer {
             start: start,
             extras: {
               if (dolbyProfile != null) 'dvProfile': dolbyProfile,
+              if (hdr10Base || p7Hdr10Base) 'hdr10Base': true,
+              if (p7Hdr10Base) 'p7Hdr10Base': true,
               if (lanRelay) 'lanRelay': true,
             },
             httpHeaders: headers),
@@ -185,7 +189,18 @@ class MobilePlaybackSession extends PlatformPlayer {
       }
       if (!sameSource()) return;
       try {
-        await engine.open(playable, play: shouldPlay && _requestedPlaying);
+        if (engine is NativePlayer &&
+            playable is Media &&
+            playable.extras?['lanRelay'] == true) {
+          await _openNativeRelay(
+            engine,
+            playable,
+            sameSource: sameSource,
+            shouldPlay: () => shouldPlay && _requestedPlaying,
+          );
+        } else {
+          await engine.open(playable, play: shouldPlay && _requestedPlaying);
+        }
         // A late open must not unpause after Home, focus loss or route exit.
         if (sameSource() && intent != _intentRevision && !_requestedPlaying) {
           await engine.pause();
@@ -200,6 +215,46 @@ class MobilePlaybackSession extends PlatformPlayer {
         if (sameSource() && !_requestedPlaying && needsFocus) {
           await videoAudioFocus!.release();
         }
+      }
+    });
+  }
+
+  Future<void> _openNativeRelay(
+    NativePlayer engine,
+    Media media, {
+    required bool Function() sameSource,
+    required bool Function() shouldPlay,
+  }) async {
+    final uri = Uri.parse(media.uri);
+    if (uri.scheme != 'http' ||
+        uri.host != '127.0.0.1' ||
+        !uri.hasPort ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !RegExp(r'^/media/[a-f0-9]{48}(\.[a-z0-9]+)?$').hasMatch(uri.path) ||
+        (media.httpHeaders?.isNotEmpty ?? false)) {
+      throw StateError('Invalid protected loopback media');
+    }
+    // NativePlayer.open writes a temporary playlist and invokes loadlist,
+    // which conflicts with mpv's protected reference policy. add uses
+    // loadfile for the one approved URL, preserving Media (resume/headers)
+    // for media_kit's on-load hooks. Never relax the demuxer's guards.
+    await NativePlayer.lock.synchronized(() async {
+      if (!sameSource()) return;
+      await engine.stop(synchronized: false);
+      if (!sameSource()) return;
+      await engine.pause(synchronized: false);
+      engine.current = <Media>[];
+      await engine.add(media, synchronized: false);
+      if (!sameSource()) return;
+      if (await engine.getProperty('playlist-count') != '1') {
+        throw StateError('Native player rejected the loopback media');
+      }
+      if (!sameSource()) return;
+      await engine.setProperty('playlist-pos', '0');
+      if (sameSource() && shouldPlay()) {
+        await engine.play(synchronized: false);
       }
     });
   }

@@ -1,8 +1,13 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_player_panel.dart';
+import 'mobile_playback_metrics.dart';
 
 Future<void> showMobileDiagnostics(
   BuildContext context, {
@@ -12,13 +17,23 @@ Future<void> showMobileDiagnostics(
   return showMobilePlayerOverlay<void>(
     context,
     heightFactor: .83,
-    builder: (_) => MobileDiagnosticsPanel(reading: reading),
+    builder: (_) => MobileDiagnosticsPanel(
+      reading: reading,
+      readCounters: !kIsWeb && Platform.isAndroid
+          ? MobilePlaybackCounters.read
+          : null,
+    ),
   );
 }
 
 class MobileDiagnosticsPanel extends StatefulWidget {
-  const MobileDiagnosticsPanel({super.key, required this.reading});
+  const MobileDiagnosticsPanel({
+    super.key,
+    required this.reading,
+    this.readCounters,
+  });
   final Future<Map<String, String>> reading;
+  final Future<MobilePlaybackCounters?> Function()? readCounters;
 
   @override
   State<MobileDiagnosticsPanel> createState() => _MobileDiagnosticsPanelState();
@@ -27,9 +42,69 @@ class MobileDiagnosticsPanel extends StatefulWidget {
 class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
   int? _section;
   String? _copyFeedback;
+  Timer? _metricsTimer;
+  AppLifecycleListener? _lifecycle;
+  MobilePlaybackCounters? _previous;
+  Map<String, String> _metrics = const {};
+  int _samplingEpoch = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.readCounters == null) return;
+    _lifecycle = AppLifecycleListener(
+      onResume: _startMetrics,
+      onStateChange: (state) {
+        if (state != AppLifecycleState.resumed) _stopMetrics();
+      },
+    );
+    _startMetrics();
+  }
+
+  void _startMetrics() {
+    if (_metricsTimer != null) return;
+    unawaited(_sample(_samplingEpoch));
+  }
+
+  void _stopMetrics() {
+    _samplingEpoch++;
+    _metricsTimer?.cancel();
+    _metricsTimer = null;
+    _previous = null;
+  }
+
+  @override
+  void dispose() {
+    _stopMetrics();
+    _lifecycle?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sample(int epoch) async {
+    MobilePlaybackCounters? sample;
+    try {
+      sample = await widget.readCounters?.call();
+    } catch (_) {
+      // A diagnostics counter must not interfere with playback.
+    }
+    if (!mounted || epoch != _samplingEpoch) return;
+    setState(() {
+      _metrics = sample?.rows(_previous) ?? const {
+        'CPU（播放器进程）': '未报告',
+        'GPU（整机）': '设备未开放',
+        '接收网速（本应用）': '未报告',
+      };
+      _previous = sample;
+    });
+    _metricsTimer = Timer(const Duration(seconds: 1), () {
+      unawaited(_sample(epoch));
+    });
+  }
 
   static const _sections = <String, List<String>>{
     '视频': [
+      '播放器内核',
+      '视频解码器',
       '协商的送流方式',
       '服务器请求的原因',
       '内核解码尺寸',
@@ -37,12 +112,17 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
       '当前硬解',
       '当前渲染器',
       '渲染丢帧',
+      '解码视频丢帧',
+      '视频轨帧率',
       '播放速度',
     ],
     '音频': [
       '当前送入的音轨编码',
       '原片可选音轨（Jellyfin）',
       '播放器音频输出（mpv）',
+      '播放器音频输出（Media3）',
+      '当前音轨声道（Media3）',
+      '当前音轨采样率（Media3）',
       '实际输出设备',
       '安卓已连接输出',
       '设备声明的压缩格式',
@@ -62,13 +142,15 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
       '原片动态范围（Jellyfin）',
       '链路观察',
       '解码后色彩（mpv）',
+      '解码后色彩（MediaCodec）',
       '滤镜后色彩（mpv）',
       '渲染目标色彩（mpv）',
       '安卓视频表面',
       '当前屏幕支持的 HDR 格式',
       '屏幕实际输出',
     ],
-    '缓存': ['视频缓存策略', '播放器前向缓存上限', '前向缓存'],
+    '缓存': ['视频缓存策略', '播放器前向缓存上限', '前向缓存', '已缓冲播放时长（Media3）'],
+    '性能': ['CPU（播放器进程）', 'GPU（整机）', '接收网速（本应用）'],
   };
   static const _muted = Color(0xffc7cfda);
   static const _accent = Color(0xff9adcf0);
@@ -85,7 +167,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
         child: FutureBuilder<Map<String, String>>(
           future: widget.reading,
           builder: (context, snapshot) {
-            final data = snapshot.data ?? const <String, String>{};
+            final data = {...?snapshot.data, ..._metrics};
             final sections = _groups(data);
             final detail = _section;
             return Column(
@@ -112,6 +194,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                               fontSize: 15, fontWeight: FontWeight.w700)),
                     ),
                     if (detail != null &&
+                        detail < sections.length &&
                         sections.keys.elementAt(detail) == '色彩' &&
                         sections['色彩']!.isNotEmpty)
                       IconButton(
@@ -185,7 +268,9 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
     final remaining = Map<String, String>.of(data);
     return {
       for (final section in _sections.entries)
-        section.key: {
+        if (data['播放器内核'] != 'Media3 / ExoPlayer' ||
+            section.value.any(data.containsKey))
+          section.key: {
           for (final key in section.value)
             if (remaining.containsKey(key)) key: remaining.remove(key)!,
         },
@@ -225,7 +310,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
             _summary(
                 data,
                 data.containsKey('当前送入的音轨编码')
-                    ? ['当前送入的音轨编码', '播放器音频输出（mpv）']
+                    ? ['当前送入的音轨编码', '播放器音频输出（mpv）', '播放器音频输出（Media3）']
                     : ['音频编码', '音频输出声道']),
           ),
           const Padding(
@@ -235,11 +320,25 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _metric('硬解', _value(data, '当前硬解')),
-              _metric('已缓存', _value(data, '前向缓存')),
-              _metric('渲染掉帧', _value(data, '渲染丢帧')),
+              if (data['播放器内核'] == 'Media3 / ExoPlayer') ...[
+                if (data.containsKey('当前硬解'))
+                  _metric('解码', data['当前硬解']!),
+                if (data.containsKey('已缓冲播放时长（Media3）'))
+                  _metric('缓冲', data['已缓冲播放时长（Media3）']!),
+                if (data.containsKey('解码视频丢帧'))
+                  _metric('解码丢帧', data['解码视频丢帧']!),
+              ] else ...[
+                _metric('硬解', _value(data, '当前硬解')),
+                _metric('已缓存', _value(data, '前向缓存')),
+                _metric('渲染掉帧', _value(data, '渲染丢帧')),
+              ],
             ],
           ),
+          if (_metrics.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final metric in _metrics.entries)
+              _line(metric.key, metric.value),
+          ],
         ],
       );
 

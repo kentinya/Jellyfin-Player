@@ -84,7 +84,11 @@ class _MobileCatalogState extends State<MobileCatalog> {
     });
     try {
       final result = await widget.api.fetchVideoLibraryPage(
-        kind: widget.library.catalogKind,
+        kind: movieLibrary
+            ? VideoLibraryKind.movieAndVideo
+            : widget.library.isSeries
+                ? VideoLibraryKind.series
+                : VideoLibraryKind.mixedVideos,
         parentId: widget.library.id,
         startIndex: _offset,
         limit: _pageSize,
@@ -98,7 +102,8 @@ class _MobileCatalogState extends State<MobileCatalog> {
       final visible = unique.where((item) =>
           item.type == 'Movie' ||
           item.type == 'Episode' ||
-          item.type == 'Series');
+          item.type == 'Series' ||
+          item.type == 'Video');
       setState(() {
         _offset += received;
         _items.addAll(visible);

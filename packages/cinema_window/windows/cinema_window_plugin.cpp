@@ -7,6 +7,7 @@
 
 #include "native_display_modes.h"
 #include "native_fullscreen.h"
+#include "native_playback_metrics.h"
 #include "native_refresh_trial.h"
 #include "native_tray.h"
 
@@ -23,6 +24,18 @@ class CinemaWindowPlugin : public flutter::Plugin {
         [this](const auto& call, auto result) {
           const auto method = call.method_name();
           using Value = flutter::EncodableValue;
+          if (method == "readPlaybackMetrics") {
+            const auto snapshot = metrics_.ReadLatest();
+            flutter::EncodableMap readings;
+            if (snapshot.cpu_percent) {
+              readings.emplace(Value("cpuPercent"), Value(*snapshot.cpu_percent));
+            }
+            if (snapshot.gpu_percent) {
+              readings.emplace(Value("gpuPercent"), Value(*snapshot.gpu_percent));
+            }
+            result->Success(Value(readings));
+            return;
+          }
           if (method == "displayTrialStatus" || method == "restoreDisplayTrial") {
             result->Success(Value(method == "displayTrialStatus"
                                       ? trial_.status()
@@ -120,6 +133,7 @@ class CinemaWindowPlugin : public flutter::Plugin {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   cinema::NativeTray tray_;
   cinema::NativeRefreshTrial trial_;
+  cinema::PlaybackMetricsSampler metrics_;
 };
 
 }  // namespace

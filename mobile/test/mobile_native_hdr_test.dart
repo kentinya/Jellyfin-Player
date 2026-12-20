@@ -63,7 +63,8 @@ void main() {
     surface = {'window': 19, 'width': 1920, 'height': 1080};
     properties = {
       'current-vo': 'mediacodec_embed',
-      'hwdec-current': 'mediacodec'
+      'hwdec-current': 'mediacodec',
+      'vid': 'no'
     };
     messenger.setMockMethodCallHandler(_channel, (call) async {
       operations.add(call.method);
@@ -106,10 +107,12 @@ void main() {
           expect(properties['mute'], 'yes');
           expect(properties['vo'], 'mediacodec_embed');
           expect(properties['wid'], '19');
+          expect(properties['vid'], 'auto');
         }),
         isTrue);
     expect(properties['mute'], 'no');
     expect(await hdr.detach(), isTrue);
+    expect(properties['vid'], 'no');
     expect(
         operations,
         containsAllInOrder([

@@ -61,6 +61,156 @@ void main() {
     expect(calls.last.method, 'unmute');
   });
 
+  test('strict Android surface accepts a real SDR frame without native Dolby', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/original.mkv'));
+    expect(calls.single.arguments['strictSurface'], true);
+    expect(calls.single.arguments['sdrToHdr'], isNull);
+    var ready = false;
+    final startup = engine.waitForStartup().then((value) {
+      ready = true;
+      return value;
+    });
+    await event('state', {'dolby': true, 'audioReady': true});
+    expect(ready, false);
+    await event('state', {
+      'surfaceReady': true,
+      'audioReady': true,
+      'videoCodec': 'video/avc',
+      'outputTransfer': 'sdr',
+    });
+    expect(await startup, DolbyStartup.ready);
+    expect(engine.outputTransfer, 'sdr');
+  });
+
+  test('native Dolby startup requires real Dolby, not just a base picture', () async {
+    await engine.dispose();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/av1.mkv',
+        extras: {'dvProfile': 10}));
+    var ready = false;
+    final startup = engine.waitForStartup().then((value) {
+      ready = true;
+      return value;
+    });
+    await event('state', {
+      'surfaceReady': true, 'audioReady': true, 'dolby': false,
+    });
+    expect(ready, isFalse);
+    await event('state', {
+      'surfaceReady': true, 'audioReady': true, 'dolby': true,
+    });
+    expect(await startup, DolbyStartup.ready);
+  });
+
+  test('strict silent playback can accept a proven picture at EOF', () async {
+    await engine.dispose();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/one-frame.mp4'));
+    var ready = false;
+    final startup = engine.waitForStartup().then((value) {
+      ready = true;
+      return value;
+    });
+    await event('state', {
+      'completed': true, 'surfaceReady': false, 'audioReady': true,
+    });
+    expect(ready, isFalse);
+    await event('state', {
+      'completed': true, 'surfaceReady': true, 'audioReady': true,
+    });
+    expect(await startup, DolbyStartup.ready);
+  });
+
+  test('P7 HEVC base is negotiated separately from P8.1 TrueHD', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/p7.mkv',
+        extras: {'hdr10Base': true, 'p7Hdr10Base': true}));
+    expect(calls.single.arguments['hdr10Base'], true);
+    expect(calls.single.arguments['p7Hdr10Base'], true);
+    final startup = engine.waitForStartup();
+    await event('state', {
+      'hdr10Base': true,
+      'surfaceReady': true,
+      'audioReady': true,
+      'outputTransfer': 'pq',
+    });
+    expect(await startup, DolbyStartup.ready);
+    expect(engine.dolbyDecoderConfirmed, isFalse);
+  });
+
+  test('explicit SDR conversion stops on missing HDR output', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true, sdrToHdr: true);
+    await engine.open(Media('https://example.test/original.mkv'));
+    expect(calls.single.arguments['sdrToHdr'], true);
+    await event('failure', 'hdrProcessing');
+    expect(await engine.waitForStartup(), DolbyStartup.hdrProcessingUnavailable);
+    expect(calls.map((item) => item.method), isNot(contains('unmute')));
+  });
+
+  test('HDR10 base waits for the distinct frame and PCM-ready events', () async {
+    await engine.open(Media('https://example.test/original.mkv',
+        extras: {'hdr10Base': true}));
+    expect(calls.single.arguments['hdr10Base'], true);
+    expect(calls.single.arguments['dvProfile'], isNull);
+    var settled = false;
+    final result = engine.waitForStartup().then((value) {
+      settled = true;
+      return value;
+    });
+    await event('state', {'dolby': true, 'audioReady': true});
+    expect(settled, false);
+    await event('state', {'hdr10Base': true, 'audioReady': false});
+    expect(settled, false);
+    await event('state', {
+      'hdr10Base': true, 'audioReady': true, 'audioOutput': 'pcm',
+      'outputTransfer': 'pq',
+      'width': 3840, 'height': 2160, 'position': 250,
+    });
+    expect(await result, DolbyStartup.ready);
+    expect(engine.hdr10BaseConfirmed, true);
+    expect(engine.dolbyDecoderConfirmed, false);
+    expect(engine.audioOutputMode, 'PCM');
+    expect(engine.outputTransfer, 'pq');
+  });
+
+  test('strict SurfaceView for TrueHD waits for HEVC base and PCM', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/original.mkv',
+        extras: {'hdr10Base': true}));
+    expect(calls.single.arguments['strictSurface'], true);
+    expect(calls.single.arguments['hdr10Base'], true);
+    var settled = false;
+    final result = engine.waitForStartup().then((value) {
+      settled = true;
+      return value;
+    });
+    await event('state', {'surfaceReady': true, 'audioReady': true});
+    expect(settled, false);
+    await event('state', {
+      'surfaceReady': true,
+      'hdr10Base': true,
+      'audioReady': false,
+    });
+    expect(settled, false);
+    await event('state', {
+      'surfaceReady': true,
+      'hdr10Base': true,
+      'audioReady': true,
+      'audioOutput': 'pcm',
+    });
+    expect(await result, DolbyStartup.ready);
+    expect(engine.audioOutputMode, 'PCM');
+  });
+
   test('network failure is separate from selecting an incompatible decoder',
       () async {
     await event('failure', 'network');

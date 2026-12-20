@@ -16,27 +16,32 @@ class CinemaArtwork extends StatelessWidget {
     required this.item,
     required this.wide,
     this.width = 480,
+    this.showFallbackIcon = true,
   });
 
   final JellyfinApi api;
   final JellyfinItem item;
   final bool wide;
   final int width;
+  final bool showFallbackIcon;
 
   @override
   Widget build(BuildContext context) {
     final id = artId(item);
-    const fallback = DecoratedBox(
-      decoration: BoxDecoration(
+    final fallback = DecoratedBox(
+      decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topRight,
           end: Alignment.bottomLeft,
           colors: [Color(0xFF2C415E), Color(0xFF121925)],
         ),
       ),
-      child: Center(
-        child: Icon(Icons.movie_outlined, color: Color(0xFF8298B8), size: 28),
-      ),
+      child: showFallbackIcon
+          ? const Center(
+              child: Icon(Icons.movie_outlined,
+                  color: Color(0xFF8298B8), size: 28),
+            )
+          : null,
     );
     Widget request(Uri url, Widget onError) {
       final MobileLanMedia source;

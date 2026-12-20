@@ -2,6 +2,31 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_picture_quality.dart';
 
 void main() {
+  test('native gpu-next picture adjustments do not resize Flutter textures', () async {
+    final values = {
+      'current-vo': 'libmpv',
+      'options/scale': 'bilinear',
+      'options/deband': 'no',
+      'options/dither-depth': 'auto',
+      'options/target-trc': 'srgb',
+    };
+    final controller = MobilePictureQuality(
+      current: () => true,
+      read: (key) async => values[key] ?? '',
+      write: (key, value) async { values[key] = value; },
+      originalSize: () => null,
+      targetSize: () => null,
+      resize: (_) async => throw StateError('unexpected resize'),
+      renderer: 'libmpv',
+      resizeTexture: false,
+    );
+    expect(await controller.apply(MobilePicturePreset.detail.options),
+        MobilePictureResult.applied);
+    expect(values['options/scale'], 'ewa_lanczos');
+    expect(values['options/target-trc'], 'srgb');
+    expect(controller.alignsTexture, isFalse);
+  });
+
   test('render buffer follows physical viewport with aspect and pixel cap', () {
     expect(mobilePictureFit(width: 1200, height: 2400, aspect: 16 / 9),
         (width: 1200, height: 674));

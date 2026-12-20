@@ -4,9 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:media_kit/media_kit.dart';
 
-import 'mobile_device_video.dart';
-
-/// This is permission to try a small original locally, not a benchmark.
+/// Decoder inventory permits a local attempt; it does not predict performance.
 class MobileSoftwareVideo {
   const MobileSoftwareVideo.disabled() : codecs = const {};
 
@@ -15,13 +13,21 @@ class MobileSoftwareVideo {
     required int cores,
     required int totalBytes,
     required bool lowRam,
-  }) : codecs = cores < 4 || totalBytes < 3072 * 1024 * 1024 || lowRam
-            ? const {}
-            : _parse(raw);
+  }) : codecs = _parse(raw);
+
+  MobileSoftwareVideo._manual(this.codecs);
+
+  bool acceptsManual(MediaTrackInfo track) => codecs.contains(codec(track));
+
+  /// Use both inventories when negotiating an original that can be retried
+  /// on a second local software engine; this does not select that engine.
+  MobileSoftwareVideo withFallback(MobileSoftwareVideo fallback) =>
+      MobileSoftwareVideo._manual(Set.unmodifiable({...codecs, ...fallback.codecs}));
 
   final Set<String> codecs;
-  static const _channel =
-      MethodChannel('app.jellyfincinema/android_video_capabilities');
+  static const _channel = MethodChannel(
+    'app.jellyfincinema/android_video_capabilities',
+  );
   static const _softwareNames = {
     'h264': {'h264'},
     'hevc': {'hevc'},
@@ -31,6 +37,17 @@ class MobileSoftwareVideo {
     'mpeg2video': {'mpeg2video'},
     'mpeg4': {'mpeg4'},
   };
+
+  static bool hasDav1d(String raw) {
+    if (raw.isEmpty || raw.length > 1024 * 1024) return false;
+    try {
+      final rows = jsonDecode(raw);
+      return rows is List && rows.whereType<Map>().any((entry) =>
+          entry['codec'] == 'av1' && entry['driver'] == 'libdav1d');
+    } on FormatException {
+      return false;
+    }
+  }
 
   static Set<String> _parse(String raw) {
     if (raw.isEmpty || raw.length > 1024 * 1024) return const {};
@@ -47,23 +64,37 @@ class MobileSoftwareVideo {
     }
   }
 
-  static Future<MobileSoftwareVideo> probe(Player player) async {
+  static Future<MobileSoftwareVideo> probe(
+    Player player, {
+    bool manual = false,
+  }) async {
     final native = player.platform;
     if (native is! NativePlayer) return const MobileSoftwareVideo.disabled();
     try {
-      final (info, list) = await (
-        _channel
-            .invokeMapMethod<String, Object?>('videoMemorySnapshot')
-            .timeout(const Duration(milliseconds: 350)),
-        native
-            .getProperty('decoder-list')
-            .timeout(const Duration(milliseconds: 650)),
-      ).wait;
-      return MobileSoftwareVideo.fromInventory(
-        list,
-        cores: info?['processors'] as int? ?? 0,
-        totalBytes: info?['totalBytes'] as int? ?? 0,
-        lowRam: info?['lowRam'] != false || info?['lowMemory'] != false,
+      if (manual) {
+        return MobileSoftwareVideo._manual(
+          _parse(
+            await native
+                .getProperty('decoder-list')
+                .timeout(const Duration(milliseconds: 850)),
+          ),
+        );
+      }
+      final list = await native.getProperty('decoder-list')
+          .timeout(const Duration(milliseconds: 850));
+      return MobileSoftwareVideo._manual(_parse(list));
+    } catch (_) {
+      return const MobileSoftwareVideo.disabled();
+    }
+  }
+
+  static Future<MobileSoftwareVideo> probeMedia3() async {
+    try {
+      final values = await _channel.invokeListMethod<String>('media3SoftwareVideoInventory')
+          .timeout(const Duration(milliseconds: 900));
+      return MobileSoftwareVideo._manual(
+        Set.unmodifiable((values ?? const <String>[])
+            .where(_softwareNames.containsKey)),
       );
     } catch (_) {
       return const MobileSoftwareVideo.disabled();
@@ -84,8 +115,9 @@ class MobileSoftwareVideo {
   }
 
   static bool ordinarySdr(MediaTrackInfo track) {
-    final range =
-        (track.videoRangeType ?? track.videoRange)?.trim().toLowerCase();
+    final range = (track.videoRangeType ?? track.videoRange)
+        ?.trim()
+        .toLowerCase();
     return range == 'sdr' &&
         !track.isHdr &&
         (track.rpuPresentFlag ?? 0) <= 0 &&
@@ -96,36 +128,12 @@ class MobileSoftwareVideo {
   Set<String> get hevcProfiles =>
       codecs.contains('hevc') ? const {'main', 'main 10'} : const {};
   Set<String> get extraModes => {
-        if (codecs.contains('vp8')) 'vp8',
-        if (codecs.contains('vp9')) ...['vp9-8', 'vp9-10'],
-        if (codecs.contains('av1')) ...['av1-8', 'av1-10'],
-      };
+    if (codecs.contains('vp8')) 'vp8',
+    if (codecs.contains('vp9')) ...['vp9-8', 'vp9-10'],
+    if (codecs.contains('av1')) ...['av1-8', 'av1-10'],
+  };
   Set<String> get legacy => codecs.intersection(const {'mpeg2video', 'mpeg4'});
 
-  bool allows(MediaTrackInfo track) {
-    final name = codec(track);
-    if (!ordinarySdr(track) || !codecs.contains(name)) return false;
-    final width = track.width, height = track.height, fps = track.frameRate;
-    final maxPixels = name == 'av1' ? 1280 * 720 : 1920 * 1080;
-    if (width == null ||
-        height == null ||
-        width <= 0 ||
-        height <= 0 ||
-        width > 1920 ||
-        height > 1920 ||
-        width * height > maxPixels ||
-        fps == null ||
-        !fps.isFinite ||
-        fps <= 0 ||
-        fps > 30.1 ||
-        (track.bitRate ?? 0) > 16000000) {
-      return false;
-    }
-    return switch (name) {
-      'hevc' => hevcProfile(track) != null,
-      'vp8' || 'vp9' || 'av1' => extraVideoMode(track) != null,
-      'h264' => (track.bitDepth ?? 8) <= 10,
-      _ => (track.bitDepth ?? 8) == 8,
-    };
-  }
+  // Codec presence permits a local attempt; it does not predict performance.
+  bool allows(MediaTrackInfo track) => acceptsManual(track);
 }

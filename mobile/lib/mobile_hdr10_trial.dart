@@ -4,7 +4,7 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'mobile_device_video.dart';
 import 'mobile_hdr_diagnostics.dart';
 
-bool isHdr10TrialTrack(MediaTrackInfo video) {
+bool isHdr10TrialTrack(MediaTrackInfo video, {bool inferMain10Depth = false}) {
   String? normalize(String? value) => value?.trim().toLowerCase();
   final range = normalize(video.videoRangeType);
   final transfer = normalize(video.colorTransfer);
@@ -16,7 +16,7 @@ bool isHdr10TrialTrack(MediaTrackInfo video) {
       video.hdr10PlusPresentFlag != true &&
       range == 'hdr10' &&
       hevcProfile(video) == 'main 10' &&
-      video.bitDepth == 10 &&
+      (video.bitDepth == 10 || (inferMain10Depth && video.bitDepth == null)) &&
       ((transfer == null || transfer.isEmpty) ||
           const {'smpte2084', 'pq', 'st2084'}.contains(transfer)) &&
       ((gamut == null || gamut.isEmpty) ||
@@ -45,7 +45,7 @@ class AndroidHdr10Capabilities implements MobileHdr10Capabilities {
 
   @override
   Future<bool> supportsHdr10Video(MediaTrackInfo video) async {
-    if (!isHdr10TrialTrack(video)) return false;
+    if (!isHdr10TrialTrack(video, inferMain10Depth: true)) return false;
     try {
       return await _channel.invokeMethod<bool>('supportsHdr10', {
             'width': video.width,

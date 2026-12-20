@@ -56,6 +56,66 @@ void main() {
     expect(api.headers['Authorization'], contains('Token="access-token"'));
   });
 
+  test('malformed JSON bytes are reported as a response failure on login', () async {
+    var attempts = 0;
+    final api = JellyfinApi(client: MockClient((_) async {
+      attempts++;
+      return http.Response.bytes([0x80, 0x81], 200,
+          headers: {'content-type': 'application/json'});
+    }))..setServer('http://10.0.0.111:8096');
+    addTearDown(api.dispose);
+    await expectLater(api.login('viewer', 'example'),
+        throwsA(isA<JellyfinApiException>()
+            .having((e) => e.kind, 'kind', JellyfinFailureKind.invalidResponse)
+            .having((e) => e.message, 'message', contains('UTF-8 JSON'))));
+    expect(attempts, 1);
+    expect(api.token, isNull);
+  });
+
+  test('HTML API response is not mistaken for an offline server', () async {
+    final api = JellyfinApi(client: MockClient((_) async =>
+        http.Response('<html>proxy failure</html>', 200,
+            headers: {'content-type': 'text/html; charset=utf-8'})))
+      ..setServer('http://10.0.0.111:8096');
+    addTearDown(api.dispose);
+    await expectLater(api.login('viewer', 'example'),
+        throwsA(isA<JellyfinApiException>()
+            .having((e) => e.kind, 'kind', JellyfinFailureKind.invalidResponse)
+            .having((e) => e.message, 'message', contains('返回了网页'))
+            .having((e) => e.message, 'message', isNot(contains('proxy failure')))));
+  });
+
+  test('retry same version once without forced server subtitle, not a guessed stream', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      requests.add(body);
+      return http.Response(jsonEncode({
+        'MediaSources': [{
+          'Id': 'source',
+          'Container': 'mkv',
+          'DefaultSubtitleStreamIndex': 3,
+          'SupportsDirectPlay': body['SubtitleStreamIndex'] == -1,
+          'SupportsDirectStream': false,
+          'MediaStreams': [
+            {'Type': 'Subtitle', 'Index': 3, 'Codec': 'pgssub', 'IsForced': true},
+          ],
+        }],
+      }), 200);
+    }))..restoreSession(serverUrl: 'https://jellyfin.test/jf',
+        savedToken: 'test', savedUserId: 'test', savedUsername: 'test');
+    addTearDown(api.dispose);
+    final result = await api.negotiateSources(
+        const JellyfinItem(id: 'movie', name: 'Movie', type: 'Movie'),
+        directPlayOnly: true);
+    expect(requests, hasLength(2));
+    expect(requests.last['MediaSourceId'], 'source');
+    expect(requests.last['SubtitleStreamIndex'], -1);
+    expect(requests.every((r) => r['EnableTranscoding'] == false), isTrue);
+    expect(result.single.supportsDirectPlay, isTrue);
+    expect(result.single.tracks.single.codec, 'pgssub');
+  });
+
   test('resume ticks convert to duration', () {
     final item = JellyfinItem.fromJson({
       'Id': '123', 'Name': 'Episode', 'Type': 'Episode',

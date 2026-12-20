@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.18)
+project(cinema_mpv_pq LANGUAGES CXX)
+add_library(cinema_mpv_pq SHARED mpv_pq.cpp)
+target_compile_features(cinema_mpv_pq PRIVATE cxx_std_17)
+target_link_libraries(cinema_mpv_pq PRIVATE EGL GLESv3 dl)

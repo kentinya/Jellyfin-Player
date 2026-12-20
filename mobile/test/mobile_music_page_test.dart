@@ -341,7 +341,10 @@ void main() {
     await music.toggle();
     system.send(MobileMusicAction.focusTransientLoss);
     await tester.pump();
-    await music.reset();
+    await tester.tap(find.byTooltip('关闭音乐条'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('关闭音乐条'), findsNothing);
+    expect(system.released, isTrue);
     system.send(MobileMusicAction.focusGain);
     await tester.pump();
     expect(engine.playing, isFalse);

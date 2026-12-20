@@ -90,6 +90,8 @@ class MobilePictureQuality {
     required this.originalSize,
     required this.targetSize,
     required this.resize,
+    this.renderer = 'gpu',
+    this.resizeTexture = true,
   });
 
   final bool Function() current;
@@ -97,6 +99,8 @@ class MobilePictureQuality {
   final Future<void> Function(String, String) write;
   final MobilePictureSize? Function() originalSize, targetSize;
   final Future<bool> Function(MobilePictureSize) resize;
+  final String renderer;
+  final bool resizeTexture;
 
   MobilePictureOptions? _baseline;
   MobilePictureSize? _target;
@@ -107,7 +111,7 @@ class MobilePictureQuality {
   Future<MobilePictureSnapshot?> snapshot() async {
     if (!current()) return null;
     try {
-      if ((await read('current-vo')).trim() != 'gpu' || !current()) return null;
+      if ((await read('current-vo')).trim() != renderer || !current()) return null;
       final options = Map<MobilePictureField, String>.fromEntries(
         await Future.wait(MobilePictureField.values.map(
           (field) async =>
@@ -163,7 +167,8 @@ class MobilePictureQuality {
       }
       final wanted =
           restoreDefault ? before.original : {...before.actual, ...requested};
-      final scale = _usesCustomScale(wanted);
+      // The Android native window already supplies the real drawable size.
+      final scale = resizeTexture && _usesCustomScale(wanted);
       final previousSize = _target ?? originalSize();
       final nextSize = scale ? targetSize() : originalSize();
       if ((scale || _sizing) && (nextSize == null || previousSize == null)) {

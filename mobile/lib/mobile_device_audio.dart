@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -35,19 +36,21 @@ const _mov = {
 String? canonicalMobileAudioCodec(String? codec) {
   final key = codec?.trim().toLowerCase();
   return switch (key) {
-    'dca' => 'dts',
+    'dca' || 'dtshd' || 'dts-hd' || 'dts-express' => 'dts',
     'mp4a' => 'aac',
     'ac-3' => 'ac3',
-    'ec-3' || 'e-ac-3' => 'eac3',
+    'ec-3' || 'e-ac-3' || 'eac3-joc' => 'eac3',
     '' => null,
     _ => key,
   };
 }
 
 class MobileAudioCapabilities {
-  const MobileAudioCapabilities.baseline() : codecs = const {'aac'};
+  const MobileAudioCapabilities.baseline({this.media3 = false})
+      : codecs = const {'aac'};
 
-  MobileAudioCapabilities.fromDecoders(Iterable<String> decoders)
+  MobileAudioCapabilities.fromDecoders(Iterable<String> decoders,
+      {this.media3 = false})
       : codecs = Set.unmodifiable({
           'aac',
           for (final name in decoders.map(canonicalMobileAudioCodec))
@@ -74,6 +77,55 @@ class MobileAudioCapabilities {
   }
 
   final Set<String> codecs;
+  final bool media3;
+
+  static const _channel =
+      MethodChannel('app.jellyfincinema/android_video_capabilities');
+
+  static Future<MobileAudioCapabilities> probeMedia3() async {
+    try {
+      final inventory = await _channel
+          .invokeListMethod<String>('media3AudioInventory')
+          .timeout(const Duration(milliseconds: 900));
+      if (inventory != null) {
+        return MobileAudioCapabilities.fromDecoders(inventory, media3: true);
+      }
+    } catch (_) {
+      // This probe must not return a libmpv capability list.
+    }
+    return const MobileAudioCapabilities.baseline(media3: true);
+  }
+
+  /// Null means the exact format was not judged (missing metadata or probe).
+  Future<bool?> supportsTrack(MediaTrackInfo track, String? container) async {
+    final name = canonicalMobileAudioCodec(track.codec);
+    if (name == null) return null;
+    if (!forContainer(container).contains(name)) return false;
+    if (!media3) return true;
+    try {
+      final result = await _channel.invokeMethod<String>('media3AudioTrackSupport', {
+        'codec': name,
+        'sampleRate': track.sampleRate,
+        'channels': track.channelCount,
+      }).timeout(const Duration(milliseconds: 450));
+      return result != null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Only Media3 may use this inventory entry. The pinned libmpv can demux
+  // TrueHD but does not compile its software decoder.
+  static Future<bool> media3HasTrueHd() async {
+    try {
+      return await const MethodChannel(
+              'app.jellyfincinema/android_video_capabilities')
+          .invokeMethod<bool>('media3TrueHdDecoder')
+          .timeout(const Duration(milliseconds: 900)) == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   static MobileAudioCapabilities? _known;
 
@@ -113,16 +165,23 @@ class MobileAudioCapabilities {
   /// Missing metadata is not evidence that the audio is unsupported. Jellyfin
   /// normally supplies the selected audio index; retain its decision if
   /// there is no usable audio metadata.
-  bool hasKnownIncompatibleAudio(PlaybackPlan plan) {
+  MediaTrackInfo? selectedTrack(PlaybackPlan plan) {
     final tracks =
         plan.tracks.where((t) => t.type == 'Audio' && t.isExternal != true);
-    final index = plan.defaultAudioStreamIndex;
+    final index = plan.serverAudioStreamIndex ?? plan.defaultAudioStreamIndex;
     final picked = (index == null
             ? null
             : tracks.where((t) => t.index == index).firstOrNull) ??
         tracks.where((t) => t.isDefault == true).firstOrNull ??
         tracks.firstOrNull;
-    final codec = canonicalMobileAudioCodec(picked?.codec);
+    return picked;
+  }
+
+  String? selectedCodec(PlaybackPlan plan) =>
+      canonicalMobileAudioCodec(selectedTrack(plan)?.codec);
+
+  bool hasKnownIncompatibleAudio(PlaybackPlan plan) {
+    final codec = selectedCodec(plan);
     return codec != null && !forContainer(plan.container).contains(codec);
   }
 }

@@ -52,9 +52,11 @@ class MobileNativeHdrView extends StatelessWidget {
     super.key,
     required this.aspect,
     required this.onReady,
+    this.pq = false,
   });
 
   final double aspect;
+  final bool pq;
   final ValueChanged<MethodChannel> onReady;
 
   @override
@@ -68,6 +70,8 @@ class MobileNativeHdrView extends StatelessWidget {
               id: create.id,
               viewType: nativeHdrSurfaceType,
               layoutDirection: TextDirection.ltr,
+              creationParams: <String, Object>{'pq': pq},
+              creationParamsCodec: const StandardMessageCodec(),
               onFocus: () => create.onFocusChanged(true),
             )
               ..addOnPlatformViewCreatedListener(create.onPlatformViewCreated)
@@ -95,6 +99,9 @@ class MobileNativeHdrSession {
     required this.decodedFrame,
     required this.onLost,
     this.codec = 'hevc',
+    this.pq = false,
+    this.manualSoftware = false,
+    this.pictureOptions = const [],
     this.acquireLimit = const Duration(milliseconds: 2200),
     this.verifyLimit = const Duration(seconds: 6),
     this.poll = const Duration(milliseconds: 90),
@@ -107,6 +114,9 @@ class MobileNativeHdrSession {
   final bool Function() current, decodedFrame;
   final VoidCallback onLost;
   final String codec;
+  final bool pq, manualSoftware;
+  final List<(String, String)> pictureOptions;
+  String? _savedVideoTrack;
   final Duration acquireLimit, verifyLimit, poll;
 
   bool _leased = false, _lost = false, _closing = false, _ready = false;
@@ -153,22 +163,30 @@ class MobileNativeHdrSession {
       }
       if (!_live ||
           surface == null ||
-          !const {'hevc', 'av1', 'vp9'}.contains(codec)) {
+          (!pq && !const {'hevc', 'av1', 'vp9'}.contains(codec))) {
         return false;
       }
 
       _lastSize = (surface.width, surface.height);
-      for (final (key, value) in nativeHdrOptions(surface, codec: codec)) {
+      final options = pq
+          ? mpvPictureToHdrOptions(surface, pictureOptions, manualSoftware: manualSoftware)
+          : nativeHdrOptions(surface, codec: codec);
+      _savedVideoTrack = (await read('options/vid')).trim();
+      for (final (key, value) in options) {
         if (!_live) return false;
         await write(key, value);
       }
       if (!_live ||
           int.tryParse((await read('options/wid')).trim()) != surface.window ||
-          (await read('options/vo')).trim() != 'mediacodec_embed' ||
+          (await read('options/vo')).trim() != (pq ? 'gpu' : 'mediacodec_embed') ||
           await bridge
                   .invokeMethod<bool>('valid')
                   .timeout(const Duration(milliseconds: 450)) !=
               true) {
+        return false;
+      }
+      if ((await read('options/vid')).trim() != 'auto' ||
+          (pq && manualSoftware && (await read('options/hwdec')).trim() != 'no')) {
         return false;
       }
       await write('mute', 'yes');
@@ -176,9 +194,16 @@ class MobileNativeHdrSession {
       await open();
       final verifying = Stopwatch()..start();
       while (_live && verifying.elapsed < verifyLimit) {
-        if (decodedFrame() &&
-            isNativeHdrPath(
-                await read('current-vo'), await read('hwdec-current'))) {
+        final vo = await read('current-vo');
+        final hwdec = await read('hwdec-current');
+        final ready = pq
+            ? vo.trim() == 'gpu' &&
+                (manualSoftware ? const {'', 'no'}.contains(hwdec.trim()) :
+                    hwdec.trim() == 'mediacodec-copy') &&
+                await bridge.invokeMethod<bool>('pqShown')
+                    .timeout(const Duration(milliseconds: 450)) == true
+            : isNativeHdrPath(vo, hwdec);
+        if (decodedFrame() && ready) {
           if (!_live) return false;
           await write('mute', 'no');
           _ready = _live;
@@ -244,6 +269,9 @@ class MobileNativeHdrSession {
       if (int.tryParse((await read('options/wid')).trim()) != 0 ||
           (await read('options/vo')).trim() != 'null') {
         return false;
+      }
+      if (_savedVideoTrack case final previous? when previous.isNotEmpty) {
+        await write('vid', previous);
       }
       await write('mute', 'no');
       await bridge

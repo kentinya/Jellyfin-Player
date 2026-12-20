@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr10_trial.dart';
+import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 import 'package:jellyfin_cinema_mobile/mobile_device_audio.dart';
 import 'package:jellyfin_cinema_mobile/mobile_device_video.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
@@ -46,7 +47,8 @@ PlaybackPlan _plan(
     );
 
 class _Caps implements MobileVideoCapabilities {
-  _Caps(this.profiles);
+  _Caps(this.profiles, {this.maxWidth = 1920});
+  final int maxWidth;
   final Set<String> profiles;
   final checked = <MediaTrackInfo>[];
 
@@ -56,8 +58,17 @@ class _Caps implements MobileVideoCapabilities {
   @override
   Future<bool> supportsHevc(MediaTrackInfo video) async {
     checked.add(video);
-    return (video.width ?? 0) <= 1920;
+    return (video.width ?? 0) <= maxWidth;
   }
+}
+
+class _Hdr10Output implements MobileHdrFormatCapabilities {
+  const _Hdr10Output();
+  @override
+  Future<Set<int>> displayTypes() async => {2};
+  @override
+  Future<bool> supports(MobileHdrFormat format, MediaTrackInfo track) async =>
+      format == MobileHdrFormat.hdr10 && track.width == 3840;
 }
 
 JellyfinApi _negotiator(
@@ -196,6 +207,505 @@ Map<String, Object?> _hdr({String range = 'HDR10', String? serverPath}) => {
     };
 
 void main() {
+  test('P10 compatible bases depend on compatibility metadata, not PQ alone', () {
+    MediaTrackInfo track(int? compatibility, String range, String transfer) =>
+        MediaTrackInfo(type: 'Video', codec: 'av1', profile: 'Main',
+          bitDepth: 10, width: 3840, height: 1920, frameRate: 23.976,
+          dolbyVisionProfile: 10, dvBlSignalCompatibilityId: compatibility,
+          videoRangeType: range, colorTransfer: transfer, colorPrimaries: 'bt2020');
+    final nativeOnly = hdrSourceKind(track(0, 'DOVI', 'smpte2084'));
+    expect(nativeOnly, MobileHdrSourceKind.dv100);
+    expect(hdrOutputOrder(nativeOnly), [MobileHdrFormat.dolby10]);
+    expect(mobileAv1Dolby10Base(hdrSourceKind(track(1, 'DOVI', 'smpte2084'))),
+        MobileHdrFormat.hdr10);
+    expect(mobileAv1Dolby10Base(hdrSourceKind(track(null, 'DOVIWithHLG', 'arib-std-b67'))),
+        MobileHdrFormat.hlg);
+    expect(hdrSourceKind(track(4, 'DOVIWithHDR10', 'smpte2084')), isNull);
+    expect(hdrSourceKind(track(9, 'DOVI', 'smpte2084')), isNull);
+  });
+
+  test('P10 reoffers only the compatible edition after NoCompatibleStream', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      requests.add(body);
+      final first = requests.length == 1;
+      final source = {
+        'Id': 'compatible-av1', 'Container': 'mkv',
+        'SupportsDirectPlay': !first,
+        'MediaStreams': [
+          {'Type': 'Video', 'Codec': 'av1', 'Profile': 'Main', 'BitDepth': 10,
+            'Width': 3840, 'Height': 1920, 'AverageFrameRate': 23.976,
+            'VideoRangeType': 'DOVI',
+            'ColorTransfer': 'smpte2084', 'ColorPrimaries': 'bt2020',
+            'DvProfile': 10, 'DvBlSignalCompatibilityId': 1},
+          {'Type': 'Audio', 'Codec': 'aac', 'Index': 2},
+        ],
+      };
+      return http.Response(jsonEncode({
+        if (first) 'ErrorCode': 'NoCompatibleStream',
+        'MediaSources': [source],
+      }), 200, headers: {'content-type': 'application/json'});
+    }))..restoreSession(serverUrl: 'https://example.test/jf',
+         savedToken: 'demo', savedUserId: 'viewer', savedUsername: 'viewer');
+    addTearDown(api.dispose);
+    final source = await negotiateMobileSource(api, _movie,
+        mode: MobileSourceMode.originalOnly,
+        capabilities: _Caps({}), extraVideo: const _ExtraCaps({}),
+        extendedHdr: const _Hdr10Output(),
+        mediaSourceId: 'compatible-av1', audioStreamIndex: 2);
+    expect(requests, hasLength(2));
+    expect(requests.every((r) => r['EnableTranscoding'] == false), isTrue);
+    expect(requests.last['MediaSourceId'], 'compatible-av1');
+    expect(requests.last['AudioStreamIndex'], 2);
+    final profile = requests.last['DeviceProfile'] as Map;
+    final av1 = (profile['CodecProfiles'] as List).whereType<Map>()
+        .singleWhere((entry) => entry['Codec'] == 'av1');
+    expect((av1['Conditions'] as List).whereType<Map>().singleWhere(
+        (entry) => entry['Property'] == 'VideoRangeType')['Value'], contains('DOVI'));
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.hdrRoute?.output, MobileHdrFormat.hdr10);
+    expect(source.hdrRoute?.baseLayer, isTrue);
+  });
+  test('fixed original profile is identical across devices before local HEVC checks',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [
+          {
+            'Id': 'hevc-source',
+            'Container': 'mkv',
+            'SupportsDirectPlay': true,
+            'MediaStreams': [
+              {'Type': 'Video', 'Codec': 'hevc', 'Profile': 'Main',
+                'VideoRangeType': 'SDR'},
+            ],
+          },
+        ]);
+    final supported = await negotiateMobileSource(api, _movie,
+        useFixedOriginalProfile: true,
+        capabilities: _Caps({'main'}), extraVideo: const _ExtraCaps({}));
+    expect(supported.delivery, VideoDelivery.directPlay);
+    await expectLater(
+      negotiateMobileSource(api, _movie,
+          useFixedOriginalProfile: true,
+          capabilities: _Caps({}), extraVideo: const _ExtraCaps({})),
+      throwsA(isA<MobileOriginalUnsupported>()),
+    );
+    expect(requests, hasLength(2));
+    expect(requests[0]['DeviceProfile'], requests[1]['DeviceProfile']);
+    expect(requests.every((r) => r['EnableTranscoding'] == false &&
+        r['EnableDirectStream'] == false), isTrue);
+    final profile = requests.first['DeviceProfile'] as Map;
+    expect(profile['CodecProfiles'], isEmpty);
+    expect(profile['TranscodingProfiles'], isEmpty);
+    expect(profile['DirectPlayProfiles'], [
+      {'Type': 'Video', 'Container': '', 'VideoCodec': '', 'AudioCodec': ''},
+      {'Type': 'Audio', 'Container': '', 'AudioCodec': ''},
+    ]);
+  });
+
+  test('a fixed profile does not bypass a Jellyfin direct play refusal', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [
+          {
+            'Id': 'denied',
+            'Container': 'mkv',
+            'SupportsDirectPlay': false,
+            'SupportsDirectStream': true,
+            'MediaStreams': [
+              {'Type': 'Video', 'Codec': 'h264', 'VideoRangeType': 'SDR'},
+            ],
+          },
+        ]);
+    await expectLater(
+      negotiateMobileSource(api, _movie, useFixedOriginalProfile: true,
+          capabilities: _Caps({}), extraVideo: const _ExtraCaps({})),
+      throwsA(isA<JellyfinNoPlaybackPath>()),
+    );
+    expect(requests, hasLength(1));
+    expect(requests.single['EnableTranscoding'], isFalse);
+  });
+
+  test('original TS with AAC only does not require a video renderer', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [{
+      'Id': 'aac-only-ts',
+      'Container': 'ts',
+      'SupportsDirectPlay': true,
+      'MediaStreams': [
+        {'Type': 'Audio', 'Codec': 'aac', 'Index': 0},
+      ],
+    }]);
+    final source = await negotiateMobileSource(api, _movie,
+        mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+        capabilities: _Caps(const {}), extraVideo: const _ExtraCaps({}));
+    expect(source.audioOnly, isTrue);
+    expect(source.url.queryParameters['static'], 'true');
+    expect(source.url.queryParameters['mediaSourceId'], 'aac-only-ts');
+    expect(requests.single['EnableTranscoding'], isFalse);
+  });
+
+  test('AV1 High MP4 without audio uses local software on the original', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [{
+      'Id': 'av1-high-mp4',
+      'Container': 'mp4',
+      'SupportsDirectPlay': true,
+      'MediaStreams': [
+        {'Type': 'Video', 'Codec': 'av1', 'Profile': 'High',
+          'BitDepth': 10, 'VideoRangeType': 'SDR'},
+      ],
+    }]);
+    final source = await negotiateMobileSource(api, _movie,
+        mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+        allowAv1HighSoftware: true, capabilities: _Caps(const {}),
+        extraVideo: const _ExtraCaps({}));
+    final profile = requests.single['DeviceProfile'] as Map;
+    expect(profile['CodecProfiles'], isEmpty);
+    expect(profile['DirectPlayProfiles'][0]['VideoCodec'], isEmpty);
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.softwareDecode, isTrue);
+    expect(source.audioOnly, isFalse);
+  });
+
+  test('AV1 High with Vorbis and unknown bit depth can negotiate original', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (body) {
+      final profile = body['DeviceProfile'] as Map;
+      expect(profile['CodecProfiles'], isEmpty);
+      expect(profile['DirectPlayProfiles'][0]['VideoCodec'], isEmpty);
+      return [{
+        'Id': 'high-vorbis',
+        'Container': 'mkv',
+        'Bitrate': 89470000,
+        'SupportsDirectPlay': true,
+        'MediaStreams': [
+          {'Type': 'Video', 'Codec': 'av1', 'Profile': 'High',
+            'Width': 3840, 'Height': 2160, 'RealFrameRate': 50,
+            'VideoRangeType': 'SDR'},
+          {'Type': 'Audio', 'Codec': 'vorbis', 'Index': 1},
+        ],
+      }];
+    });
+    final source = await negotiateMobileSource(api, _movie,
+        mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+        allowAv1HighSoftware: true, capabilities: _Caps(const {}),
+        extraVideo: const _ExtraCaps({}));
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.plan.videoTrack?.bitDepth, isNull);
+    expect(source.softwareDecode, isTrue);
+    expect(requests.single['EnableTranscoding'], isFalse);
+  });
+
+  test('original attempt lets Jellyfin offer uncommon container and audio', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (body) => [{
+      'Id': 'legacy-avi',
+      'Container': 'avi',
+      'SupportsDirectPlay': true,
+      'DefaultAudioStreamIndex': 1,
+      'MediaStreams': [
+        {'Type': 'Video', 'Codec': 'h264', 'VideoRangeType': 'SDR'},
+        {'Type': 'Audio', 'Codec': 'wmav2', 'Index': 1},
+      ],
+    }]);
+    final source = await negotiateMobileSource(api, _movie,
+      mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+      capabilities: _Caps(const {}), extraVideo: const _ExtraCaps({}));
+    final profile = requests.single['DeviceProfile']['DirectPlayProfiles'][0] as Map;
+    expect(profile['Container'], '');
+    expect(profile['AudioCodec'], '');
+    expect(profile['VideoCodec'], '');
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.audioOnly, isFalse);
+    expect(source.url.host, 'example.test');
+    expect(source.url.queryParameters['static'], 'true');
+  });
+
+  test('unknown embedded subtitle is retained on exact local-subtitle retry', () async {
+    final calls = <Map<String, dynamic>>[];
+    final api = JellyfinApi(client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      calls.add(body);
+      final original = body['SubtitleStreamIndex'] == -1;
+      return http.Response(jsonEncode({
+        if (!original) 'ErrorCode': 'NoCompatibleStream',
+        'MediaSources': [{
+          'Id': 'same-edition', 'Container': 'mkv', 'SupportsDirectPlay': original,
+          'DefaultSubtitleStreamIndex': 3,
+          'MediaStreams': [
+            {'Type': 'Video', 'Codec': 'h264', 'VideoRangeType': 'SDR'},
+            {'Type': 'Subtitle', 'Codec': 'dvdsub', 'Index': 3, 'IsDefault': true},
+          ],
+        }],
+      }), 200, headers: {'content-type': 'application/json'});
+    }))..restoreSession(serverUrl: 'https://example.test/jf', savedToken: 'token',
+      savedUserId: 'viewer', savedUsername: 'viewer');
+    final source = await negotiateMobileSource(api, _movie,
+      mode: MobileSourceMode.originalOnly, allowAllOriginalTracks: true,
+      capabilities: _Caps(const {}), extraVideo: const _ExtraCaps({}));
+    expect(calls, hasLength(2));
+    expect(calls.last['MediaSourceId'], 'same-edition');
+    expect(calls.last['SubtitleStreamIndex'], -1);
+    expect(calls.last['EnableTranscoding'], isFalse);
+    expect(source.plan.tracks.last.codec, 'dvdsub');
+    expect(source.plan.serverSubtitleStreamIndex, isNull);
+    expect(source.delivery, VideoDelivery.directPlay);
+  });
+  test('4K Main10 HEVC with a confirmed decoder and EAC3 stays original',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final cap = _Caps({'main 10'}, maxWidth: 3840);
+    final source = await negotiateMobileSource(
+      _negotiator(requests, (request) {
+          final profile = request['DeviceProfile'] as Map;
+          final limit = profile['MaxStreamingBitrate'] as int? ?? 8000000;
+          final staticLimit = profile['MaxStaticBitrate'] as int? ?? 8000000;
+          return [
+            {
+              ..._withAudio(_hevc('4k-sdr', 3840, profile: 'Main10'), 'eac3'),
+              'Bitrate': 11000000,
+              'SupportsDirectPlay':
+                  limit >= 11000000 && staticLimit >= 11000000,
+            },
+          ];
+        }),
+        _movie,
+      capabilities: cap,
+      audio: MobileAudioCapabilities.fromDecoders(['eac3']),
+    );
+    expect(cap.checked.single.width, 3840);
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(requests.single['EnableTranscoding'], false);
+  });
+
+  const rejectedMkv = {
+    'Id': 'mkv',
+    'Container': 'mkv',
+    'SupportsDirectPlay': false,
+    'SupportsDirectStream': false,
+    'DefaultSubtitleStreamIndex': 2,
+    'MediaStreams': [
+      {
+        'Type': 'Video',
+        'Codec': 'hevc',
+        'Profile': 'Main 10',
+        'Width': 3840,
+        'Height': 2160,
+        'AverageFrameRate': 23.976,
+        'VideoRangeType': 'DOVIWithHDR10',
+      },
+      {'Type': 'Audio', 'Codec': 'truehd', 'Index': 1, 'Channels': 8},
+      {'Type': 'Subtitle', 'Codec': 'pgssub', 'Index': 2, 'IsDefault': true},
+    ],
+  };
+
+  test('installed Media3 TrueHD plays only the verified P8.1 HDR10 base original',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final video = {
+      ...(rejectedMkv['MediaStreams'] as List).first as Map,
+      'DvProfile': 8,
+      'DvBlSignalCompatibilityId': 1,
+      'BlPresentFlag': 1,
+      'ColorTransfer': 'smpte2084',
+      'ColorPrimaries': 'bt2020',
+      'BitDepth': 10,
+    };
+    final api = _negotiator(requests, (body) {
+      final profiles = (body['DeviceProfile'] as Map)['DirectPlayProfiles'] as List;
+      final mkv = profiles.firstWhere((profile) => profile['Container'] == 'mkv') as Map;
+      return [{
+        ...rejectedMkv,
+        'SupportsDirectPlay': (mkv['AudioCodec'] as String).split(',').contains('truehd'),
+        'MediaStreams': [video, ...(rejectedMkv['MediaStreams'] as List).skip(1)],
+      }];
+    });
+    final source = await negotiateMobileSource(api, _movie,
+        allowMedia3TrueHd: true,
+        capabilities: _Caps({'main 10'}, maxWidth: 3840),
+        extendedHdr: const _Hdr10Output());
+    expect(source.delivery, VideoDelivery.directPlay);
+    expect(source.hdrRoute?.usesMedia3, true);
+    expect(source.hdrRoute?.media3Hdr10Base, true);
+    expect(source.hdrRoute?.baseLayer, true);
+    expect(requests.single['EnableTranscoding'], false);
+    requests.clear();
+    await expectLater(
+        negotiateMobileSource(api, _movie,
+            capabilities: _Caps({'main 10'}, maxWidth: 3840),
+            extendedHdr: const _Hdr10Output()),
+        throwsA(isA<JellyfinNoPlaybackPath>()));
+    expect(requests.every((body) => body['EnableTranscoding'] == false), true);
+  });
+
+  test('strict decline only exposes known server reason labels and never a URL',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (body) => [{
+      ...rejectedMkv,
+      if (body['SubtitleStreamIndex'] == null)
+        'TranscodingUrl': '/Videos/movie/master.m3u8?api_key=Secret'
+            '&TranscodeReasons=AudioCodecNotSupported,HiddenID111,SubtitleCodecNotSupported',
+    }]);
+    await expectLater(
+      negotiateMobileSource(api, _movie, capabilities: _Caps({'main 10'})),
+      throwsA(isA<JellyfinNoPlaybackPath>()
+        .having((error) => error.message, 'safe reasons',
+            allOf(contains('音频编码不受支持'), contains('字幕格式不受支持'),
+                isNot(contains('Secret')), isNot(contains('HiddenID111')),
+                isNot(contains('master.m3u8'))))),
+    );
+  });
+
+  test('original preferred negotiates H264/AAC if an HDR MKV has no path',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(
+        requests,
+        (body) => [
+              if (body['AllowVideoStreamCopy'] == false)
+                {
+                  ...rejectedMkv,
+                  'TranscodingUrl':
+                      '/Videos/movie/master.m3u8?VideoCodec=h264&AudioCodec=aac&AllowAudioStreamCopy=false',
+                  'TranscodingSubProtocol': 'hls',
+                }
+              else
+                rejectedMkv,
+            ]);
+    final source = await negotiateMobileSource(
+      api,
+      _movie,
+      mode: MobileSourceMode.originalPreferred,
+      capabilities: _Caps({'main 10'}),
+    );
+    expect(source.delivery, VideoDelivery.videoTranscode);
+    expect(source.url.queryParameters['AudioCodec'], 'aac');
+    expect(requests.length, 3);
+    expect(requests[1]['SubtitleStreamIndex'], -1);
+    expect(requests.last['AllowVideoStreamCopy'], false);
+    expect(requests.last['AllowAudioStreamCopy'], false);
+  });
+
+  test('a PGS conversion offer does not preempt a confirmed HDR10 base original',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final video = {
+      ...(rejectedMkv['MediaStreams'] as List).first as Map,
+      'DvProfile': 8,
+      'DvBlSignalCompatibilityId': 1,
+      'BlPresentFlag': 1,
+      'ColorTransfer': 'smpte2084',
+      'ColorPrimaries': 'bt2020',
+      'BitDepth': 10,
+    };
+    final api = _negotiator(requests, (body) => [
+          {
+            ...rejectedMkv,
+            'MediaStreams': [video, ...(rejectedMkv['MediaStreams'] as List).skip(1)],
+            'SupportsDirectPlay': body['SubtitleStreamIndex'] == -1,
+            'TranscodingUrl': '/Videos/movie/master.m3u8?VideoCodec=h264&AudioCodec=aac',
+            'TranscodingSubProtocol': 'hls',
+          },
+        ]);
+    final result = await negotiateMobileSource(api, _movie,
+        mode: MobileSourceMode.originalPreferred,
+        capabilities: _Caps({'main 10'}, maxWidth: 3840),
+        extendedHdr: const _Hdr10Output(),
+        audio: MobileAudioCapabilities.fromDecoders(['truehd']));
+    expect(requests, hasLength(2));
+    expect(requests.last['MediaSourceId'], 'mkv');
+    expect(requests.last['SubtitleStreamIndex'], -1);
+    expect(requests.last['EnableTranscoding'], false);
+    expect(result.delivery, VideoDelivery.directPlay);
+    expect(result.hdrRoute?.output, MobileHdrFormat.hdr10);
+    expect(result.sourceCount, 1);
+    expect(result.plan.tracks.any((track) => track.codec == 'pgssub'), isTrue);
+  });
+
+  test('a refused PGS retry keeps only the existing server transcode', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [
+          {
+            ...rejectedMkv,
+            'TranscodingUrl': '/Videos/movie/master.m3u8?VideoCodec=h264&AudioCodec=aac',
+            'TranscodingSubProtocol': 'hls',
+          },
+        ]);
+    final result = await api.negotiateSources(_movie, preferDirectWithEmbeddedPgs: true);
+    expect(requests, hasLength(2));
+    expect(requests.last['EnableTranscoding'], false);
+    expect(result.single.directUrl, isNull);
+    expect(result.single.transcodeUrl, isNotNull);
+  });
+
+  for (final (dv, compatibility, allowed) in [(8, 1, true), (5, 0, false)]) {
+    test('coarse DOVI enum only retries an explicitly signaled HDR10-compatible base ($dv.$compatibility)',
+        () async {
+      final requests = <Map<String, dynamic>>[];
+      final video = {
+        ...(rejectedMkv['MediaStreams'] as List).first as Map,
+        'VideoRangeType': 'DOVI',
+        'DvProfile': dv,
+        'DvBlSignalCompatibilityId': compatibility,
+        'BlPresentFlag': 1,
+        'ColorTransfer': 'smpte2084',
+        'ColorPrimaries': 'bt2020',
+        'BitDepth': 10,
+      };
+      bool advertisesCoarseDovi(Map<String, dynamic> request) {
+        final profile = request['DeviceProfile'] as Map;
+        final codec = (profile['CodecProfiles'] as List)
+            .singleWhere((item) => item['Codec'] == 'hevc') as Map;
+        final range = (codec['Conditions'] as List)
+            .singleWhere((entry) => entry['Property'] == 'VideoRangeType') as Map;
+        return (range['Value'] as String).split('|').contains('DOVI');
+      }
+      final api = _negotiator(requests, (body) => [
+            {
+              ...rejectedMkv,
+              'MediaStreams': [
+                video,
+                ...(rejectedMkv['MediaStreams'] as List).skip(1),
+              ],
+              'SupportsDirectPlay': advertisesCoarseDovi(body),
+            }
+          ]);
+      final opening = negotiateMobileSource(api, _movie,
+          capabilities: _Caps({'main 10'}, maxWidth: 3840),
+          extendedHdr: const _Hdr10Output(),
+          audio: MobileAudioCapabilities.fromDecoders(['truehd']));
+      if (allowed) {
+        final result = await opening;
+        expect(result.delivery, VideoDelivery.directPlay);
+        expect(result.hdrRoute?.output, MobileHdrFormat.hdr10);
+      } else {
+        await expectLater(opening, throwsA(isA<JellyfinApiException>()));
+      }
+      expect(requests, hasLength(2));
+      expect(advertisesCoarseDovi(requests.first), false);
+      expect(advertisesCoarseDovi(requests.last), allowed);
+      expect(requests.last['MediaSourceId'], 'mkv');
+      expect(requests.last['EnableTranscoding'], false);
+      expect(requests.last['SubtitleStreamIndex'], -1);
+    });
+  }
+
+  test('strict original never requests conversion for the same HDR MKV',
+      () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [rejectedMkv]);
+    await expectLater(
+      negotiateMobileSource(api, _movie, capabilities: _Caps({'main 10'})),
+      throwsA(isA<JellyfinApiException>()),
+    );
+    expect(requests.length, 2);
+    expect(requests.every((body) => body['EnableTranscoding'] == false), true);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('strict originality will not open a static DirectStream or encode', () {
     expect(
@@ -431,7 +941,7 @@ void main() {
     expect(
         requests.single['DeviceProfile']['CodecProfiles'][1]['Conditions'][1]
             ['Value'],
-        'main 10');
+        'main 10|main10');
     expect(capable.checked.map((v) => v.width), [3840, 1920]);
     expect(capable.checked.last.frameRate, 30);
     expect(source.plan.mediaSourceId, '1080p');

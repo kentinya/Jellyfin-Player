@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -7,6 +6,7 @@ import 'package:jellyfin_universal_player/track_labels.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'mobile_secondary_subtitle.dart';
+import 'mobile_player_panel.dart';
 
 enum MobileTrackKind { audio, subtitle }
 
@@ -56,13 +56,24 @@ class MobileTrackButton extends StatelessWidget {
     final activeExternal = activeServerSubtitle?.call();
     final local = activeLocalSubtitle?.call();
     final subtitleExternalActive = activeExternal != null || local != null;
+    final anchor = MobilePlayerAnchor.capture(context);
     final result = await _showCompactMenu<Object>(
       context,
       title: _label,
+      anchor: anchor,
+      headerAction: _audioMenu && audio.isNotEmpty
+          ? (sheet) => IconButton(
+                tooltip: current.audio.id == 'no' ? '恢复音轨' : '关闭音轨',
+                icon: Icon(current.audio.id == 'no' ? Icons.volume_up_outlined :
+                    Icons.volume_off_outlined, size: 19),
+                onPressed: () => Navigator.pop(sheet,
+                    current.audio.id == 'no' ? AudioTrack.auto() : AudioTrack.no()),
+              )
+          : null,
       entries: (sheet) => _audioMenu
           ? [
               if (audio.isEmpty)
-                const ListTile(dense: true, title: Text('没有检测到内封音轨'))
+                const ListTile(dense: true, title: Text('当前没有可选的本地音轨'))
               else ...[
                 _option(
                     sheet, AudioTrack.auto(), '自动', current.audio.id == 'auto'),
@@ -124,12 +135,13 @@ class MobileTrackButton extends StatelessWidget {
     if (!root.mounted || result == null) return;
     try {
       if (result == _secondMenu && context.mounted) {
-        await _chooseSecondary(context);
+        await _chooseSecondary(context, anchor);
       } else if (!_audioMenu && result == _localPicker) {
         await pickLocalSubtitle?.call();
       } else if (_audioMenu &&
           result is AudioTrack &&
-          (result.id == 'auto' || _audio(available()).contains(result))) {
+          (result.id == 'auto' || result.id == 'no' ||
+              _audio(available()).contains(result))) {
         await selectAudio(result);
       } else if (!_audioMenu &&
           result is SubtitleTrack &&
@@ -150,7 +162,7 @@ class MobileTrackButton extends StatelessWidget {
     }
   }
 
-  Future<void> _chooseSecondary(BuildContext context) async {
+  Future<void> _chooseSecondary(BuildContext context, MobilePlayerAnchor? anchor) async {
     final controller = secondary;
     if (controller == null) return;
     final options = await controller.options();
@@ -164,6 +176,7 @@ class MobileTrackButton extends StatelessWidget {
     final choice = await _showCompactMenu<Object>(
       context,
       title: '第二条字幕',
+      anchor: anchor,
       entries: (sheet) => [
         _option(
             sheet,
@@ -258,9 +271,10 @@ class MobileTrackButton extends StatelessWidget {
 Future<T?> _showCompactMenu<T>(
   BuildContext context, {
   required String title,
+  required MobilePlayerAnchor? anchor,
+  Widget Function(BuildContext)? headerAction,
   required List<Widget> Function(BuildContext) entries,
 }) {
-  final overlay = Navigator.of(context, rootNavigator: true).overlay;
   Widget content(BuildContext sheet) => Column(
         key: const ValueKey('mobile-compact-track-menu'),
         mainAxisSize: MainAxisSize.min,
@@ -273,6 +287,7 @@ Future<T?> _showCompactMenu<T>(
                 child:
                     Text(title, style: Theme.of(sheet).textTheme.titleMedium),
               ),
+              if (headerAction != null) headerAction(sheet),
               IconButton(
                 tooltip: '关闭选择面板',
                 icon: const Icon(Icons.close_rounded, size: 19),
@@ -331,44 +346,22 @@ Future<T?> _showCompactMenu<T>(
     pageBuilder: (sheet, _, __) => LayoutBuilder(
       builder: (sheet, constraints) {
         final size = constraints.biggest;
-        final padding = MediaQuery.viewPaddingOf(sheet);
-        final target = context.mounted ? context.findRenderObject() : null;
-        final overlayBox = overlay?.context.findRenderObject();
-        final rect = target is RenderBox && target.attached && target.hasSize
-            ? target.localToGlobal(Offset.zero, ancestor: overlayBox) &
-                target.size
-            : Rect.fromCenter(
-                center: size.center(Offset.zero), width: 0, height: 0);
-        final xMin = padding.left + 12;
-        final xMax = math.max(xMin, size.width - padding.right - 12);
-        final yMin = padding.top + 10;
-        final yMax = math.max(yMin, size.height - padding.bottom - 10);
-        final width = math.min(
-          size.width >= 720 || size.width > size.height ? 270.0 : 242.0,
-          xMax - xMin,
-        );
-        final left = (rect.right + 8 - width).clamp(xMin, xMax - width);
-        // Keep clear of the progress slider directly above the toolbar row.
-        final above = (rect.top - 38).clamp(yMin, yMax);
-        final below = (rect.bottom + 8).clamp(yMin, yMax);
-        final aboveRoom = above - yMin;
-        final belowRoom = yMax - below;
-        final openAbove = aboveRoom >= 176 || aboveRoom >= belowRoom;
-        return Stack(
-          children: [
-            Positioned(
-              left: left,
-              top: openAbove ? null : below,
-              bottom: openAbove ? size.height - above : null,
-              width: width,
+        final child = glass(sheet, BorderRadius.circular(16), content(sheet));
+        if (anchor == null) {
+          return SafeArea(
+            minimum: const EdgeInsets.all(12),
+            child: Align(
+              alignment: Alignment.bottomRight,
               child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: math.min(232.0, openAbove ? aboveRoom : belowRoom),
-                ),
-                child: glass(sheet, BorderRadius.circular(16), content(sheet)),
+                constraints: const BoxConstraints(maxWidth: 242, maxHeight: 232),
+                child: child,
               ),
             ),
-          ],
+          );
+        }
+        return anchor.place(sheet, constraints, child,
+          maxWidth: size.width >= 720 || size.width > size.height ? 270 : 242,
+          maxHeight: 232,
         );
       },
     ),

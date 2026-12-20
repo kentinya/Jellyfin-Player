@@ -23,5 +23,7 @@ bool isSameEditionDolbyBase({
       fallbackRoute != null &&
       fallbackRoute.baseLayer &&
       originalRoute?.source == fallbackRoute.source &&
-      fallbackRoute.output == base;
+      (fallbackRoute.output == base ||
+          (base == MobileHdrFormat.hdr10 &&
+              fallbackRoute.output == MobileHdrFormat.hdr10Plus));
 }

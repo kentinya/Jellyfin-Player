@@ -150,6 +150,8 @@ class MobilePlaybackSession extends PlatformPlayer {
     int? dolbyProfile,
     bool hdr10Base = false,
     bool p7Hdr10Base = false,
+    String? hdr10PlusCodec,
+    bool diagnoseVc1 = false,
     bool lanRelay = false,
   }) =>
       open(
@@ -159,6 +161,8 @@ class MobilePlaybackSession extends PlatformPlayer {
               if (dolbyProfile != null) 'dvProfile': dolbyProfile,
               if (hdr10Base || p7Hdr10Base) 'hdr10Base': true,
               if (p7Hdr10Base) 'p7Hdr10Base': true,
+              if (hdr10PlusCodec != null) 'hdr10PlusCodec': hdr10PlusCodec,
+              if (diagnoseVc1) 'diagnoseVc1': true,
               if (lanRelay) 'lanRelay': true,
             },
             httpHeaders: headers),

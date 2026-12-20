@@ -17,9 +17,11 @@ const _dolbySurfaceType = 'app.jellyfincinema/dolby_surface';
 class MobileDolbySurface extends StatelessWidget {
   const MobileDolbySurface({
     super.key, required this.onReady, this.softwareVideo = false,
+    this.verifyHdr10Plus = false,
   });
   final ValueChanged<MethodChannel> onReady;
   final bool softwareVideo;
+  final bool verifyHdr10Plus;
 
   @override
   Widget build(BuildContext context) => PlatformViewLink(
@@ -29,7 +31,10 @@ class MobileDolbySurface extends StatelessWidget {
             id: params.id,
             viewType: _dolbySurfaceType,
             layoutDirection: TextDirection.ltr,
-            creationParams: {'softwareVideo': softwareVideo},
+            creationParams: {
+              'softwareVideo': softwareVideo,
+              if (verifyHdr10Plus) 'verifyHdr10Plus': true,
+            },
             creationParamsCodec: const StandardMessageCodec(),
             onFocus: () => params.onFocusChanged(true),
           )
@@ -49,10 +54,31 @@ class MobileDolbySurface extends StatelessWidget {
 enum DolbyStartup {
   ready,
   unsupported,
+  mediaFormat,
   network,
   sourceRejected,
   audioUnsupported,
   hdrProcessingUnavailable,
+}
+
+enum MobileSdrFallback { media3Software, mpvSoftware }
+
+MobileSdrFallback? mobileSdrStartupFallback(
+  DolbyStartup failure, {
+  required bool videoDecoderFailed,
+  required bool media3SoftwareAvailable,
+  required bool mpvSoftwareAvailable,
+}) {
+  if (failure == DolbyStartup.unsupported && videoDecoderFailed &&
+      media3SoftwareAvailable) {
+    return MobileSdrFallback.media3Software;
+  }
+  if (mpvSoftwareAvailable &&
+      (failure == DolbyStartup.mediaFormat ||
+          (failure == DolbyStartup.unsupported && videoDecoderFailed))) {
+    return MobileSdrFallback.mpvSoftware;
+  }
+  return null;
 }
 
 /// Exposes Media3's live state to the existing playback chrome and Jellyfin
@@ -68,6 +94,7 @@ class MobileDolbyEngine extends PlatformPlayer {
     this.expectServerSdr = false,
     this.serverAudioOnly = false,
     this.originalLocalTracks = false,
+    this.originalSdr = false,
     this.onTrackNotice,
   }) : super(configuration: const PlayerConfiguration()) {
     channel.setMethodCallHandler(_event);
@@ -77,6 +104,7 @@ class MobileDolbyEngine extends PlatformPlayer {
   final ValueChanged<bool>? onRecoveryChanged;
   final ValueChanged<String>? onTrackNotice;
   final bool originalLocalTracks;
+  final bool originalSdr;
   final bool hdmiAudio,
       strictSurface,
       sdrToHdr,
@@ -89,9 +117,11 @@ class MobileDolbyEngine extends PlatformPlayer {
   bool _closed = false;
   bool dolbyDecoderConfirmed = false;
   bool hdr10BaseConfirmed = false;
+  bool hdr10PlusConfirmed = false;
   bool? actualVideoHardware;
   bool videoDecoderFailed = false;
   bool _expectHdr10Base = false;
+  bool _expectHdr10Plus = false;
   bool _expectNativeDolby = false;
   bool recovering = false;
   DolbyStartup? terminalFailure;
@@ -126,6 +156,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       final result = switch (call.arguments) {
         'network' => DolbyStartup.network,
         'source' => DolbyStartup.sourceRejected,
+        'mediaFormat' => DolbyStartup.mediaFormat,
         'audio' => DolbyStartup.audioUnsupported,
         'hdrProcessing' => DolbyStartup.hdrProcessingUnavailable,
         _ => DolbyStartup.unsupported,
@@ -239,6 +270,7 @@ class MobileDolbyEngine extends PlatformPlayer {
     }
     dolbyDecoderConfirmed = data['dolby'] == true;
     hdr10BaseConfirmed = data['hdr10Base'] == true;
+    hdr10PlusConfirmed = data['hdr10Plus'] == true;
     outputTransfer = data['outputTransfer'] as String?;
     diagnostics = MobileMedia3Diagnostics.fromState(data);
     playingController.add(state.playing);
@@ -255,7 +287,8 @@ class MobileDolbyEngine extends PlatformPlayer {
         : strictSurface
             ? data['surfaceReady'] == true && (!_expectNativeDolby || dolbyDecoderConfirmed)
             : dolbyDecoderConfirmed;
-    if (firstPicture && data['audioReady'] == true && !recovering) {
+    if (firstPicture && (!_expectHdr10Plus || hdr10PlusConfirmed) &&
+        data['audioReady'] == true && !recovering) {
       _settle(DolbyStartup.ready);
     }
   }
@@ -277,6 +310,8 @@ class MobileDolbyEngine extends PlatformPlayer {
       throw UnsupportedError('Expected one Dolby Vision source.');
     }
     _expectHdr10Base = playable.extras?['hdr10Base'] == true;
+    final hdr10PlusCodec = playable.extras?['hdr10PlusCodec'];
+    _expectHdr10Plus = hdr10PlusCodec is String;
     _expectNativeDolby = playable.extras?['dvProfile'] is int && !_expectHdr10Base;
     return _invoke('open', {
       'uri': playable.uri,
@@ -285,12 +320,15 @@ class MobileDolbyEngine extends PlatformPlayer {
       'play': play,
       if (strictSurface) 'strictSurface': true,
       if (originalLocalTracks) 'originalLocalTracks': true,
+      if (originalSdr) 'originalSdr': true,
       if (expectServerSdr) 'expectServerSdr': true,
       if (serverAudioOnly) 'serverAudioOnly': true,
       if (sdrToHdr) 'sdrToHdr': true,
       if (sdrToHdr && pictureProcessing) 'pictureProcessing': true,
       'dvProfile': playable.extras?['dvProfile'],
       if (_expectHdr10Base) 'hdr10Base': true,
+      if (_expectHdr10Plus) 'hdr10PlusCodec': hdr10PlusCodec,
+      if (playable.extras?['diagnoseVc1'] == true) 'diagnoseVc1': true,
       if (playable.extras?['p7Hdr10Base'] == true) 'p7Hdr10Base': true,
       if (playable.extras?['lanRelay'] == true) 'lanRelay': true,
       if (hdmiAudio) 'hdmiAudio': true,

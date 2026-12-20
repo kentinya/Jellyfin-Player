@@ -453,6 +453,7 @@ Future<MobileVideoSource> negotiateMobileSource(
       const AndroidHdrFormatCapabilities(),
   bool allowNativeDolby = true,
   bool processWithMpv = false,
+  bool allowDolbyHdr10Plus = false,
   bool allowMpvP5 = false,
   bool allowMedia3TrueHd = false,
   bool allowLocalHdrToneMap = false,
@@ -460,6 +461,8 @@ Future<MobileVideoSource> negotiateMobileSource(
   bool manualSoftware = false,
   bool media3Software = false,
   bool allowAv1HighSoftware = false,
+  Set<String> media3SoftwareCodecs = const {},
+  Set<String> mpvSoftwareCodecs = const {},
   bool allowAllOriginalTracks = false,
   bool useFixedOriginalProfile = false,
   String? mediaSourceId,
@@ -496,6 +499,8 @@ Future<MobileVideoSource> negotiateMobileSource(
   final local = mode == MobileSourceMode.smooth
       ? const MobileSoftwareVideo.disabled()
       : software;
+  final canUseProRes = manualSoftware &&
+      mpvSoftwareCodecs.contains('prores') && local.codecs.contains('prores');
   final softwareSources = <String>{};
   // Do not change the low-bandwidth preset. An HDR bitstream requiring
   // conversion stays on the established compatibility profile.
@@ -558,6 +563,7 @@ Future<MobileVideoSource> negotiateMobileSource(
     final videos = plan.tracks.where((track) => track.type == 'Video').toList();
     for (final track in videos) {
       final name = MobileSoftwareVideo.codec(track);
+      if (name == 'prores' && !canUseProRes) return true;
       if (mobileAv1HighSdr(track) && allowAllOriginalTracks) {
         if (!allowAv1HighSoftware || videos.length != 1) return true;
         if (rememberSoftware) softwareSources.add(plan.mediaSourceId);
@@ -565,6 +571,11 @@ Future<MobileVideoSource> negotiateMobileSource(
       }
       if (manualSoftware) {
         if (!local.acceptsManual(track)) return true;
+        if (MobileSoftwareVideo.mpvSoftwareFallbackCodecs.contains(name) &&
+            !media3SoftwareCodecs.contains(name) &&
+            !mpvSoftwareCodecs.contains(name)) {
+          return true;
+        }
         if (rememberSoftware) softwareSources.add(plan.mediaSourceId);
         continue;
       }
@@ -662,6 +673,12 @@ Future<MobileVideoSource> negotiateMobileSource(
     if (base == null) return false;
     if (localP10Software(video)) return true;
     if (manualSoftware) return false;
+    if (allowDolbyHdr10Plus && !processWithMpv &&
+        hasDolbyHdr10PlusBase(video, kind) &&
+        displays.contains(MobileHdrFormat.hdr10Plus.displayType) &&
+        await extendedHdr.supports(MobileHdrFormat.hdr10Plus, video)) {
+      return true;
+    }
     if (await extendedHdr.supports(base, video) &&
         (displays.contains(base.displayType) || localToneMap || processWithMpv)) {
       return true;
@@ -695,6 +712,7 @@ Future<MobileVideoSource> negotiateMobileSource(
                 final range = switch (video.videoRangeType?.trim().toLowerCase()) {
                   'dovi' => 'DOVI',
                   'doviwithhdr10' => 'DOVIWithHDR10',
+                  'doviwithhdr10plus' => 'DOVIWithHDR10Plus',
                   'doviwithhlg' => 'DOVIWithHLG',
                   _ => null,
                 };
@@ -755,6 +773,16 @@ Future<MobileVideoSource> negotiateMobileSource(
       final video = videos.single;
       final codec = mobileHdrCodec(video);
       final kind = hdrSourceKind(video);
+      if (codec == 'prores') {
+        if (canUseProRes && kind == MobileHdrSourceKind.hdr10 &&
+            displays.contains(MobileHdrFormat.hdr10.displayType)) {
+          hdrRoutes[plan.mediaSourceId] = const MobileHdrRoute(
+            MobileHdrSourceKind.hdr10, MobileHdrFormat.hdr10, localProcessed: true,
+          );
+          softwareSources.add(plan.mediaSourceId);
+        }
+        continue;
+      }
       final p10 = canProbeP10 && mobileAv1Dolby10(kind);
       final allowedContainer = switch (codec) {
         'hevc' => canProbeHevc &&
@@ -827,7 +855,10 @@ Future<MobileVideoSource> negotiateMobileSource(
           (audio.media3 || audio.hasKnownIncompatibleAudio(plan)) &&
           (plan.directUrl?.scheme == 'https' ||
               mobileLanSessions[api]?.permits(plan.directUrl!) == true);
-      for (final output in hdrOutputOrder(kind, codec: codec)) {
+      final dolbyHdr10PlusBase = allowDolbyHdr10Plus && !processWithMpv &&
+          hasDolbyHdr10PlusBase(video, kind);
+      for (final output in hdrOutputOrder(kind, codec: codec,
+          dolbyHdr10PlusBase: dolbyHdr10PlusBase)) {
         final usesDolby = output.dolbyProfile != null;
         if (needsMedia3TrueHd && output != MobileHdrFormat.hdr10) continue;
         if (usesDolby &&

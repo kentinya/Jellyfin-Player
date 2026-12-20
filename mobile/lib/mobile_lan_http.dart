@@ -539,22 +539,22 @@ class MobileLanHttp extends http.BaseClient {
       if (trace != null) trace.upstreamStatus = response.statusCode;
       if (response.statusCode != 200 && response.statusCode != 206) {
         await response.stream.listen((_) {}).cancel();
-        reply.statusCode =
-            response.statusCode == 416 ? 416 : HttpStatus.badGateway;
+        if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
+          reply.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          final contentRange =
+              response.headers[HttpHeaders.contentRangeHeader]?.trim().toLowerCase();
+          // Media3 uses the resource length to recognize a read at EOF.
+          if (contentRange != null &&
+              RegExp(r'^bytes \*/[0-9]+$').hasMatch(contentRange)) {
+            reply.headers.set(HttpHeaders.contentRangeHeader, contentRange);
+          }
+        } else {
+          reply.statusCode = HttpStatus.badGateway;
+        }
         return;
       }
-      final type = response.headers[HttpHeaders.contentTypeHeader]
-          ?.split(';').first.trim().toLowerCase() ?? '';
       if (hls) {
-        if (response.statusCode != 200 ||
-            !const {
-              'application/vnd.apple.mpegurl',
-              'application/x-mpegurl',
-              'audio/mpegurl',
-              'audio/x-mpegurl',
-              'application/octet-stream',
-              'text/plain'
-            }.contains(type)) {
+        if (response.statusCode != HttpStatus.ok) {
           await response.stream.listen((_) {}).cancel();
           reply.statusCode = HttpStatus.unsupportedMediaType;
           return;
@@ -582,14 +582,19 @@ class MobileLanHttp extends http.BaseClient {
         reply.write(playlist);
         return;
       }
+      final type = response.headers[HttpHeaders.contentTypeHeader]
+          ?.split(';').first.trim().toLowerCase() ?? '';
+      // Let the playback engine identify media. Playlists must still enter
+      // through the HLS path so their child URLs can be validated and rewritten.
       if (image
           ? !type.startsWith('image/') || type == 'image/svg+xml'
-          : !type.startsWith('video/') &&
-              !type.startsWith('audio/') &&
-              type != 'application/octet-stream' &&
-              type != 'application/mp4' &&
-              type != 'application/x-matroska' &&
-              type != 'text/vtt') {
+          : suffix.isEmpty && const {
+              'application/vnd.apple.mpegurl',
+              'application/x-mpegurl',
+              'audio/mpegurl',
+              'audio/x-mpegurl',
+              'application/dash+xml',
+            }.contains(type)) {
         await response.stream.listen((_) {}).cancel();
         reply.statusCode = HttpStatus.unsupportedMediaType;
         return;

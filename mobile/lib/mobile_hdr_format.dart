@@ -41,7 +41,9 @@ MobileHdrFormat? mobileAv1Dolby10Base(MobileHdrSourceKind? kind) => switch (kind
 };
 
 String? mobileHdrCodec(MediaTrackInfo track) =>
-    isHevcTrack(track) ? 'hevc' : extraVideoCodec(track);
+    isHevcTrack(track) ? 'hevc'
+        : _normal(track.codec) == 'prores' ? 'prores'
+        : extraVideoCodec(track);
 
 class MobileHdrRoute {
   const MobileHdrRoute(this.source, this.output,
@@ -53,7 +55,8 @@ class MobileHdrRoute {
   /// A requested native path, not physical display readback.
   final MobileHdrFormat output;
   bool get usesMedia3 =>
-      !toneMapToSdr && (output.dolbyProfile != null || media3Hdr10Base);
+      !toneMapToSdr && (output.dolbyProfile != null || media3Hdr10Base ||
+          (baseLayer && output == MobileHdrFormat.hdr10Plus));
   bool get baseLayer =>
       !localProcessed && output.dolbyProfile == null &&
       (source == MobileHdrSourceKind.dv7 ||
@@ -113,7 +116,7 @@ bool _hlg(String value) => const {'arib-std-b67', 'hlg'}.contains(value);
 MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
   final codec = mobileHdrCodec(track);
   if (track.type != 'Video' ||
-      !const {'hevc', 'av1', 'vp9'}.contains(codec) ||
+      !const {'hevc', 'av1', 'vp9', 'prores'}.contains(codec) ||
       (track.width ?? 0) <= 0 ||
       (track.height ?? 0) <= 0 ||
       track.frameRate == null ||
@@ -131,6 +134,9 @@ MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
           track.blPresentFlag == 0 || track.rpuPresentFlag == 0 ||
           (track.elPresentFlag ?? 0) > 0) {
         return null;
+      }
+      if (range == 'doviwithhdr10plus' && bc == 1 && _pq(transfer)) {
+        return MobileHdrSourceKind.dv101;
       }
       if ((bc == 1 && const {'dovi', 'doviwithhdr10'}.contains(range) ||
                bc == null && range == 'doviwithhdr10') &&
@@ -208,6 +214,8 @@ MobileHdrSourceKind? hdrSourceKind(MediaTrackInfo track) {
     'hevc' => hevcProfile(track) == 'main 10',
     'av1' => extraVideoMode(track) == 'av1-10',
     'vp9' => extraVideoMode(track) == 'vp9-10',
+    'prores' => range == 'hdr10' && _pq(transfer) &&
+        const {'bt2020', 'bt.2020'}.contains(primaries),
     _ => false,
   };
   if (!main10) return null;
@@ -234,8 +242,18 @@ bool _hdr10Bit(MediaTrackInfo track, String primaries) =>
             hevcProfile(track) == 'main 10')) &&
     (primaries.isEmpty || const {'bt2020', 'bt.2020'}.contains(primaries));
 
+bool hasDolbyHdr10PlusBase(MediaTrackInfo track, MobileHdrSourceKind? kind) =>
+    track.hdr10PlusPresentFlag != false &&
+    switch (kind) {
+      MobileHdrSourceKind.dv7 =>
+        _normal(track.videoRangeType) == 'doviwithelhdr10plus',
+      MobileHdrSourceKind.dv81 || MobileHdrSourceKind.dv101 =>
+        _normal(track.videoRangeType) == 'doviwithhdr10plus',
+      _ => false,
+    };
+
 List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind,
-        {String? codec}) =>
+        {String? codec, bool dolbyHdr10PlusBase = false}) =>
     switch (kind) {
       // VP9 dynamic metadata needs an out-of-band path not currently wired
       // through libmpv. Its static HDR10 base is still eligible.
@@ -252,12 +270,14 @@ List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind,
           MobileHdrFormat.hlg
         ],
       MobileHdrSourceKind.hdr10 => const [MobileHdrFormat.hdr10],
-      MobileHdrSourceKind.dv7 => const [
+      MobileHdrSourceKind.dv7 => [
           MobileHdrFormat.dolby7,
+          if (dolbyHdr10PlusBase) MobileHdrFormat.hdr10Plus,
           MobileHdrFormat.hdr10
         ],
-      MobileHdrSourceKind.dv81 => const [
+      MobileHdrSourceKind.dv81 => [
           MobileHdrFormat.dolby8,
+          if (dolbyHdr10PlusBase) MobileHdrFormat.hdr10Plus,
           MobileHdrFormat.hdr10
         ],
       MobileHdrSourceKind.dv82 => const [
@@ -266,7 +286,11 @@ List<MobileHdrFormat> hdrOutputOrder(MobileHdrSourceKind? kind,
         ],
       MobileHdrSourceKind.dv5 => const [MobileHdrFormat.dolby5],
       MobileHdrSourceKind.dv100 => const [MobileHdrFormat.dolby10],
-      MobileHdrSourceKind.dv101 => const [MobileHdrFormat.dolby10, MobileHdrFormat.hdr10],
+      MobileHdrSourceKind.dv101 => [
+          MobileHdrFormat.dolby10,
+          if (dolbyHdr10PlusBase) MobileHdrFormat.hdr10Plus,
+          MobileHdrFormat.hdr10,
+        ],
       MobileHdrSourceKind.dv104 => const [MobileHdrFormat.dolby10, MobileHdrFormat.hlg],
       _ => const [],
     };

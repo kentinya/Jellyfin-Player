@@ -11,7 +11,7 @@ internal object Media3SoftwareVideo {
         "h264" to MimeTypes.VIDEO_H264, "hevc" to MimeTypes.VIDEO_H265,
         "vp8" to MimeTypes.VIDEO_VP8, "vp9" to MimeTypes.VIDEO_VP9,
         "av1" to MimeTypes.VIDEO_AV1, "mpeg2video" to MimeTypes.VIDEO_MPEG2,
-        "mpeg4" to MimeTypes.VIDEO_MP4V,
+        "mpeg4" to MimeTypes.VIDEO_MP4V, "vc1" to MimeTypes.VIDEO_VC1,
     )
 
     private fun extensionAvailable(mime: String): Boolean {

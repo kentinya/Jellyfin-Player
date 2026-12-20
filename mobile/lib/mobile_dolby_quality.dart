@@ -54,6 +54,7 @@ class MobileDolbyQuality {
     bool manualSoftware = false,
     bool preferDav1d = false,
     bool av1BaseOnly = false,
+    bool verifyInputTransfer = false,
     bool directDecode = false,
   }) async {
     if (!gpuNext && !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
@@ -131,7 +132,7 @@ class MobileDolbyQuality {
               channel.invokeMethod<bool>('pqShown')
                   .timeout(const Duration(milliseconds: 450)),
             ]);
-            final baseSignal = !av1BaseOnly ||
+            final baseSignal = !(av1BaseOnly || verifyInputTransfer) ||
                 hasBaseTransfer(input, '${state[2]}');
             final processed = gpuNext
                 ? baseSignal && acceptsProcessedFrame(dolbyProfile, '${state[0]}', '${state[1]}',

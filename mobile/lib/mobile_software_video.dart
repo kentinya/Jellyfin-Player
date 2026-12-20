@@ -25,6 +25,9 @@ class MobileSoftwareVideo {
       MobileSoftwareVideo._manual(Set.unmodifiable({...codecs, ...fallback.codecs}));
 
   final Set<String> codecs;
+  static const mpvSoftwareFallbackCodecs = {
+    'prores', 'vc1', 'wmv2', 'mpeg1video', 'theora',
+  };
   static const _channel = MethodChannel(
     'app.jellyfincinema/android_video_capabilities',
   );
@@ -34,8 +37,13 @@ class MobileSoftwareVideo {
     'vp8': {'vp8', 'libvpx'},
     'vp9': {'vp9', 'libvpx-vp9'},
     'av1': {'av1', 'libdav1d', 'libaom-av1'},
+    'mpeg1video': {'mpeg1video'},
     'mpeg2video': {'mpeg2video'},
     'mpeg4': {'mpeg4'},
+    'prores': {'prores'},
+    'vc1': {'vc1'},
+    'wmv2': {'wmv2'},
+    'theora': {'theora'},
   };
 
   static bool hasDav1d(String raw) {

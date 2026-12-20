@@ -98,6 +98,21 @@ void main() {
           cdnHits.add((request.url.toString(), request.headers['authorization'],
               request.headers['range']));
           expect(request.headers['cookie'], isNull);
+          final range = request.headers['range'];
+          if (range != 'bytes=4-6') {
+            final contentRange = switch (range) {
+              'bytes=7-' || 'bytes=8-' => 'bytes */7',
+              'bytes=9-' => 'bytes 0-6/7',
+              _ => null,
+            };
+            return http.Response(
+              'Range error',
+              HttpStatus.requestedRangeNotSatisfiable,
+              headers: {
+                if (contentRange != null) 'content-range': contentRange,
+              },
+            );
+          }
           return http.Response.bytes([4, 5, 6], 206, headers: {
             'content-type': 'video/x-matroska',
             'content-range': 'bytes 4-6/7',
@@ -139,6 +154,19 @@ void main() {
         expect(originHits.single.$1, contains('only-origin'));
         expect(originHits.single.$2, 'bytes=4-6');
         expect(cdnHits, [(signed, null, 'bytes=4-6')]);
+        for (final (range, contentRange) in [
+          ('bytes=7-', 'bytes */7'),
+          ('bytes=8-', 'bytes */7'),
+          ('bytes=9-', null),
+          ('bytes=10-', null),
+        ]) {
+          final response = await reader.get(media.url, headers: {'Range': range});
+          expect(response.statusCode, HttpStatus.requestedRangeNotSatisfiable);
+          expect(response.headers['content-range'], contentRange);
+          expect(response.bodyBytes, isEmpty);
+          expect(originHits.last.$2, range);
+          expect(cdnHits.last, (signed, null, range));
+        }
       } finally {
         reader.close();
         api.dispose();
@@ -227,7 +255,13 @@ void main() {
         request.response.write('#EXTM3U\n');
       } else {
         request.response.statusCode = HttpStatus.partialContent;
-        request.response.headers.contentType = ContentType('video', 'mp4');
+        final type = switch (path) {
+          '/jf/video.mxf' => 'application/mxf',
+          '/jf/video.rm' => 'application/vnd.rn-realmedia',
+          '/jf/audio' => 'application/x-audio-container',
+          _ => 'video/mp4',
+        };
+        request.response.headers.set(HttpHeaders.contentTypeHeader, type);
         request.response.headers
             .set(HttpHeaders.contentRangeHeader, 'bytes 4-6/7');
         request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
@@ -285,6 +319,28 @@ void main() {
       expect(received.last.$2, contains('local-only'));
       expect(received.last.$2, isNot(contains('untrusted-loopback-value')));
       expect(received.last.$3, 'bytes=4-6');
+
+      for (final (path, contentType) in [
+        ('/jf/video.mxf', 'application/mxf'),
+        ('/jf/video.rm', 'application/vnd.rn-realmedia'),
+        ('/jf/audio', 'application/x-audio-container'),
+      ]) {
+        final link = policy.relay(base.replace(path: path), api.mediaHeaders,
+            image: false);
+        final request = await reader.getUrl(link);
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=4-6');
+        final result = await request.close();
+        expect(result.statusCode, HttpStatus.partialContent);
+        expect(result.headers.value(HttpHeaders.contentTypeHeader), contentType);
+        expect(result.headers.value(HttpHeaders.contentRangeHeader),
+            'bytes 4-6/7');
+        expect(await result.expand((chunk) => chunk).toList(), [4, 5, 6]);
+        expect(received.last.$3, 'bytes=4-6');
+      }
+      final image = policy.relay(video, api.mediaHeaders, image: true);
+      final wrongImageType = await (await reader.getUrl(image)).close();
+      expect(wrongImageType.statusCode, HttpStatus.unsupportedMediaType);
+      await wrongImageType.drain<void>();
 
       for (final path in ['/redirect', '/list']) {
         final link = policy.relay(base.replace(path: path), api.mediaHeaders,
@@ -357,8 +413,7 @@ void main() {
           'fixed-session');
       switch (path) {
         case '/jf/Videos/a/master.m3u8':
-          request.response.headers.contentType =
-              ContentType('application', 'vnd.apple.mpegurl');
+          request.response.headers.contentType = ContentType('text', 'html');
           request.response.write(
               '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400\nmain.m3u8?api_key=never-export\n');
         case '/jf/Videos/a/main.m3u8':
@@ -380,11 +435,15 @@ void main() {
           request.response.headers.contentType =
               ContentType('application', 'vnd.apple.mpegurl');
           request.response.write('#EXTM3U\n#EXTINF:3,\n/other-app/file.ts\n');
+        case '/jf/Videos/a/login.m3u8':
+          request.response.headers.contentType = ContentType('text', 'html');
+          request.response.write('<html>Sign in</html>');
         case '/jf/Videos/a/init.mp4':
           request.response.headers.contentType = ContentType('video', 'mp4');
           request.response.add([0, 0, 0, 8, 102, 116, 121, 112]);
         case '/jf/Videos/a/part.ts':
-          request.response.headers.contentType = ContentType('video', 'mp2t');
+          request.response.headers.contentType =
+              ContentType('application', 'x-custom-segment');
           request.response.add([0x47, 0, 0, 0, 0, 0, 0, 0]);
         default:
           request.response.statusCode = HttpStatus.notFound;
@@ -425,9 +484,11 @@ void main() {
     expect(
         (await client.get(init)).bodyBytes, [0, 0, 0, 8, 102, 116, 121, 112]);
     expect((await client.get(segment)).bodyBytes, [0x47, 0, 0, 0, 0, 0, 0, 0]);
-    for (final name in ['malicious.m3u8', 'bad-key.m3u8', 'subvert.m3u8']) {
+    for (final name in [
+      'malicious.m3u8', 'bad-key.m3u8', 'subvert.m3u8', 'login.m3u8',
+    ]) {
       expect((await client.get(ticket(name))).statusCode, 502);
     }
-    expect(hits, hasLength(7));
+    expect(hits, hasLength(8));
   });
 }

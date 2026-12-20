@@ -153,6 +153,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   MediaTrackInfo? _explicitAudio;
   bool _dolbyVisible = false, _dolbyReady = false;
   bool _media3SoftwareVideo = false;
+  bool _media3VerifyHdr10Plus = false;
   bool _sdrPending = false, _sdrVerified = false, _sdrNetworkFailure = false;
   int _dolbyViewGeneration = 0;
   final _visibility = MobilePlaybackVisibility();
@@ -172,10 +173,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       bool pictureProcessing = false,
       bool expectServerSdr = false,
       bool serverAudioOnly = false}) async {
+    final verifyHdr10Plus = source.hdrRoute?.output == MobileHdrFormat.hdr10Plus &&
+        source.hdrRoute?.baseLayer == true;
     _dolbySurface = Completer<MethodChannel?>();
     setState(() {
       ++_dolbyViewGeneration;
       _media3SoftwareVideo = softwareVideo;
+      _media3VerifyHdr10Plus = verifyHdr10Plus;
       _dolbyVisible = true;
     });
     final channel = await _dolbySurface!.future.timeout(
@@ -196,6 +200,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         expectServerSdr: expectServerSdr,
         serverAudioOnly: serverAudioOnly,
         originalLocalTracks: _vidzerRouting && !expectServerSdr && !serverAudioOnly,
+        originalSdr: source.delivery == VideoDelivery.directPlay &&
+            !source.plan.isHdr && !sdrToHdr && !expectServerSdr && !serverAudioOnly,
         onTrackNotice: (message) {
           if (mounted && !_leaving && identical(engine, _dolby)) {
             ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -222,7 +228,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       await _openCurrentFile(source, startPaused: startPaused)
           .timeout(const Duration(seconds: 3));
       final result = await engine.waitForStartup(
-        timeout: Duration(seconds: expectServerSdr || serverAudioOnly ? 20 : 9),
+        timeout: Duration(
+            seconds: expectServerSdr || serverAudioOnly ? 20 : (verifyHdr10Plus ? 6 : 9)),
       );
       if (!mounted || _leaving) return DolbyStartup.unsupported;
       if (result != DolbyStartup.ready) return result;
@@ -949,7 +956,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         textureDecoded: _sdrVerified || _startupRecovery.decoded,
         nativeVerified: _nativeActive && !_nativeFailed,
         media3Verified: _dolbyReady && (_dolby?.dolbyDecoderConfirmed == true ||
-            _dolby?.hdr10BaseConfirmed == true),
+            _dolby?.hdr10BaseConfirmed == true || _dolby?.hdr10PlusConfirmed == true),
         recovering: _retrying ||
             _sdrPending ||
             _startupRecovery.pending ||
@@ -1424,7 +1431,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       dolbyProfile: source.hdrRoute?.output.dolbyProfile,
       hdr10Base: source.hdrRoute?.media3Hdr10Base == true,
       p7Hdr10Base: _media3P7Base && source.hdrRoute?.source == MobileHdrSourceKind.dv7 &&
+          source.hdrRoute?.output == MobileHdrFormat.hdr10 &&
           source.hdrRoute?.baseLayer == true && source.hdrRoute?.toneMapToSdr != true,
+      hdr10PlusCodec: source.hdrRoute?.output == MobileHdrFormat.hdr10Plus &&
+              source.hdrRoute?.baseLayer == true && source.plan.videoTrack != null
+          ? mobileHdrCodec(source.plan.videoTrack!) : null,
+      diagnoseVc1: source.plan.videoTrack?.codec?.trim().toLowerCase() == 'vc1',
       lanRelay: media.relay,
       play: !_background && !startPaused,
     );
@@ -1598,17 +1610,21 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           : Future.value(const MobileSoftwareVideo.disabled()),
     ).wait;
     if (!mounted || _leaving) return;
-    final originalSoftware = media3Software && !settings.sdrToHdr
+    // A software attempt may start in Media3, then fall back to libmpv.
+    // Negotiate against the union so Media3-only formats and libmpv-only
+    // containers can both reach their respective retry path.
+    final originalSoftware = media3Software
         ? availableSoftware.withFallback(vidzerSoftware)
         : availableSoftware;
-    final hasVidzerAv1Decoder =
-        (mpvSoftware ? availableSoftware : vidzerSoftware).codecs.contains('av1');
+    final mpvDecoders = mpvSoftware ? availableSoftware : vidzerSoftware;
+    final hasVidzerAv1Decoder = mpvDecoders.codecs.contains('av1');
     List<PlaybackPlan> metadata = const [];
     Future<MobileVideoSource> original({
       MobileAudioCapabilities? caps,
       String? edition,
       int? audioIndex,
       bool allowNativeDolby = true,
+      bool allowDolbyHdr10Plus = true,
       bool forceLocalP5 = false,
     }) => negotiateMobileSource(
       widget.api,
@@ -1620,11 +1636,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       allowLocalHdrToneMap: _allowSdrToneMap && !media3Software,
       allowMedia3TrueHd: (caps ?? audio).media3 && media3TrueHd,
       allowNativeDolby: allowNativeDolby && !software && !filterWithMpv && !forceLocalP5,
+      allowDolbyHdr10Plus: allowDolbyHdr10Plus && !settings.pictureProcessing,
       processWithMpv: filterWithMpv,
       allowMpvP5: _vidzerRouting && !software,
       manualSoftware: software,
       media3Software: media3Software,
       allowAv1HighSoftware: hasVidzerAv1Decoder,
+      media3SoftwareCodecs: media3Software ? availableSoftware.codecs : const {},
+      mpvSoftwareCodecs: _vidzerRouting ? mpvDecoders.codecs : const {},
       allowAllOriginalTracks: _vidzerRouting,
       mediaSourceId: edition ?? widget.decoderMediaSourceId,
       audioStreamIndex: audioIndex,
@@ -1683,6 +1702,23 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       await _openAudioOnly(source);
       return;
     }
+    if (source.hdrRoute?.output == MobileHdrFormat.hdr10Plus &&
+        source.hdrRoute?.baseLayer == true) {
+      final ready = await _startDolbyCompatibility(source);
+      if (!mounted || _leaving) return;
+      if (ready == DolbyStartup.ready) {
+        await _finishOpening(source);
+        return;
+      }
+      if (ready == DolbyStartup.network || ready == DolbyStartup.sourceRejected) {
+        throw const JellyfinApiException('HDR10+ 兼容底层无法读取原片。');
+      }
+      source = await original(edition: source.plan.mediaSourceId,
+          audioIndex: _explicitAudio?.index ?? source.plan.activeServerAudioIndex,
+          allowNativeDolby: false, allowDolbyHdr10Plus: false);
+      if (!mounted || _leaving) return;
+      _source = source;
+    }
     final dolbyProfile = source.hdrRoute?.source;
     final dolbySelected = dolbyProfile == MobileHdrSourceKind.dv5 ||
         mobileDolbyCompatibleBase(dolbyProfile) != null;
@@ -1702,10 +1738,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final p10BaseSoftware = media3Software &&
         source.hdrRoute?.localProcessed == true &&
         mobileAv1Dolby10Base(source.hdrRoute?.source) != null;
-    final useVidzerRenderer = _vidzerRouting && (!media3Software || p10BaseSoftware) &&
-        (source.hdrRoute?.localProcessed == true ||
-            (filterWithMpv && outputPath != MobileVideoOutputPath.pictureProcessingToHdr) ||
-            (!settings.pictureProcessing && source.hdrRoute?.toneMapToSdr == true));
+    final videoCodec = source.plan.videoTrack?.codec?.trim().toLowerCase();
+    final useMpvSoftware = source.softwareDecode &&
+        MobileSoftwareVideo.mpvSoftwareFallbackCodecs.contains(videoCodec) &&
+        (!media3Software || !availableSoftware.codecs.contains(videoCodec));
+    final useVidzerRenderer = _vidzerRouting &&
+        (useMpvSoftware || p10BaseSoftware || (!media3Software &&
+            (source.hdrRoute?.localProcessed == true ||
+                (filterWithMpv &&
+                    outputPath != MobileVideoOutputPath.pictureProcessingToHdr) ||
+                (!settings.pictureProcessing && source.hdrRoute?.toneMapToSdr == true))));
     final usesMedia3Audio = !mpvSoftware && !useVidzerRenderer &&
         outputPath != MobileVideoOutputPath.pictureProcessing &&
         outputPath != MobileVideoOutputPath.pictureProcessingToHdr &&
@@ -1742,7 +1784,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (useVidzerRenderer) {
       _nativeOpening = _tryDolbyQuality(source,
           gpuNext: true, applyFilters: filterWithMpv,
-          manualSoftware: mpvSoftware || p10BaseSoftware, directDecode: !filterWithMpv);
+          manualSoftware: mpvSoftware || p10BaseSoftware || useMpvSoftware,
+          directDecode: !filterWithMpv);
       final ready = await _nativeOpening!;
       if (!mounted || _leaving) return;
       if (!ready) {
@@ -1763,17 +1806,23 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       final ready = await _dolbyOpening!;
       if (!mounted || _leaving) return;
       if (ready != DolbyStartup.ready) {
+        final failure = _dolby?.terminalFailure ?? ready;
+        final decoderFailed = _dolby?.videoDecoderFailed == true;
         await _useMpvAfterDolby();
         if (!mounted || _leaving) return;
         final video = source.plan.videoTrack;
-        final tryVidzerSoftware = ready == DolbyStartup.unsupported &&
-            _vidzerRouting &&
+        final hasMpvDecoder = _vidzerRouting &&
             outputPath == MobileVideoOutputPath.directSurface &&
             video != null && vidzerSoftware.acceptsManual(video);
+        final tryVidzerSoftware = !source.plan.isHdr
+            ? mobileSdrStartupFallback(failure,
+                  videoDecoderFailed: decoderFailed,
+                  media3SoftwareAvailable: false,
+                  mpvSoftwareAvailable: hasMpvDecoder) ==
+                MobileSdrFallback.mpvSoftware
+            : failure == DolbyStartup.unsupported && hasMpvDecoder;
         if (tryVidzerSoftware) {
-          _nativeOpening = _tryDolbyQuality(source, gpuNext: true,
-              applyFilters: false, manualSoftware: true);
-          final vidzerReady = await _nativeOpening!;
+          final vidzerReady = await _tryOriginalVidzer(source, software: true);
           if (!mounted || _leaving) return;
           if (vidzerReady) {
             await _finishOpening(source);
@@ -1782,7 +1831,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           throw JellyfinApiException(
               _qualityStartupFailure ?? '两个内核都未取得软解画面。');
         }
-        throw JellyfinApiException(switch (ready) {
+        throw JellyfinApiException(switch (failure) {
           DolbyStartup.network || DolbyStartup.sourceRejected =>
             '系统软解无法读取当前片源。',
           DolbyStartup.audioUnsupported => '系统软解无法播放这条音轨。',
@@ -1908,13 +1957,24 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               ? await MobileAudioCapabilities.probe(_playback.primary)
               : audio;
           if (!mounted || _leaving) return;
-          final compatible = await _negotiateDolbyBase(source, fallbackAudio);
+          var compatible = await _negotiateDolbyBase(source, fallbackAudio,
+              allowDolbyHdr10Plus: !settings.pictureProcessing);
           if (!mounted || _leaving) return;
           if (compatible != null) {
             _source = compatible;
-            final result = await _startDolbyCompatibility(compatible);
+            var result = await _startDolbyCompatibility(compatible);
             if (!mounted || _leaving) return;
-            if (result == DolbyStartup.ready) {
+            if (result == DolbyStartup.unsupported &&
+                compatible.hdrRoute?.output == MobileHdrFormat.hdr10Plus) {
+              compatible = await _negotiateDolbyBase(source, fallbackAudio);
+              if (!mounted || _leaving) return;
+              if (compatible != null) {
+                _source = compatible;
+                result = await _startDolbyCompatibility(compatible);
+              }
+            }
+            if (!mounted || _leaving) return;
+            if (result == DolbyStartup.ready && compatible != null) {
               await _finishOpening(compatible);
               return;
             }
@@ -1925,16 +1985,58 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             _source = source;
           }
         }
-        // AV1 High is admitted for local playback, but never preselect
-        // Vidzer. After a Media3 hardware attempt fails, enter the same
-        // software retry used by the other formats.
-        if (terminal == DolbyStartup.unsupported &&
+        final ordinarySdr = !converting && !source.plan.isHdr;
+        final video = source.plan.videoTrack;
+        final hasMpvDecoder = _vidzerRouting &&
+            video != null && vidzerSoftware.acceptsManual(video);
+        MobileSdrFallback? fallback;
+        if (ordinarySdr && video != null) {
+          final media3Software = terminal == DolbyStartup.unsupported && decoderFailed
+              ? await MobileSoftwareVideo.probeMedia3()
+              : const MobileSoftwareVideo.disabled();
+          if (!mounted || _leaving) return;
+          fallback = mobileSdrStartupFallback(terminal,
+              videoDecoderFailed: decoderFailed,
+              media3SoftwareAvailable: media3Software.acceptsManual(video),
+              mpvSoftwareAvailable: hasMpvDecoder);
+          if (fallback == MobileSdrFallback.media3Software) {
+            _dolbyOpening = _tryDolby(source, strictSurface: true, softwareVideo: true);
+            final softwareReady = await _dolbyOpening!;
+            if (!mounted || _leaving) return;
+            if (softwareReady == DolbyStartup.ready) {
+              await _finishOpening(source);
+              return;
+            }
+            terminal = _dolby?.terminalFailure ?? softwareReady;
+            await _useMpvAfterDolby();
+            if (!mounted || _leaving) return;
+            // An inconclusive soft startup can still follow a confirmed hard decode failure.
+            fallback = mobileSdrStartupFallback(terminal,
+                videoDecoderFailed: true,
+                media3SoftwareAvailable: false,
+                mpvSoftwareAvailable: hasMpvDecoder);
+          }
+        }
+        final triedMpvSoftware = fallback == MobileSdrFallback.mpvSoftware;
+        if (triedMpvSoftware) {
+          final ready = await _tryOriginalVidzer(source, software: true);
+          if (!mounted || _leaving) return;
+          if (ready) {
+            await _finishOpening(source);
+            return;
+          }
+          if (_nativeNetworkFailure) {
+            throw const JellyfinApiException('libmpv 无法读取原片。');
+          }
+        }
+        if (!ordinarySdr && terminal == DolbyStartup.unsupported &&
             (decoderFailed || (!converting && hasVidzerAv1Decoder &&
-                mobileAv1HighSdr(source.plan.videoTrack))) &&
+                mobileAv1HighSdr(video))) &&
             _tryAutomaticSoftware()) {
           return;
         }
-        if (_vidzerRouting && !converting && terminal == DolbyStartup.unsupported &&
+        if (!ordinarySdr && _vidzerRouting && !converting &&
+            terminal == DolbyStartup.unsupported &&
             source.hdrRoute?.output.dolbyProfile == null &&
             await _tryOriginalVidzer(source)) {
           if (mounted && !_leaving) await _finishOpening(source);
@@ -1943,7 +2045,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         if (!mounted || _leaving) return;
         if (!converting &&
             settings.allowServerTranscode &&
-            (terminal == DolbyStartup.unsupported ||
+            (terminal == DolbyStartup.unsupported || terminal == DolbyStartup.mediaFormat ||
                 terminal == DolbyStartup.audioUnsupported)) {
           if (terminal == DolbyStartup.audioUnsupported &&
               await _openServerAudioOnly(source.plan)) {
@@ -1952,13 +2054,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           await _openServerSdr(source.plan);
           return;
         }
-        throw JellyfinApiException(switch (ready) {
+        throw JellyfinApiException(switch (terminal) {
           DolbyStartup.network || DolbyStartup.sourceRejected => '原生直出无法读取原片。',
           DolbyStartup.audioUnsupported => '系统无法播放此音轨。',
           DolbyStartup.hdrProcessingUnavailable => '未能建立 SDR 转 HDR 输出。未切回 SDR。',
           _ => converting
               ? 'SDR 转 HDR 未取得有效 HDR 首帧。未切回 SDR。'
-              : '原生直出未取得首帧。未切换到其他解码路径。',
+              : triedMpvSoftware
+                  ? _qualityStartupFailure ?? 'Media3 和 libmpv 都未取得视频首帧。'
+                  : '原生直出未取得首帧。未切换到其他解码路径。',
         });
       }
     } else {
@@ -2018,12 +2122,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     await _finishOpening(source);
   }
 
-  Future<bool> _tryOriginalVidzer(MobileVideoSource source) async {
+  Future<bool> _tryOriginalVidzer(MobileVideoSource source,
+      {bool software = false}) async {
     if (source.delivery != VideoDelivery.directPlay || !mounted || _leaving) {
       return false;
     }
     _nativeOpening = _tryDolbyQuality(source, gpuNext: true, applyFilters: false,
-        directDecode: true);
+        manualSoftware: software, directDecode: !software);
     return await _nativeOpening!;
   }
 
@@ -2069,9 +2174,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final displays = gpuNext
         ? await const AndroidHdrFormatCapabilities().displayTypes()
         : const <int>{2};
-    final displayModes = mobileProcessedDisplayModes(
-      source.hdrRoute?.source, source.plan.isHdr, displays);
     final videoTrack = source.plan.videoTrack;
+    final proResHdr10 = videoTrack?.codec?.trim().toLowerCase() == 'prores' &&
+        source.hdrRoute?.output == MobileHdrFormat.hdr10;
+    if (proResHdr10 && !displays.contains(MobileHdrFormat.hdr10.displayType)) {
+      return cannotStart('当前显示器未报告 HDR10 支持');
+    }
+    final displayModes = proResHdr10
+        ? const ['pq']
+        : mobileProcessedDisplayModes(
+            source.hdrRoute?.source, source.plan.isHdr, displays);
     var preferDav1d = false;
     if (manualSoftware && videoTrack != null &&
         MobileSoftwareVideo.codec(videoTrack) == 'av1') {
@@ -2152,6 +2264,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         manualSoftware: manualSoftware,
         preferDav1d: preferDav1d,
         av1BaseOnly: av1BaseOnly,
+        verifyInputTransfer: proResHdr10,
         directDecode: mobileVidzerUsesDirectDecode(
           source.hdrRoute?.source, requested: directDecode,
         ));
@@ -2185,7 +2298,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<MobileVideoSource?> _negotiateDolbyBase(
-      MobileVideoSource original, MobileAudioCapabilities audio) async {
+      MobileVideoSource original, MobileAudioCapabilities audio,
+      {bool allowDolbyHdr10Plus = false}) async {
     final id = original.plan.mediaSourceId;
     if (id.isEmpty) return null;
     try {
@@ -2196,8 +2310,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         useFixedOriginalProfile: true,
         audio: audio,
         allowNativeDolby: false,
+        allowDolbyHdr10Plus: allowDolbyHdr10Plus,
         allowLocalHdrToneMap: _allowSdrToneMap,
         mediaSourceId: id,
+        audioStreamIndex: _explicitAudio?.index ?? original.plan.activeServerAudioIndex,
         resumeAt: original.resume,
       );
       if (candidate.delivery != VideoDelivery.directPlay ||
@@ -2220,6 +2336,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<DolbyStartup> _startDolbyCompatibility(MobileVideoSource source) async {
     final route = source.hdrRoute;
     if (route == null || !route.baseLayer) return DolbyStartup.unsupported;
+    if (route.output == MobileHdrFormat.hdr10Plus) {
+      _dolbyOpening = _tryDolby(source, strictSurface: true);
+      final result = await _dolbyOpening!;
+      if (!mounted || _leaving) return DolbyStartup.unsupported;
+      if (result != DolbyStartup.ready) await _useMpvAfterDolby();
+      return result;
+    }
     if (route.toneMapToSdr || (!_media3P7Base && route.source == MobileHdrSourceKind.dv7)) {
       final caps = await MobileAudioCapabilities.probe(_playback.primary);
       if (!mounted || _leaving) return DolbyStartup.unsupported;
@@ -2885,6 +3008,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         '服务器请求的原因': source.deliveryReasons.join(' · '),
       if (w != null && h != null && w > 0 && h > 0) '内核解码尺寸': '$w × $h',
       ...engine.diagnostics.values,
+      if (engine.hdr10PlusConfirmed)
+        'HDR10+': '已读取解码帧动态元数据 · 非屏幕回读',
       if (sourceRange != MobileHdrDiagnostics.unknown)
         '原片动态范围（Jellyfin）': sourceRange,
       if (display != null) '当前屏幕支持的 HDR 格式': display.label,
@@ -3348,6 +3473,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                 MobileDolbySurface(
                   key: ValueKey(_dolbyViewGeneration),
                   softwareVideo: _media3SoftwareVideo,
+                  verifyHdr10Plus: _media3VerifyHdr10Plus,
                   onReady: _dolbySurfaceReady,
                 ),
                 if (!_dolbyReady) const ColoredBox(color: Colors.black),

@@ -59,6 +59,40 @@ void main() {
     expect(MobileDolbyQuality.hasNativeHandle(0), isFalse);
   });
 
+  testWidgets('HDR10 software rendering accepts a submitted PQ 4:2:2 frame',
+      (tester) async {
+    const channel = MethodChannel('prores-quality-test');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (call) async => switch (call.method) {
+        'acquireMpvPq' => 'pq',
+        'pqShown' => true,
+        _ => null,
+      },
+    );
+    final values = <String, String>{
+      'current-vo': 'libmpv',
+      'hwdec-current': 'no',
+      'video-out-params/gamma': 'pq',
+      'video-out-params/pixelformat': 'yuv422p10le',
+      'video-out-params/colormatrix': 'bt.2020-ncl',
+    };
+    final quality = MobileDolbyQuality(
+      channel: channel,
+      handle: 1,
+      read: (key) async => values[key] ?? '',
+      write: (key, value) async { values[key] = value; },
+      stop: () async {},
+      current: () => true,
+      onLost: () {},
+    );
+    expect(await quality.start(MobileHdrFormat.hdr10, const {}, () async {
+      expect(values['options/hwdec'], 'no');
+      expect(values['options/target-trc'], 'pq');
+    }, gpuNext: true, manualSoftware: true, verifyInputTransfer: true), isTrue);
+    expect(await quality.close(), isTrue);
+  });
+
   test('a non-network player error does not abort the quality first-frame check', () {
     expect(MobileDolbyQuality.abortOnPlayerError(networkFailure: false), isFalse);
     expect(MobileDolbyQuality.abortOnPlayerError(networkFailure: true), isTrue);

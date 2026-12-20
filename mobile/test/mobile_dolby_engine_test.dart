@@ -180,6 +180,39 @@ void main() {
     expect(engine.outputTransfer, 'pq');
   });
 
+  test('HDR10+ base waits for dynamic metadata from the decoder', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/original.mkv',
+        extras: {'hdr10PlusCodec': 'av1'}));
+    expect(calls.single.arguments['hdr10PlusCodec'], 'av1');
+    expect(calls.single.arguments['dvProfile'], isNull);
+    var settled = false;
+    final result = engine.waitForStartup().then((value) {
+      settled = true;
+      return value;
+    });
+    await event('state', {
+      'surfaceReady': true, 'audioReady': true, 'outputTransfer': 'pq',
+    });
+    expect(settled, isFalse);
+    await event('state', {
+      'surfaceReady': true, 'audioReady': true, 'hdr10Plus': true,
+    });
+    expect(await result, DolbyStartup.ready);
+    expect(engine.hdr10PlusConfirmed, isTrue);
+  });
+
+  test('VC-1 diagnostics are forwarded for the selected original', () async {
+    await engine.open(Media('https://example.test/vc1.mkv',
+        extras: {'diagnoseVc1': true}));
+    expect(calls.single.arguments['diagnoseVc1'], isTrue);
+    calls.clear();
+    await engine.open(Media('https://example.test/other.mkv'));
+    expect(calls.single.arguments.containsKey('diagnoseVc1'), isFalse);
+  });
+
   test('strict SurfaceView for TrueHD waits for HEVC base and PCM', () async {
     await engine.dispose();
     calls.clear();
@@ -216,6 +249,38 @@ void main() {
     await event('failure', 'network');
     expect(await engine.waitForStartup(), DolbyStartup.network);
     expect(engine.dolbyDecoderConfirmed, isFalse);
+  });
+
+  test('an original SDR parse failure can switch engines', () async {
+    await engine.dispose();
+    calls.clear();
+    engine = MobileDolbyEngine(channel, strictSurface: true, originalSdr: true);
+    await engine.open(Media('https://example.test/original.ogv'));
+    expect(calls.single.arguments['originalSdr'], isTrue);
+    await event('failure', 'mediaFormat');
+    expect(await engine.waitForStartup(), DolbyStartup.mediaFormat);
+    expect(engine.videoDecoderFailed, isFalse);
+  });
+
+  test('ordinary SDR retries the appropriate engine at each startup failure', () {
+    MobileSdrFallback? retry(DolbyStartup failure, {
+      bool decodingFailed = false, bool media3 = true, bool mpv = true,
+    }) => mobileSdrStartupFallback(failure,
+        videoDecoderFailed: decodingFailed,
+        media3SoftwareAvailable: media3,
+        mpvSoftwareAvailable: mpv);
+
+    expect(retry(DolbyStartup.unsupported, decodingFailed: true),
+        MobileSdrFallback.media3Software);
+    expect(retry(DolbyStartup.unsupported, decodingFailed: true, media3: false),
+        MobileSdrFallback.mpvSoftware);
+    expect(retry(DolbyStartup.mediaFormat), MobileSdrFallback.mpvSoftware);
+    expect(retry(DolbyStartup.mediaFormat, mpv: false), isNull);
+    expect(retry(DolbyStartup.unsupported), isNull);
+    for (final failure in [DolbyStartup.network, DolbyStartup.sourceRejected,
+      DolbyStartup.audioUnsupported]) {
+      expect(retry(failure, decodingFailed: true), isNull);
+    }
   });
 
   test('verified video must still wait for audio selection and readiness',

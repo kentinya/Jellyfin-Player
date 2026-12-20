@@ -63,12 +63,16 @@ class _Caps implements MobileVideoCapabilities {
 }
 
 class _Hdr10Output implements MobileHdrFormatCapabilities {
-  const _Hdr10Output();
+  const _Hdr10Output({this.dolby = false, this.plus = false,
+      this.plusDecoder = true});
+  final bool dolby, plus, plusDecoder;
   @override
-  Future<Set<int>> displayTypes() async => {2};
+  Future<Set<int>> displayTypes() async => {2, if (dolby) 1, if (plus) 4};
   @override
   Future<bool> supports(MobileHdrFormat format, MediaTrackInfo track) async =>
-      format == MobileHdrFormat.hdr10 && track.width == 3840;
+      track.width == 3840 && (format == MobileHdrFormat.hdr10 ||
+          (dolby && format == MobileHdrFormat.dolby10) ||
+          (plusDecoder && format == MobileHdrFormat.hdr10Plus));
 }
 
 JellyfinApi _negotiator(
@@ -218,6 +222,10 @@ void main() {
     expect(hdrOutputOrder(nativeOnly), [MobileHdrFormat.dolby10]);
     expect(mobileAv1Dolby10Base(hdrSourceKind(track(1, 'DOVI', 'smpte2084'))),
         MobileHdrFormat.hdr10);
+    expect(hdrSourceKind(track(1, 'DOVIWithHDR10Plus', 'smpte2084')),
+        MobileHdrSourceKind.dv101);
+    expect(hdrSourceKind(track(4, 'DOVIWithHDR10Plus', 'smpte2084')), isNull);
+    expect(hdrSourceKind(track(1, 'DOVIWithHDR10Plus', 'arib-std-b67')), isNull);
     expect(mobileAv1Dolby10Base(hdrSourceKind(track(null, 'DOVIWithHLG', 'arib-std-b67'))),
         MobileHdrFormat.hlg);
     expect(hdrSourceKind(track(4, 'DOVIWithHDR10', 'smpte2084')), isNull);
@@ -236,7 +244,7 @@ void main() {
         'MediaStreams': [
           {'Type': 'Video', 'Codec': 'av1', 'Profile': 'Main', 'BitDepth': 10,
             'Width': 3840, 'Height': 1920, 'AverageFrameRate': 23.976,
-            'VideoRangeType': 'DOVI',
+            'VideoRangeType': 'DOVIWithHDR10Plus',
             'ColorTransfer': 'smpte2084', 'ColorPrimaries': 'bt2020',
             'DvProfile': 10, 'DvBlSignalCompatibilityId': 1},
           {'Type': 'Audio', 'Codec': 'aac', 'Index': 2},
@@ -262,10 +270,51 @@ void main() {
     final av1 = (profile['CodecProfiles'] as List).whereType<Map>()
         .singleWhere((entry) => entry['Codec'] == 'av1');
     expect((av1['Conditions'] as List).whereType<Map>().singleWhere(
-        (entry) => entry['Property'] == 'VideoRangeType')['Value'], contains('DOVI'));
+        (entry) => entry['Property'] == 'VideoRangeType')['Value'],
+        contains('DOVIWithHDR10Plus'));
     expect(source.delivery, VideoDelivery.directPlay);
     expect(source.hdrRoute?.output, MobileHdrFormat.hdr10);
     expect(source.hdrRoute?.baseLayer, isTrue);
+  });
+  test('dual HDR originals prefer Dolby, then a supported HDR10+ base', () async {
+    for (final (profile, codec, range, compatibility) in [
+      (7, 'hevc', 'DOVIWithELHDR10Plus', 6),
+      (8, 'hevc', 'DOVIWithHDR10Plus', 1),
+      (10, 'av1', 'DOVIWithHDR10Plus', 1),
+    ]) {
+      final api = _negotiator([], (_) => [
+        {
+          'Id': 'dual-hdr',
+          'Container': 'mkv',
+          'SupportsDirectPlay': true,
+          'MediaStreams': [
+            {'Type': 'Video', 'Codec': codec,
+              'Profile': codec == 'av1' ? 'Main' : 'Main 10', 'BitDepth': 10,
+              'Width': 3840, 'Height': 2160, 'AverageFrameRate': 23.976,
+              'VideoRangeType': range, 'ColorTransfer': 'smpte2084',
+              'ColorPrimaries': 'bt2020', 'DvProfile': profile,
+              'DvBlSignalCompatibilityId': compatibility},
+          ],
+        },
+      ]);
+      addTearDown(api.dispose);
+      Future<MobileHdrRoute?> select(_Hdr10Output output) async =>
+          (await negotiateMobileSource(api, _movie,
+            useFixedOriginalProfile: true, allowDolbyHdr10Plus: true,
+            capabilities: _Caps({'main 10'}),
+            extraVideo: const _ExtraCaps({}), extendedHdr: output,
+          )).hdrRoute;
+      final preferred = await select(const _Hdr10Output(plus: true));
+      expect(preferred?.output, MobileHdrFormat.hdr10Plus);
+      expect(preferred?.usesMedia3, isTrue);
+      expect((await select(const _Hdr10Output(plus: true, plusDecoder: false)))
+          ?.output, MobileHdrFormat.hdr10);
+      expect((await select(const _Hdr10Output()))?.output, MobileHdrFormat.hdr10);
+      if (profile == 10) {
+        expect((await select(const _Hdr10Output(dolby: true, plus: true)))
+            ?.output, MobileHdrFormat.dolby10);
+      }
+    }
   });
   test('fixed original profile is identical across devices before local HEVC checks',
       () async {

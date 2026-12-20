@@ -2,6 +2,10 @@ name: Android Vidzer Preview 37
 on:
   workflow_dispatch:
     inputs:
+      production_release:
+        description: Build the signed Android 1.1.0 release with the Vidzer runtime
+        type: boolean
+        default: false
       playback_diagnostics:
         description: Include playback diagnostics in the APK
         type: boolean
@@ -10,7 +14,7 @@ permissions:
   contents: read
 env:
   FLUTTER_VERSION: '3.47.9'
-  CINEMA_SURFACE_PREVIEW: 'true'
+  CINEMA_SURFACE_PREVIEW: ${{ inputs.production_release && 'false' || 'true' }}
   CINEMA_MEDIA3_RC: 'true'
 jobs:
   android:
@@ -135,8 +139,16 @@ jobs:
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
             unset ANDROID_KEYSTORE_BASE64
           fi
+          package_id=app.jellyfincinema.jellyfin_cinema_mobile.stable
+          display_version="$version"
+          artifact_suffix=''
+          if [[ "$CINEMA_SURFACE_PREVIEW" == true ]]; then
+            package_id=app.jellyfincinema.jellyfin_cinema_mobile.surfacepreview
+            display_version="$version (Vidzer Preview 37)"
+            artifact_suffix=-Vidzer-Preview-37
+          fi
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=CINEMA_PLAYBACK_DIAGNOSTICS="$CINEMA_PLAYBACK_DIAGNOSTICS" --dart-define=APP_VERSION="$version (Vidzer Preview 37)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
+            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=CINEMA_PLAYBACK_DIAGNOSTICS="$CINEMA_PLAYBACK_DIAGNOSTICS" --dart-define=APP_VERSION="$display_version" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
               break
             fi
             if [[ "$attempt" = 3 ]] || ! grep -qiE 'status code 429|HTTP 429|Too Many Requests' "$RUNNER_TEMP/vidzer-apk-build.log"; then
@@ -148,9 +160,9 @@ jobs:
           apk=build/app/outputs/flutter-apk/app-release.apk
           python3 tool/verify-release-apk.py --sdk "$sdk" --apk "$apk" \
             --expected-sha256 "$expected" --version "$version" --version-code "$version_code" \
-            --package app.jellyfincinema.jellyfin_cinema_mobile.surfacepreview
+            --package "$package_id"
           mkdir -p build/android-release
-          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64-Vidzer-Preview-37.apk"
+          cp "$apk" "build/android-release/Jellyfin-Cinema-$version-Android-ARM64$artifact_suffix.apk"
           (cd build/android-release && sha256sum -- *.apk > SHA256SUMS-Android.txt)
       - name: Verify APK and native libraries
         env:
@@ -225,7 +237,7 @@ jobs:
           du -mh -- *.apk *-Source.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37
+          name: ${{ inputs.production_release && 'Jellyfin-Cinema-1.1.0-Android-ARM64' || 'Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37' }}
           path: |
             mobile/build/android-release/*.apk
             mobile/build/android-release/SHA256SUMS-Android.txt
@@ -234,7 +246,7 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37-Sources
+          name: ${{ inputs.production_release && 'Jellyfin-Cinema-1.1.0-Android-ARM64-Sources' || 'Jellyfin-Cinema-1.1.0-Android-ARM64-Vidzer-Preview-37-Sources' }}
           path: |
             mobile/build/android-release/*-Source.tar.gz
             mobile/build/android-release/SHA256SUMS-Sources.txt

@@ -1,6 +1,11 @@
 name: Android Vidzer Preview 37
 on:
   workflow_dispatch:
+    inputs:
+      playback_diagnostics:
+        description: Include playback diagnostics in the APK
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -79,6 +84,7 @@ jobs:
           DISPOSABLE_SIGNING: 'false'
           PRODUCTION_SIGNING_SMOKE: 'false'
           RELEASE_TAG: v1.1.0
+          CINEMA_PLAYBACK_DIAGNOSTICS: ${{ inputs.playback_diagnostics }}
           SIGNER_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -117,7 +123,7 @@ jobs:
             unset ANDROID_KEYSTORE_BASE64
           fi
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=APP_VERSION="$version (Vidzer Preview 37)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
+            if flutter build apk --release --target-platform android-arm64 --build-name="$version" --build-number="$version_code" --dart-define=CINEMA_VIDZER_ROUTING=true --dart-define=CINEMA_MEDIA3_RC=true --dart-define=CINEMA_PLAYBACK_DIAGNOSTICS="$CINEMA_PLAYBACK_DIAGNOSTICS" --dart-define=APP_VERSION="$version (Vidzer Preview 37)" 2>&1 | tee "$RUNNER_TEMP/vidzer-apk-build.log"; then
               break
             fi
             if [[ "$attempt" = 3 ]] || ! grep -qiE 'status code 429|HTTP 429|Too Many Requests' "$RUNNER_TEMP/vidzer-apk-build.log"; then

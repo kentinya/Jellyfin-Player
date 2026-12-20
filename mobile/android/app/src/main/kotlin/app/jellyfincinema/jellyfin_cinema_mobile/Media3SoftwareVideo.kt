@@ -30,8 +30,8 @@ internal object Media3SoftwareVideo {
             .filter { it.softwareOnly && !it.hardwareAccelerated }
     }.getOrDefault(emptyList())
 
-    fun inventory(): List<String> = mimes.filterValues { mime ->
-        system(mime).isNotEmpty() || extensionAvailable(mime)
+    fun inventory(systemOnly: Boolean = false): List<String> = mimes.filterValues { mime ->
+        system(mime).isNotEmpty() || (!systemOnly && extensionAvailable(mime))
     }.keys.toList()
 
     fun confirmed(mime: String?, name: String): Boolean {

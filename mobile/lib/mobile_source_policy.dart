@@ -413,6 +413,14 @@ class MobileVideoSource {
     this.softwareDecode = false,
   });
 
+  MobileVideoSource withHdrRoute(MobileHdrRoute? route) => MobileVideoSource._(
+    plan: plan, url: url, engineStart: engineStart,
+    timelineOffset: timelineOffset, resume: resume, delivery: delivery,
+    reportMethod: reportMethod, serverPath: serverPath,
+    deliveryReasons: deliveryReasons, sourceCount: sourceCount, hdrRoute: route,
+    softwareDecode: softwareDecode,
+  );
+
   final PlaybackPlan plan;
   final Uri url;
   final Duration engineStart, timelineOffset, resume;
@@ -434,6 +442,20 @@ class MobileVideoSource {
   Duration reportPosition(Duration enginePosition) =>
       timelineOffset +
       (enginePosition < Duration.zero ? Duration.zero : enginePosition);
+}
+
+/// Requests and locks the unchanged edition before selecting an engine or
+/// filtering its output formats. A rejected renderer must not change the URL.
+Future<MobileVideoSource> negotiateMobileOriginal(
+  JellyfinApi api, JellyfinItem item, {String? mediaSourceId, Duration? resumeAt}
+) async {
+  final plans = await api.negotiateSources(
+    item, directPlayOnly: true, preferLocalSubtitles: true,
+    mediaSourceId: mediaSourceId, startAt: resumeAt,
+    deviceProfile: _fixedAndroidOriginalProfile,
+  );
+  return selectMobileSource(plans, mode: MobileSourceMode.originalOnly,
+      resumeAt: resumeAt ?? item.resumeAt, allowUnroutedHdr: true);
 }
 
 class MobileOriginalUnsupported extends JellyfinApiException {
@@ -661,7 +683,9 @@ Future<MobileVideoSource> negotiateMobileSource(
       );
 
   bool localP10Software(MediaTrackInfo track) =>
-      manualSoftware && allowAv1HighSoftware && local.acceptsManual(track);
+      manualSoftware && local.acceptsManual(track) &&
+      (allowAv1HighSoftware ||
+          (media3Software && media3SoftwareCodecs.contains('av1')));
 
   Future<bool> canUseP10(MediaTrackInfo video, MobileHdrSourceKind kind) async {
     if (!processWithMpv && !manualSoftware && allowNativeDolby &&
@@ -802,12 +826,16 @@ Future<MobileVideoSource> negotiateMobileSource(
         if (base != null && (localP10Software(video) ||
             (!manualSoftware && (await extendedHdr.supports(base, video) ||
                 await extraVideo.supports(video))))) {
+          final media3Base = media3Software && !processWithMpv &&
+              media3SoftwareCodecs.contains('av1') &&
+              displays.contains(base.displayType);
+          if (manualSoftware && !media3Base && !allowAv1HighSoftware) continue;
           final output = displays.contains(base.displayType) ? base
               : displays.contains(2) ? MobileHdrFormat.hdr10
               : displays.contains(3) ? MobileHdrFormat.hlg : MobileHdrFormat.sdrBase;
           if (manualSoftware) softwareSources.add(plan.mediaSourceId);
           hdrRoutes[plan.mediaSourceId] = MobileHdrRoute(
-            kind, output, localProcessed: true,
+            kind, output, localProcessed: !media3Base,
           );
         }
         continue;
@@ -1084,6 +1112,7 @@ MobileVideoSource selectMobileSource(
   Set<String> softwareSources = const {},
   bool requireEncodedAudio = false,
   Set<String> verifiedHdrVideoCopy = const {},
+  bool allowUnroutedHdr = false,
 }) {
   MobileVideoSource? best;
   var bestRank = 99;
@@ -1109,7 +1138,7 @@ MobileVideoSource selectMobileSource(
         canUseStatic &&
         plan.supportsDirectPlay &&
         direct != null &&
-        (!plan.isHdr || hdrRoutes.containsKey(plan.mediaSourceId))) {
+        (allowUnroutedHdr || !plan.isHdr || hdrRoutes.containsKey(plan.mediaSourceId))) {
       return MobileVideoSource._(
         plan: plan,
         url: direct,

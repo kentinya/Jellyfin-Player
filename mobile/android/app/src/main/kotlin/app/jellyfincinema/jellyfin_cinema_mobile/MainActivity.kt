@@ -230,7 +230,9 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             val method = call.method
             if (method == "media3SoftwareVideoInventory") {
-                result.success(Media3SoftwareVideo.inventory())
+                result.success(Media3SoftwareVideo.inventory(
+                    systemOnly = call.argument<Boolean>("systemOnly") == true,
+                ))
                 return@setMethodCallHandler
             }
             if (method == "media3AudioInventory") {
@@ -369,6 +371,11 @@ class MainActivity : FlutterActivity() {
         profile: String, width: Int, height: Int, fps: Double, bitrate: Long?
     ): Boolean {
         val (mime, androidProfile) = when (profile) {
+            "avc-baseline" -> MediaFormat.MIMETYPE_VIDEO_AVC to MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+            "avc-main" -> MediaFormat.MIMETYPE_VIDEO_AVC to MediaCodecInfo.CodecProfileLevel.AVCProfileMain
+            "avc-high" -> MediaFormat.MIMETYPE_VIDEO_AVC to MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+            "avc-high10" -> MediaFormat.MIMETYPE_VIDEO_AVC to MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10
+            "vc1" -> "video/wvc1" to null
             "main" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
             "main 10" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
             "hevc-hdr10" -> MediaFormat.MIMETYPE_VIDEO_HEVC to MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
@@ -398,6 +405,12 @@ class MainActivity : FlutterActivity() {
                 // with the *same* PQ/BT.2020 and size/rate/bitrate query below.
                 // HDR10+ and native Dolby continue to require exact profiles.
                 val acceptedProfiles = when (profile) {
+                    "avc-baseline" -> setOf(
+                        androidProfile, MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline,
+                    )
+                    "avc-high" -> setOf(
+                        androidProfile, MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedHigh,
+                    )
                     "hevc-hdr10" -> setOf(
                         androidProfile, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
                     )

@@ -211,6 +211,35 @@ Map<String, Object?> _hdr({String range = 'HDR10', String? serverPath}) => {
     };
 
 void main() {
+  test('ordinary playback locks HDR original before checking either engine', () async {
+    final requests = <Map<String, dynamic>>[];
+    final api = _negotiator(requests, (_) => [
+      {
+        'Id': 'hdr-edition',
+        'Container': 'mkv',
+        'SupportsDirectPlay': true,
+        'MediaStreams': [
+          {'Type': 'Video', 'Codec': 'hevc', 'VideoRangeType': 'HDR10'},
+        ],
+      },
+    ]);
+    addTearDown(api.dispose);
+    final original = await negotiateMobileOriginal(api, _movie,
+        mediaSourceId: 'hdr-edition', resumeAt: const Duration(seconds: 12));
+    expect(original.delivery, VideoDelivery.directPlay);
+    expect(original.plan.isHdr, isTrue);
+    expect(original.hdrRoute, isNull);
+    expect(original.resume, const Duration(seconds: 12));
+    final output = original.withHdrRoute(const MobileHdrRoute(
+        MobileHdrSourceKind.hdr10, MobileHdrFormat.sdrBase, toneMapToSdr: true));
+    expect(identical(output.plan, original.plan), isTrue);
+    expect(output.url, original.url);
+    expect(output.engineStart, original.engineStart);
+    expect(requests.single['MediaSourceId'], 'hdr-edition');
+    expect(requests.single['EnableTranscoding'], isFalse);
+    expect(requests.single['EnableDirectStream'], isFalse);
+  });
+
   test('P10 compatible bases depend on compatibility metadata, not PQ alone', () {
     MediaTrackInfo track(int? compatibility, String range, String transfer) =>
         MediaTrackInfo(type: 'Video', codec: 'av1', profile: 'Main',

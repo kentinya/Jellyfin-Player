@@ -26,7 +26,7 @@ class MobileSoftwareVideo {
 
   final Set<String> codecs;
   static const mpvSoftwareFallbackCodecs = {
-    'prores', 'vc1', 'wmv2', 'mpeg1video', 'theora',
+    'prores', 'vc1', 'wmv2', 'mpeg1video', 'theora', 'rv20',
   };
   static const _channel = MethodChannel(
     'app.jellyfincinema/android_video_capabilities',
@@ -44,6 +44,7 @@ class MobileSoftwareVideo {
     'vc1': {'vc1'},
     'wmv2': {'wmv2'},
     'theora': {'theora'},
+    'rv20': {'rv20'},
   };
 
   static bool hasDav1d(String raw) {
@@ -96,9 +97,10 @@ class MobileSoftwareVideo {
     }
   }
 
-  static Future<MobileSoftwareVideo> probeMedia3() async {
+  static Future<MobileSoftwareVideo> probeMedia3({bool systemOnly = false}) async {
     try {
-      final values = await _channel.invokeListMethod<String>('media3SoftwareVideoInventory')
+      final values = await _channel.invokeListMethod<String>(
+          'media3SoftwareVideoInventory', {'systemOnly': systemOnly})
           .timeout(const Duration(milliseconds: 900));
       return MobileSoftwareVideo._manual(
         Set.unmodifiable((values ?? const <String>[])

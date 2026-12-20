@@ -15,7 +15,7 @@ void main() {
     expect(accepts('no', '', 'dolbyvision'), isFalse);
     expect(accepts('no', 'yuv420p10le', 'bt.2020-ncl'), isFalse);
   });
-  testWidgets('custom renderer enables the Media Kit video track before loading',
+  testWidgets('SDR Dolby base enables video and verifies a submitted SDR frame',
       (tester) async {
     const channel = MethodChannel('quality-test');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -30,6 +30,7 @@ void main() {
       'vid': 'no',
       'current-vo': 'libmpv',
       'hwdec-current': 'mediacodec-copy',
+      'video-out-params/gamma': 'bt.1886',
       'video-out-params/pixelformat': 'nv12',
     };
     final quality = MobileDolbyQuality(
@@ -44,7 +45,8 @@ void main() {
     expect(await quality.start(MobileHdrFormat.sdrBase, const {}, () async {
       expect(values['vid'], 'auto');
       expect(values['options/hwdec'], 'mediacodec-copy');
-    }, gpuNext: true, displayModes: const ['sdr']), isTrue);
+      expect(values['options/vf'], 'format=dolbyvision=no');
+    }, gpuNext: true, displayModes: const ['sdr'], dolbyBaseOnly: true), isTrue);
     expect(await quality.close(), isTrue);
     expect(values['vid'], 'no');
   });
@@ -77,6 +79,7 @@ void main() {
       'video-out-params/pixelformat': 'yuv422p10le',
       'video-out-params/colormatrix': 'bt.2020-ncl',
     };
+    final diagnostics = <String>[];
     final quality = MobileDolbyQuality(
       channel: channel,
       handle: 1,
@@ -85,11 +88,19 @@ void main() {
       stop: () async {},
       current: () => true,
       onLost: () {},
+      diagnostic: diagnostics.add,
     );
     expect(await quality.start(MobileHdrFormat.hdr10, const {}, () async {
       expect(values['options/hwdec'], 'no');
       expect(values['options/target-trc'], 'pq');
     }, gpuNext: true, manualSoftware: true, verifyInputTransfer: true), isTrue);
+    expect(diagnostics, [
+      'libmpv renderer-acquired gpuNext=true output=pq',
+      'libmpv open-command-complete software=true',
+      'libmpv video-output pixel=yuv422p10le transfer=pq',
+      'libmpv GPU first-frame submitted',
+      'libmpv startup verified',
+    ]);
     expect(await quality.close(), isTrue);
   });
 

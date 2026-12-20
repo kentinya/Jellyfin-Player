@@ -17,11 +17,12 @@ const _dolbySurfaceType = 'app.jellyfincinema/dolby_surface';
 class MobileDolbySurface extends StatelessWidget {
   const MobileDolbySurface({
     super.key, required this.onReady, this.softwareVideo = false,
-    this.verifyHdr10Plus = false,
+    this.verifyHdr10Plus = false, this.systemSoftwareOnly = false,
   });
   final ValueChanged<MethodChannel> onReady;
   final bool softwareVideo;
   final bool verifyHdr10Plus;
+  final bool systemSoftwareOnly;
 
   @override
   Widget build(BuildContext context) => PlatformViewLink(
@@ -34,6 +35,7 @@ class MobileDolbySurface extends StatelessWidget {
             creationParams: {
               'softwareVideo': softwareVideo,
               if (verifyHdr10Plus) 'verifyHdr10Plus': true,
+              if (systemSoftwareOnly) 'systemSoftwareOnly': true,
             },
             creationParamsCodec: const StandardMessageCodec(),
             onFocus: () => params.onFocusChanged(true),
@@ -95,6 +97,7 @@ class MobileDolbyEngine extends PlatformPlayer {
     this.serverAudioOnly = false,
     this.originalLocalTracks = false,
     this.originalSdr = false,
+    this.expectedTransfer,
     this.onTrackNotice,
   }) : super(configuration: const PlayerConfiguration()) {
     channel.setMethodCallHandler(_event);
@@ -105,6 +108,7 @@ class MobileDolbyEngine extends PlatformPlayer {
   final ValueChanged<String>? onTrackNotice;
   final bool originalLocalTracks;
   final bool originalSdr;
+  final String? expectedTransfer;
   final bool hdmiAudio,
       strictSurface,
       sdrToHdr,
@@ -321,6 +325,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       if (strictSurface) 'strictSurface': true,
       if (originalLocalTracks) 'originalLocalTracks': true,
       if (originalSdr) 'originalSdr': true,
+      if (expectedTransfer != null) 'expectedTransfer': expectedTransfer,
       if (expectServerSdr) 'expectServerSdr': true,
       if (serverAudioOnly) 'serverAudioOnly': true,
       if (sdrToHdr) 'sdrToHdr': true,
@@ -328,7 +333,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       'dvProfile': playable.extras?['dvProfile'],
       if (_expectHdr10Base) 'hdr10Base': true,
       if (_expectHdr10Plus) 'hdr10PlusCodec': hdr10PlusCodec,
-      if (playable.extras?['diagnoseVc1'] == true) 'diagnoseVc1': true,
+      if (playable.extras?['diagnoseVideo'] == true) 'diagnoseVideo': true,
       if (playable.extras?['p7Hdr10Base'] == true) 'p7Hdr10Base': true,
       if (playable.extras?['lanRelay'] == true) 'lanRelay': true,
       if (hdmiAudio) 'hdmiAudio': true,

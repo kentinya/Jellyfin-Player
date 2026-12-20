@@ -102,8 +102,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-decoder:$media3Version")
+    implementation("androidx.media3:media3-extractor:$media3Version")
     if (surfacePreview && System.getenv("CINEMA_MEDIA3_RC") == "true") {
-        implementation("androidx.media3:media3-extractor:$media3Version")
         implementation(fileTree("../../build/media3-extensions/jars") {
             include("*.jar")
         })

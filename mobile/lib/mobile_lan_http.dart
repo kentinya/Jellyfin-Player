@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -543,10 +544,17 @@ class MobileLanHttp extends http.BaseClient {
           reply.statusCode = HttpStatus.requestedRangeNotSatisfiable;
           final contentRange =
               response.headers[HttpHeaders.contentRangeHeader]?.trim().toLowerCase();
+          final validContentRange = contentRange != null &&
+              RegExp(r'^bytes \*/[0-9]+$').hasMatch(contentRange);
           // Media3 uses the resource length to recognize a read at EOF.
-          if (contentRange != null &&
-              RegExp(r'^bytes \*/[0-9]+$').hasMatch(contentRange)) {
+          if (validContentRange) {
             reply.headers.set(HttpHeaders.contentRangeHeader, contentRange);
+          }
+          if (const bool.fromEnvironment('CINEMA_PLAYBACK_DIAGNOSTICS')) {
+            final responseRange = validContentRange ? contentRange
+                : contentRange == null ? 'missing' : 'invalid';
+            debugPrint('CinemaPlayback: relay upstream=416 range=${range ?? "none"} '
+                'contentRange=$responseRange forwarded=$validContentRange');
           }
         } else {
           reply.statusCode = HttpStatus.badGateway;

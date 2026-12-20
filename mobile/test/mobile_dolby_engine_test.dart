@@ -204,13 +204,13 @@ void main() {
     expect(engine.hdr10PlusConfirmed, isTrue);
   });
 
-  test('VC-1 diagnostics are forwarded for the selected original', () async {
+  test('Video diagnostics are forwarded for the selected original', () async {
     await engine.open(Media('https://example.test/vc1.mkv',
-        extras: {'diagnoseVc1': true}));
-    expect(calls.single.arguments['diagnoseVc1'], isTrue);
+        extras: {'diagnoseVideo': true}));
+    expect(calls.single.arguments['diagnoseVideo'], isTrue);
     calls.clear();
     await engine.open(Media('https://example.test/other.mkv'));
-    expect(calls.single.arguments.containsKey('diagnoseVc1'), isFalse);
+    expect(calls.single.arguments.containsKey('diagnoseVideo'), isFalse);
   });
 
   test('strict SurfaceView for TrueHD waits for HEVC base and PCM', () async {

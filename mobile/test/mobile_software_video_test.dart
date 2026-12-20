@@ -23,6 +23,7 @@ const _inventory = r'''[
   {"codec":"vc1","driver":"vc1"},
   {"codec":"wmv2","driver":"wmv2"},
   {"codec":"theora","driver":"theora"},
+  {"codec":"rv20","driver":"rv20"},
   {"codec":"prores_raw","driver":"prores_raw"},
   {"codec":"vp8","driver":"vp8_mediacodec"},
   {"codec":"vvc","driver":"vvc"}
@@ -188,7 +189,7 @@ void main() {
     final caps = software();
     expect(caps.codecs, {
       'av1', 'hevc', 'h264', 'vp9', 'mpeg1video', 'mpeg2video', 'mpeg4',
-      'prores', 'vc1', 'wmv2', 'theora',
+      'prores', 'vc1', 'wmv2', 'theora', 'rv20',
     });
     expect(software(lowRam: true).codecs, caps.codecs);
     expect(software(cores: 2).codecs, caps.codecs);
@@ -247,10 +248,53 @@ void main() {
     })), isNull);
   });
 
-  test('VC-1, WMV2, MPEG-1 and Theora can use their matching mpv decoder',
+  test('P10.1 soft playback prefers Media3 when it can use the HDR10 base',
+      () async {
+    final video = {
+      ...stream(codec: 'av1', profile: 'Main', width: 3840, height: 1920,
+          range: 'DOVIWithHDR10Plus'),
+      'ColorTransfer': 'smpte2084',
+      'ColorPrimaries': 'bt2020',
+      'DvProfile': 10,
+      'DvBlSignalCompatibilityId': 1,
+    };
+    for (final (media3Av1, mpvAv1) in [
+      (true, true), (true, false), (false, true), (false, false),
+    ]) {
+      final requests = <Map<String, dynamic>>[];
+      final api = _api(video, requests);
+      addTearDown(api.dispose);
+      final attempt = negotiateMobileSource(api, _movie,
+          useFixedOriginalProfile: true,
+          capabilities: const _Hardware(),
+          extraVideo: const _Hardware(),
+          extendedHdr: const _Hdr10Display(true),
+          manualSoftware: true,
+          media3Software: true,
+          software: media3Av1 || mpvAv1
+              ? software() : const MobileSoftwareVideo.disabled(),
+          allowAv1HighSoftware: mpvAv1,
+          media3SoftwareCodecs: media3Av1 ? const {'av1'} : const {},
+          mpvSoftwareCodecs: mpvAv1 ? const {'av1'} : const {});
+      if (!media3Av1 && !mpvAv1) {
+        await expectLater(attempt, throwsA(isA<MobileOriginalUnsupported>()));
+        continue;
+      }
+      final source = await attempt;
+      expect(source.delivery, VideoDelivery.directPlay);
+      expect(source.softwareDecode, isTrue);
+      expect(source.hdrRoute?.output, MobileHdrFormat.hdr10);
+      expect(source.hdrRoute?.localProcessed, !media3Av1);
+      expect(source.hdrRoute?.baseLayer, media3Av1);
+      expect(requests.single['EnableTranscoding'], isFalse);
+    }
+  });
+
+  test('legacy video formats can use their matching mpv decoder',
       () async {
     for (final (codec, container) in [
       ('vc1', 'mkv'), ('wmv2', 'mkv'), ('mpeg1video', 'mpeg'), ('theora', 'ogg'),
+      ('rv20', 'rm'),
     ]) {
       final requests = <Map<String, dynamic>>[];
       final video = codec == 'mpeg1video'

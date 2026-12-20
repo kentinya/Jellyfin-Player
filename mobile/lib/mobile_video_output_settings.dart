@@ -1,29 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
-enum MobileVideoOutputPath { directSurface, pictureProcessing, sdrToHdr, pictureProcessingToHdr }
-
 class MobileVideoOutputSettings {
   const MobileVideoOutputSettings({
     this.pictureProcessing = false,
     this.sdrToHdr = false,
-    this.allowServerTranscode = false,
   });
 
   final bool pictureProcessing;
   final bool sdrToHdr;
-  final bool allowServerTranscode;
-
-  MobileVideoOutputPath pathFor({required bool sdrSource}) {
-    if (sdrToHdr && sdrSource) {
-      return pictureProcessing
-          ? MobileVideoOutputPath.pictureProcessingToHdr
-          : MobileVideoOutputPath.sdrToHdr;
-    }
-    return pictureProcessing
-        ? MobileVideoOutputPath.pictureProcessing
-        : MobileVideoOutputPath.directSurface;
-  }
 
   static const _store = SecureSessionStore();
   static const _key = 'mobile_video_output_v1';
@@ -32,12 +17,10 @@ class MobileVideoOutputSettings {
       MobileVideoOutputSettings(
         pictureProcessing: value?.startsWith('1') == true,
         sdrToHdr: value != null && value.length >= 2 && value[1] == '1',
-        allowServerTranscode: value?.length == 3 && value![2] == '1',
       );
 
   String encode() =>
-      '${pictureProcessing ? 1 : 0}${sdrToHdr ? 1 : 0}'
-      '${allowServerTranscode ? '1' : ''}';
+      '${pictureProcessing ? 1 : 0}${sdrToHdr ? 1 : 0}';
 
   static Future<MobileVideoOutputSettings> load() async {
     try {
@@ -70,7 +53,6 @@ class _MobileVideoOutputSettingsPageState
     extends State<MobileVideoOutputSettingsPage> {
   late bool _picture = widget.initial.pictureProcessing;
   late bool _sdrToHdr = widget.initial.sdrToHdr;
-  late bool _serverTranscode = widget.initial.allowServerTranscode;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -83,8 +65,8 @@ class _MobileVideoOutputSettingsPageState
           children: [
             const ListTile(
               leading: Icon(Icons.personal_video_outlined),
-              title: Text('默认使用 Android 原生直出'),
-              subtitle: Text('HDR 可在本机映射到 SDR；是否软解由你在播放页选择。设置在下次打开视频时生效。'),
+              title: Text('关闭画质处理时优先使用 Media3'),
+              subtitle: Text('Media3 起播失败后，使用 libmpv 重播原片一次。设置在下次打开视频时生效。'),
             ),
             const Divider(),
             SwitchListTile(
@@ -95,15 +77,9 @@ class _MobileVideoOutputSettingsPageState
             ),
             SwitchListTile(
               title: const Text('SDR 转 HDR'),
-              subtitle: const Text('仅处理硬解的 SDR 片源，需要设备支持实际 HDR 输出。'),
+              subtitle: const Text('仅转换 SDR 片源。屏幕不支持 PQ 时继续使用 SDR。'),
               value: _sdrToHdr,
               onChanged: (value) => setState(() => _sdrToHdr = value),
-            ),
-            SwitchListTile(
-              title: const Text('允许服务器转码'),
-              subtitle: const Text('原片无法在本机播放时才请求 Jellyfin 提供兼容流（包括 HDR 转 SDR）。默认关闭。'),
-              value: _serverTranscode,
-              onChanged: (value) => setState(() => _serverTranscode = value),
             ),
             const SizedBox(height: 16),
             FilledButton(
@@ -112,7 +88,6 @@ class _MobileVideoOutputSettingsPageState
                 MobileVideoOutputSettings(
                   pictureProcessing: _picture,
                   sdrToHdr: _sdrToHdr,
-                  allowServerTranscode: _serverTranscode,
                 ),
               ),
               child: const Text('保存'),

@@ -13,6 +13,37 @@ class AndroidVideoCapabilities implements MobileVideoCapabilities {
   );
   static Future<Set<String>>? _profiles;
 
+  Future<bool> supportsHardware(MediaTrackInfo video) async {
+    final codec = video.codec?.trim().toLowerCase();
+    final profile = video.profile?.trim().toLowerCase();
+    final mode = switch (codec) {
+      'hevc' || 'h265' || 'h.265' => hevcProfile(video),
+      'h264' || 'avc' || 'avc1' => switch (profile) {
+        'high 10' || 'high10' when (video.bitDepth ?? 10) <= 10 => 'avc-high10',
+        _ when (video.bitDepth ?? 8) > 8 => null,
+        'baseline' || 'constrained baseline' => 'avc-baseline',
+        'main' => 'avc-main',
+        'high' => 'avc-high',
+        _ => null,
+      },
+      'vc1' => 'vc1',
+      _ => extraVideoMode(video),
+    };
+    final width = video.width, height = video.height, fps = video.frameRate;
+    if (mode == null || width == null || width <= 0 || height == null ||
+        height <= 0 || fps == null || !fps.isFinite || fps <= 0) {
+      return false;
+    }
+    try {
+      return await _channel.invokeMethod<bool>('supportsExtraVideo', {
+        'profile': mode, 'width': width, 'height': height, 'fps': fps,
+        'bitrate': video.bitRate,
+      }).timeout(const Duration(milliseconds: 900)) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Future<Set<String>> hevcProfiles() => _profiles ??= _readProfiles();
 

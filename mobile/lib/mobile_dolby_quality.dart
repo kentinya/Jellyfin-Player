@@ -15,6 +15,7 @@ class MobileDolbyQuality {
     required this.stop,
     required this.current,
     required this.onLost,
+    this.diagnostic,
   });
 
   final MethodChannel channel;
@@ -24,6 +25,7 @@ class MobileDolbyQuality {
   final Future<void> Function() stop;
   final bool Function() current;
   final void Function() onLost;
+  final void Function(String)? diagnostic;
   final _saved = <String, String>{};
   bool _lost = false, _leaseRequested = false, _opened = false;
   Future<bool>? _close;
@@ -53,7 +55,8 @@ class MobileDolbyQuality {
     bool trustDolbyFrameMetadata = false,
     bool manualSoftware = false,
     bool preferDav1d = false,
-    bool av1BaseOnly = false,
+    bool dolbyBaseOnly = false,
+    bool discardDolbyEnhancementLayer = false,
     bool verifyInputTransfer = false,
     bool directDecode = false,
   }) async {
@@ -79,6 +82,7 @@ class MobileDolbyQuality {
           return false;
         }
         if (acquired is String && displayModes.contains(acquired)) {
+          diagnostic?.call('libmpv renderer-acquired gpuNext=$gpuNext output=$acquired');
           final hdrOutput = acquired != 'sdr';
           outputTransfer = acquired;
           final settings = {
@@ -94,8 +98,8 @@ class MobileDolbyQuality {
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
             'options/target-trc': hdrOutput ? acquired : 'srgb',
             'options/target-peak': hdrOutput ? '1000' : '100',
-            if (!gpuNext || av1BaseOnly) 'options/vf': 'format=dolbyvision=no',
-            if (gpuNext && dolbyProfile == 7) 'options/vd-lavc-dovi-fel': 'no',
+            if (!gpuNext || dolbyBaseOnly) 'options/vf': 'format=dolbyvision=no',
+            if (discardDolbyEnhancementLayer) 'options/vd-lavc-dovi-fel': 'no',
             for (final entry in pictureOptions.entries)
               'options/${entry.key}': entry.value,
             'mute': 'yes',
@@ -118,8 +122,11 @@ class MobileDolbyQuality {
           _opened = true;
           failure = '未能打开原片';
           await open();
+          diagnostic?.call('libmpv open-command-complete software=$manualSoftware');
           failure = '未收到解码状态';
           final frames = Stopwatch()..start();
+          var reportedOutput = false;
+          var reportedSubmission = false;
           while (_live && frames.elapsed < const Duration(seconds: 6)) {
             final state = await Future.wait([
               read('current-vo'),
@@ -132,7 +139,7 @@ class MobileDolbyQuality {
               channel.invokeMethod<bool>('pqShown')
                   .timeout(const Duration(milliseconds: 450)),
             ]);
-            final baseSignal = !(av1BaseOnly || verifyInputTransfer) ||
+            final baseSignal = !verifyInputTransfer ||
                 hasBaseTransfer(input, '${state[2]}');
             final processed = gpuNext
                 ? baseSignal && acceptsProcessedFrame(dolbyProfile, '${state[0]}', '${state[1]}',
@@ -147,6 +154,17 @@ class MobileDolbyQuality {
             final decoderMatches = manualSoftware
                 ? const {'', 'no'}.contains(decoder) : decoder == expected;
             final pixel = '${state[3]}'.trim();
+            if (diagnostic != null) {
+              if (!reportedOutput && pixel.isNotEmpty) {
+                reportedOutput = true;
+                diagnostic?.call('libmpv video-output pixel=${startupStateValue(pixel)} '
+                    'transfer=${startupStateValue("${state[2]}")}');
+              }
+              if (!reportedSubmission && state[5] == true) {
+                reportedSubmission = true;
+                diagnostic?.call('libmpv GPU first-frame submitted');
+              }
+            }
             final matrix = '${state[4]}'.trim().toLowerCase();
             final safeMatrix = const {
               'dolbyvision', 'bt.2020-ncl', 'bt.2020-cl', 'bt.709', 'bt.601',
@@ -159,6 +177,7 @@ class MobileDolbyQuality {
                         ? 'GPU 已提交画面，但视频帧未报告杜比色彩数据（$safeMatrix）'
                         : 'GPU 已提交画面，但片源格式未通过检查';
             if (_live && state[5] == true && processed) {
+              diagnostic?.call('libmpv startup verified');
               await write('mute', _saved['mute'] ?? 'no');
               return _live;
             }
@@ -180,6 +199,14 @@ class MobileDolbyQuality {
                   '\n解码像素 ${values[4]} · 输出像素 ${values[5]}';
               if (preferDav1d) failure += ' · 选用 dav1d';
             }
+          }
+          if (diagnostic != null && _live) {
+            final selected = startupStateValue(await read('vid'));
+            final decoder = startupStateValue(await read('video-codec'));
+            final decoded = startupStateValue(await read('video-params/pixelformat'));
+            diagnostic?.call('libmpv startup timeout selectedVideo=$selected '
+                'codec=$decoder decodedPixel=$decoded output=$reportedOutput '
+                'submitted=$reportedSubmission');
           }
           return false;
         }

@@ -663,7 +663,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final engine = player.platform;
     if (!Platform.isWindows || !_canRetrySoftware ||
         plan?.videoTrack?.codec?.toLowerCase() != 'hevc' ||
-        engine is! NativePlayer || !_currentEntry(attempt)) return false;
+        engine is! NativePlayer || !_currentEntry(attempt)) {
+      return false;
+    }
     try {
       // libmpv can finish a hardware open without a decoder error or a frame.
       // A renderer notification timeout alone is not a failed decode.

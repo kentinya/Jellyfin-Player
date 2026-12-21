@@ -77,11 +77,10 @@ class MobileDolbyQuality {
     List<String> displayModes = const ['pq'],
     bool gpuNext = false,
     bool localDolbyProcessing = false,
-    bool manualSoftware = false,
+    bool software = false,
     bool dolbyBaseOnly = false,
     MobileHdrFormat? compatibleDolbyBase,
     bool verifyInputTransfer = false,
-    bool directDecode = false,
   }) async {
     if (!gpuNext &&
         !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
@@ -146,14 +145,10 @@ class MobileDolbyQuality {
             // Media Kit initializes vid=no; our render API surface doesn't
             // attach its VideoController, which normally enables video.
             'vid': 'auto',
-            'options/hwdec': manualSoftware
-                ? 'no'
-                : directDecode
-                    ? 'mediacodec'
-                    : 'mediacodec-copy',
+            'options/hwdec': software ? 'no' : 'mediacodec-copy',
             // mpv forces video EOF if no hardware decoder is selected and
             // software fallback is disabled, even with hwdec=no.
-            'options/hwdec-software-fallback': manualSoftware ? 'yes' : 'no',
+            'options/hwdec-software-fallback': software ? 'yes' : 'no',
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
             'options/target-trc': hdrOutput ? acquired : 'srgb',
             'options/target-peak': hdrOutput ? '1000' : '100',
@@ -177,7 +172,7 @@ class MobileDolbyQuality {
             failure = 'Vidzer 无法启用视频轨';
             return failed();
           }
-          if (manualSoftware && (await read('options/hwdec')).trim() != 'no') {
+          if (software && (await read('options/hwdec')).trim() != 'no') {
             failure = 'Vidzer 未能关闭硬解';
             return failed();
           }
@@ -185,8 +180,7 @@ class MobileDolbyQuality {
           stage = 'open-source';
           failure = '未能打开原片';
           await open();
-          diagnostic
-              ?.call('libmpv open-command-complete software=$manualSoftware');
+          diagnostic?.call('libmpv open-command-complete software=$software');
           failure = '未收到解码状态';
           stage = 'first-frame-check';
           final frames = Stopwatch()..start();
@@ -235,17 +229,12 @@ class MobileDolbyQuality {
                     acceptsProcessedFrame(dolbyProfile, '${state[0]}',
                         '${state[1]}', '${state[3]}', '${state[4]}',
                         localDolbyProcessing: localDolbyProcessing,
-                        manualSoftware: manualSoftware,
-                        directDecode: directDecode)
+                        software: software)
                 : acceptsFrame(input, '${state[0]}', '${state[1]}',
                     '${state[2]}', '${state[3]}');
             final decoder = '${state[1]}'.trim();
-            final expected = manualSoftware
-                ? 'FFmpeg 软解'
-                : directDecode
-                    ? 'mediacodec'
-                    : 'mediacodec-copy';
-            final decoderMatches = manualSoftware
+            final expected = software ? 'FFmpeg 软解' : 'mediacodec-copy';
+            final decoderMatches = software
                 ? const {'', 'no'}.contains(decoder)
                 : decoder == expected;
             final pixel = '${state[3]}'.trim();
@@ -269,7 +258,7 @@ class MobileDolbyQuality {
                     compatibleDolbyBase, '${state[2]}', pixel) &&
                 acceptsProcessedFrame(
                     null, '${state[0]}', decoder, pixel, matrix,
-                    manualSoftware: manualSoftware, directDecode: directDecode);
+                    software: software);
             final firstFrame = state[5] == true &&
                 (framesBeforeBase == null ||
                     (state[6] is int && (state[6] as int) > framesBeforeBase));
@@ -372,20 +361,15 @@ class MobileDolbyQuality {
 
   static bool acceptsProcessedFrame(int? profile, String vo, String hwdec,
           String pixelFormat, String colorMatrix,
-          {bool localDolbyProcessing = false,
-          bool manualSoftware = false,
-          bool directDecode = false}) =>
+          {bool localDolbyProcessing = false, bool software = false}) =>
       vo.trim() == 'libmpv' &&
-      (manualSoftware
+      (software
           ? const {'', 'no'}.contains(hwdec.trim())
-          : hwdec.trim() ==
-              (directDecode ? 'mediacodec' : 'mediacodec-copy')) &&
+          : hwdec.trim() == 'mediacodec-copy') &&
       pixelFormat.trim().isNotEmpty &&
       (profile == null ||
           (colorMatrix.trim().toLowerCase() == 'dolbyvision' &&
-              (localDolbyProcessing ||
-                  (directDecode && pixelFormat.trim() == 'mediacodec') ||
-                  is10Bit420(pixelFormat))));
+              (localDolbyProcessing || is10Bit420(pixelFormat))));
 
   static bool hasBaseTransfer(MobileHdrFormat base, String gamma) {
     final transfer = gamma.trim().toLowerCase();

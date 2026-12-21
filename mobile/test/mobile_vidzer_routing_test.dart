@@ -18,15 +18,6 @@ void main() {
         'mediacodec-copy', 'p010le', 'bt.2020-ncl'), isFalse);
   });
 
-  test('the direct decoder verifier still rejects missing Dolby data', () {
-    bool accepts(String mode, String profile) => MobileDolbyQuality
-        .acceptsProcessedFrame(5, 'libmpv', mode, 'mediacodec', profile,
-            directDecode: true);
-    expect(accepts('mediacodec', 'dolbyvision'), isTrue);
-    expect(accepts('mediacodec-copy', 'dolbyvision'), isFalse);
-    expect(accepts('mediacodec', ''), isFalse);
-  });
-
   test('P5 and P8.1 need real Dolby frame metadata, not a fixed buffer name', () {
     bool accepts(int profile, String matrix) =>
         MobileDolbyQuality.acceptsProcessedFrame(

@@ -15,7 +15,7 @@ void main() {
           decoder,
           pixels,
           matrix,
-          manualSoftware: true,
+          software: true,
           localDolbyProcessing: true,
         );
     expect(accepts('no', 'yuv420p10le', 'dolbyvision'), isTrue);
@@ -35,7 +35,7 @@ void main() {
             'no',
             pixel,
             matrix,
-            manualSoftware: true,
+            software: true,
             localDolbyProcessing: true,
           );
       expect(accepts('yuv420p10le', 'dolbyvision'), isTrue);
@@ -147,7 +147,7 @@ void main() {
     },
         gpuNext: true,
         dolbyProfile: 7,
-        manualSoftware: true,
+        software: true,
         compatibleDolbyBase: MobileHdrFormat.hdr10).then((result) {
       completed = true;
       return result;
@@ -200,7 +200,7 @@ void main() {
           expect(values['options/hwdec'], 'no');
           expect(values['options/hwdec-software-fallback'], 'yes');
           expect(values['options/target-trc'], 'pq');
-        }, gpuNext: true, manualSoftware: true, verifyInputTransfer: true),
+        }, gpuNext: true, software: true, verifyInputTransfer: true),
         isNull);
     expect(diagnostics, [
       'libmpv renderer-acquired gpuNext=true output=pq',
@@ -258,7 +258,7 @@ void main() {
     );
     expect(
         await quality.start(MobileHdrFormat.hdr10, const {}, () async {},
-            gpuNext: true, manualSoftware: true),
+            gpuNext: true, software: true),
         isNotNull);
     expect(
         logs,

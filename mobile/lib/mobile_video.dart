@@ -1648,7 +1648,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       } else {
         issue = await _tryMpvOutput(source,
             applyFilters: applyFilters,
-            manualSoftware: software,
+            software: software,
             displays: displays,
             lanTrace: trace);
       }
@@ -1764,7 +1764,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<MobileStartupIssue?> _tryMpvOutput(MobileVideoSource source,
       {required bool applyFilters,
-      required bool manualSoftware,
+      required bool software,
       required Set<int> displays,
       required MobileLanReadTrace? lanTrace}) async {
     const left = (kind: MobileStartupFailure.pageLeft, message: '已离开播放页');
@@ -1873,7 +1873,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         displayModes: displayModes,
         localDolbyProcessing:
             route?.localProcessed == true && dolbyProfile != null,
-        manualSoftware: manualSoftware,
+        software: software,
         compatibleDolbyBase: compatibleBase,
         verifyInputTransfer: dolbyProfile == null &&
             const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}

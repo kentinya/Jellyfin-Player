@@ -1,13 +1,13 @@
 <p align="center"><img src="docs/readme/cover.svg" alt="Jellyfin Cinema · Windows / Android" width="100%"></p>
 
-<p align="center"><strong>连接自己的 Jellyfin，接着看、接着听。</strong><br>电影、剧集与音乐在同一个客户端。Windows x64 提供安装包，安卓手机和平板提供 ARM64 预览版。</p>
+<p align="center"><strong>连接自己的 Jellyfin，接着看、接着听。</strong><br>电影、剧集与音乐在同一个客户端。正式版支持 Windows x64 和 Android ARM64 手机及平板。</p>
 
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
 | 你要下载的版本 | 去哪里 |
 | :--- | :--- |
-| **正式版** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases) · 两端同步版的同一条 Release 会同时列出 Windows x64 安装包、便携包和 Android ARM64 APK。旧版 Release 只有 Windows 资产。 |
-| **Android 开发预览** | [ARM64 预览构建](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml?query=branch%3Aandroid%2Fmobile-preview) · 选成功的一次，在 Artifacts 下载（需登录 GitHub）。 |
+| **正式版** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases/latest) · 当前正式版 1.1.0 的 Assets 提供 Windows x64 安装包、便携包和已签名的 Android ARM64 APK。 |
+| **Android 开发预览** | [ARM64 预览构建](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml) · 打开带预览产物的成功运行，在 Artifacts 下载（需登录 GitHub）。 |
 
 预览包和正式 APK 可并装。正式版第一次打开需登录自己的服务器，之后同签名版本可覆盖升级；不同调试签名的预览包不一定能相互覆盖。不要为试用先卸载已有预览。
 
@@ -30,7 +30,7 @@
 
 ## 快速上手
 
-1. 在 [发布列表](https://github.com/kentinya/Jellyfin-Player/releases) 的 **Assets** 下载 Windows x64 安装版（`Setup.exe`），或下载便携版（`portable.zip`）并完整解压后运行。Android 用户可安装同一 Release 里的签名 APK；尚无正式 APK 时请按上方链接选择预览。
+1. 在 [最新正式版](https://github.com/kentinya/Jellyfin-Player/releases/latest) 的 **Assets** 下载 Windows x64 安装版（`Setup.exe`），或下载便携版（`portable.zip`）并完整解压后运行。Android 用户下载同一页面的签名 ARM64 APK。
 2. 打开应用，填写自己的 Jellyfin 服务器地址，例如 `https://jellyfin.example.com`。使用账号密码登录；服务器开启了 **快速连接**，也可以用已登录的设备确认连接码。
 3. 从首页续播，或按服务器的媒体库浏览。Jellyfin Cinema 是客户端，不提供影视或音乐内容。
 
@@ -90,7 +90,7 @@ powershell -ExecutionPolicy Bypass -File tool/verify_release.ps1
 ```
 
 - 成功后在 `dist/` 查看安装包、便携包和 `SHA256SUMS.txt`。只需要便携包且未安装 Inno Setup 时，可去掉 `-RequireInstaller`。
-- 普通 Windows CI 只构建和验证，不创建 Release。[双平台发布流程](.github/workflows/paired-release.yml) 从同一提交构建签名 APK、Windows 安装包和便携包，核对对应源码与校验值后，在同一 Release 中一起发布；测试或分发门禁未通过时不发布。
+- 普通 Windows CI 只构建和验证。[双平台发布流程](.github/workflows/paired-release.yml) 在两端发布证据齐备后，从同一提交构建签名 APK、Windows 安装包和便携包，并核验对应源码和校验值。
 - 新版 Jellyfin 的认证使用 `Authorization: MediaBrowser …`，不依赖旧式 `X-Emby-*` 认证头。仅在服务器启用了对应功能时使用快速连接。
 
 </details>
@@ -101,6 +101,6 @@ powershell -ExecutionPolicy Bypass -File tool/verify_release.ps1
 
 [播放验证矩阵](docs/rc10-playback-validation.md) · [发布检查清单](RELEASE_CHECKLIST.md) · [Windows 运行库来源](docs/windows-runtime-provenance.md) · [第三方许可声明](THIRD_PARTY_NOTICES.md)
 
-[Android 首次签名说明](docs/android-signing.md) · [Android 原生组件声明](mobile/android/ANDROID_NATIVE_NOTICES.md)
+[Android 首次签名说明](docs/android-signing.md) · [Android 原生组件声明](mobile/android/ANDROID_VIDZER_PREVIEW_NOTICES.md)
 
 项目代码采用 [GPL-3.0-only](LICENSE)。第三方组件保留各自的[许可与声明](LICENSING.md)。

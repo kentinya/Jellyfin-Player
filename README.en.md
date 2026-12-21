@@ -1,13 +1,13 @@
 <p align="center"><img src="docs/readme/cover.svg" alt="Jellyfin Cinema for Windows and Android" width="100%"></p>
 
-<p align="center"><strong>Pick up where you left off in your Jellyfin library.</strong><br>Browse movies, TV and music in one client. Windows x64 downloads and Android ARM64 previews are available.</p>
+<p align="center"><strong>Pick up where you left off in your Jellyfin library.</strong><br>Browse movies, TV and music in one client. Stable releases are available for Windows x64 and Android ARM64 phones and tablets.</p>
 
 <p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
 | Channel | Download |
 | :--- | :--- |
-| **Stable** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases). A paired release includes the Windows x64 installer and portable ZIP plus the Android ARM64 APK in the same Assets list. Older releases are Windows-only. |
-| **Android development preview** | [ARM64 preview builds](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml?query=branch%3Aandroid%2Fmobile-preview). Open a successful run and download the preview under Artifacts (sign-in required). |
+| **Stable** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases/latest). The current 1.1.0 release includes the Windows x64 installer and portable ZIP plus a signed Android ARM64 APK. |
+| **Android development preview** | [ARM64 preview builds](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml). Open a successful run with a preview artifact and download it under Artifacts (sign-in required). |
 
 The production Android app can coexist with the preview. It needs a first sign-in and upgrades with the same production certificate. Previews signed by different debug keys cannot necessarily overwrite each other; don't uninstall a working build just to test one.
 
@@ -29,7 +29,7 @@ The production Android app can coexist with the preview. It needs a first sign-i
 
 ## Getting started
 
-1. Install the Windows x64 release or fully extract its portable ZIP. On Android, install the signed ARM64 APK from the same paired release when available. To verify the download, compare the SHA-256 from PowerShell's `Get-FileHash` with `SHA256SUMS.txt` from the same release.
+1. Open the [latest stable release](https://github.com/kentinya/Jellyfin-Player/releases/latest) and install the Windows x64 package or fully extract its portable ZIP. On Android, install the signed ARM64 APK from the same page. Compare the SHA-256 with the release's `SHA256SUMS.txt` for Windows or `SHA256SUMS-Android.txt` for Android.
 2. Enter your Jellyfin server address. Sign in with your account, or approve a Quick Connect code from another signed-in device if your server has enabled it.
 3. Pick up from Continue Watching or browse your server's libraries. This client does not host or provide media.
 
@@ -57,10 +57,10 @@ The phone layout uses bottom navigation; tablets have room for a side-by-side la
 
 ## Development
 
-Flutter powers the UI. Windows playback uses libmpv; the Android preview also has a Media3 playback path. Windows requires the Flutter version pinned in CI and the Visual Studio **Desktop development with C++** workload. Building the installer also requires Inno Setup 6.
+Flutter powers the UI. Windows uses libmpv, and Android uses Vidzer libmpv and Media3. Windows requires the Flutter version pinned in CI and the Visual Studio **Desktop development with C++** workload. Building the installer also requires Inno Setup 6.
 
 [Paired release workflow](.github/workflows/paired-release.yml) · [Windows build workflow](.github/workflows/windows-build.yml) · [Android build workflow](.github/workflows/android-preview.yml) · [Changelog](CHANGELOG.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Windows runtime provenance](docs/windows-runtime-provenance.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-[Android first signing setup](docs/android-signing.md) · [Android native notices](mobile/android/ANDROID_NATIVE_NOTICES.md)
+[Android first signing setup](docs/android-signing.md) · [Android native notices](mobile/android/ANDROID_VIDZER_PREVIEW_NOTICES.md)
 
 Project code: [GPL-3.0-only](LICENSE). See [licensing and third-party notices](LICENSING.md).

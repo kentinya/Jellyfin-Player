@@ -37,4 +37,4 @@ jobs:
           ./jellyfin/jellyfin --datadir "$PWD/data" --configdir "$PWD/config" --cachedir "$PWD/cache" --logdir "$PWD/logs" --ffmpeg "$(command -v ffmpeg)" --nowebclient --published-server-url http://127.0.0.1:8096 > "$RUNNER_TEMP/jellyfin-smoke.log" 2>&1 &
           jp=$!
           trap 'kill "$jp" 2>/dev/null || true; tail -60 "$RUNNER_TEMP/jellyfin-smoke.log"' EXIT
-          python3 -u "$GITHUB_WORKSPACE/tools/ci/jellyfin_original_smoke.py"
+          python3 -u "$GITHUB_WORKSPACE/tool/ci/jellyfin_original_smoke.py"

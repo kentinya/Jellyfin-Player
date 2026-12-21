@@ -10,6 +10,7 @@ import 'package:media_kit_hdr/media_kit_hdr.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'cinema_palette.dart';
+import 'desktop_original_playback.dart';
 import 'fullscreen_controller.dart';
 import 'jellyfin_api.dart';
 import 'playback_controls.dart';
@@ -68,28 +69,21 @@ class PlaybackPage extends StatefulWidget {
 class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver {
   late final VideoPlaybackHost _host = widget.host;
   late final Player player = Player(configuration: const PlayerConfiguration(libass: true));
-  late final _videoMode = widget.item.isAudio
-      ? VideoPlaybackMode.originalPreferred : PlaybackPreferences.videoMode;
-  bool get _forceOriginal => _videoMode.directPlayOnly;
   late final _videoAudioAccess = PlaybackPreferences.videoAudioAccess;
   String? _windowsAudioRequest;
   String? _hdmiAudioRequest;
   bool _recoveringPcm = false;
-  bool _switchingServerTrack = false;
 
   late final _session = VideoPlaybackSession(
     initialItem: widget.item,
     refresh: (item) => widget.api.refreshPlaybackItem(item),
-    negotiate: (item) => widget.api.negotiateSources(item,
-      directPlayOnly: _forceOriginal, maxStreamingBitrate: _videoMode.maxStreamingBitrate),
-    directPlayOnly: _forceOriginal,
+    negotiate: (item) => negotiateDesktopOriginal(widget.api, item),
+    directPlayOnly: true,
     readPosition: () => player.state.position,
   );
   JellyfinItem get activeItem => _session.item;
   PlaybackPlan? get plan => _session.plan;
   List<PlaybackPlan> get sources => _session.sources;
-  bool get usingTranscode => _session.usingTranscode;
-  Duration get playbackOffset => _session.offset;
   bool get stopReported => _session.closed;
   late final List<JellyfinItem> playQueue = widget.queue.isNotEmpty
       ? widget.queue : [widget.item];
@@ -154,7 +148,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     );
   }
   Timer? heartbeat;
-  bool fallbackAttempted = false;
   String? openingPlaybackError;
   bool disposed = false;
   String? error;
@@ -242,7 +235,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _configurePlaybackEngine() async {
     final cache = VideoBufferProfile.request(
-      enabled: PlaybackPreferences.highBitrateVideoCache,
+      sizeMiB: PlaybackPreferences.videoCacheMiB,
       windows: Platform.isWindows,
       isAudio: widget.item.isAudio,
     );
@@ -437,7 +430,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _showPlaybackInfo() async {
     if (!ready || opening || advancing) return;
     await _sidePanel<void>(PlaybackInfoPanel(player: player, api: widget.api, plan: plan,
-      transcoding: usingTranscode, mode: _videoMode, hdrController: hdrController,
+      transcoding: false, hdrController: hdrController,
       nativeSurface: nativeSurface, windowsAudioRequest: _windowsAudioRequest,
       hdmiAudioRequest: _hdmiAudioRequest, playbackGeneration: () => _entryAttempt,
       readPerformance: Platform.isWindows ? CinemaWindow.readPlaybackMetrics : null));
@@ -474,7 +467,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     subscriptions.add(player.stream.error.listen((message) {
       if (disposed || stopReported || _host.isClosing) return;
       if (opening || rendererStarting) {
-        if ((plan?.needsDolbyVisionDecodeRecovery == true && !usingTranscode) ||
+        if (plan?.needsDolbyVisionDecodeRecovery == true ||
             _isHardwareDecodeError(message)) {
           openingPlaybackError = '播放内核未能启动视频解码。';
           if (_isHardwareDecodeError(message)) {
@@ -489,32 +482,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         return;
       }
       if (_canRetrySoftware &&
-          ((plan?.needsDolbyVisionDecodeRecovery == true && !usingTranscode) ||
+          (plan?.needsDolbyVisionDecodeRecovery == true ||
             _isHardwareDecodeError(message))) {
-        _recoverPlayback(() => _retryWithSoftware(_reportPosition(),
-          forceTranscode: usingTranscode));
-      } else if (!_forceOriginal && plan?.isDolbyVision == true && !usingTranscode && !fallbackAttempted) {
-        final failedPlan = plan!;
-        _recoverPlayback(() async {
-          if (usingTranscode || fallbackAttempted) return;
-          fallbackAttempted = true;
-          opening = true;
-          try {
-            await _fallbackDolby(failedPlan, _reportPosition());
-          } catch (_) {
-            opening = false;
-            rendererStarting = false;
-            rethrow;
-          }
-        });
-      } else if (!_forceOriginal && plan?.canFallback == true && !usingTranscode && !fallbackAttempted) {
-        _recoverPlayback(() async {
-          if (usingTranscode || fallbackAttempted) return;
-          fallbackAttempted = true;
-          await _openPlan(forceTranscode: true);
-        });
+        _recoverPlayback(() => _retryWithSoftware(_reportPosition()));
       } else if (mounted) {
-        setState(() => error = _forceOriginal ? '强制原画播放失败：$message' : message);
+        setState(() => error = '原画播放失败：$message');
       }
     }));
     subscriptions.add(player.stream.completed.listen((completed) {
@@ -616,14 +588,12 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await WidgetsBinding.instance.endOfFrame;
   }
 
-  Future<void> _retryWithSoftware(Duration position, {required bool forceTranscode,
-      bool playAfterOpen = true}) async {
+  Future<void> _retryWithSoftware(Duration position) async {
     if (disposed || stopReported || _host.isClosing ||
         !_decode.trySoftware(PlaybackPreferences.hardwareAcceleration)) {
       return;
     }
-    await _openPlan(forceTranscode: forceTranscode, resumeOverride: position,
-      playAfterOpen: playAfterOpen);
+    await _openPlan(resumeOverride: position);
   }
 
   Future<bool> _waitForDecodedVideoParams() async {
@@ -647,22 +617,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   static const _dolbyOriginalError =
-      '强制原画：当前设备无法直接渲染这个杜比视界版本，未请求服务器转码。';
-
-  Future<void> _fallbackDolby(PlaybackPlan original, Duration position) async {
-    if (_forceOriginal) throw StateError(_dolbyOriginalError);
-    final choices = await widget.api.negotiateSources(activeItem,
-      forceVideoTranscode: true, startAt: position, maxStreamingBitrate: _videoMode.maxStreamingBitrate);
-    if (disposed || stopReported || _host.isClosing) return;
-    final matching = choices.where((p) => p.mediaSourceId == original.mediaSourceId).toList();
-    if (matching.isEmpty || matching.first.transcodeUrl == null) {
-      throw StateError('当前设备无法使用杜比视界渲染，服务器未提供兼容转码');
-    }
-    if (!_session.replacePlan(original, matching.first)) return;
-    unawaited(_reporting.end(original, position: position));
-    if (disposed || stopReported || _host.isClosing) return;
-    await _openPlan(forceTranscode: true, resumeOverride: position);
-  }
+      '当前设备无法以原画渲染这个杜比视界版本。';
 
   Future<void> _start() async {
     if (opening || disposed || stopReported || _host.isClosing) return;
@@ -756,11 +711,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _openPlan({bool forceTranscode = false, Duration? resumeOverride,
-      bool playAfterOpen = true}) async {
+  Future<void> _openPlan({Duration? resumeOverride}) async {
     if (disposed || _host.isClosing) return;
     final attempt = _session.beginOpen(
-      forceTranscode: forceTranscode, resumeOverride: resumeOverride);
+      forceTranscode: false, resumeOverride: resumeOverride);
     if (attempt == null) return;
     final entryAttempt = ++_entryAttempt;
     final selection = attempt.plan;
@@ -777,10 +731,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       rendererStarting = true;
       final native = await _prepareOutput();
       if (disposed || stopReported || _host.isClosing) return;
-      if (!native && !usingTranscode && selection.isDolbyVision) {
-        fallbackAttempted = true;
-        await _fallbackDolby(selection, seekTo);
-        return;
+      if (!native && selection.isDolbyVision) {
+        throw StateError(_dolbyOriginalError);
       }
       // Native/texture output initialization may change the decoder option.
       await _applyDecoderChoice();
@@ -789,7 +741,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       // that can be discarded while the media is still loading.
       await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
         start: engineStart > Duration.zero ? engineStart : null),
-        play: !holdForEntry && playAfterOpen)
+        play: !holdForEntry)
           .timeout(const Duration(seconds: 12), onTimeout: () {
         throw const JellyfinApiException('已取得片源，但播放内核打开视频流超时。');
       });
@@ -807,25 +759,19 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
         if (output != HdrOutputStart.started) {
           // Keep the native surface for the local P7 soft-decode attempt.
-          // Detaching it first would force a server conversion on reopen.
-          if (selection.isDolbyVisionProfile7 && !usingTranscode && _canRetrySoftware) {
+          if (selection.isDolbyVisionProfile7 && _canRetrySoftware) {
             throw StateError('杜比视界 P7 原画未启动视频输出');
           }
+          if (selection.isDolbyVision) throw StateError(_dolbyOriginalError);
           await player.pause();
           await _useTexture();
           if (disposed || stopReported || _host.isClosing) return;
-          if (selection.isDolbyVision && !usingTranscode) {
-            fallbackAttempted = true;
-            await _fallbackDolby(selection, seekTo);
-          } else {
-            await _openPlan(forceTranscode: forceTranscode, resumeOverride: seekTo,
-              playAfterOpen: playAfterOpen);
-          }
+          await _openPlan(resumeOverride: seekTo);
           return;
         }
       }
       rendererStarting = false;
-      if (selection.needsDolbyVisionDecodeRecovery && !usingTranscode) {
+      if (selection.needsDolbyVisionDecodeRecovery) {
         final decoded = await _waitForDecodedVideoParams();
         if (!decoded) {
           throw StateError('${selection.videoTrack!.hdrLabel} 未输出有效视频帧');
@@ -850,11 +796,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         await _revealEntryPicture(entryAttempt, native: nativeSurface);
         if (!_currentEntry(entryAttempt)) return;
         if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
-        if (playAfterOpen) await player.play();
+        await player.play();
         if (!_currentEntry(entryAttempt)) return;
       }
       _session.markOpened();
-      final method = usingTranscode ? 'Transcode' : selection.playMethod;
       final position = seekTo > Duration.zero ? seekTo : _reportPosition();
       opening = false;
       if (mounted) {
@@ -862,7 +807,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         _revealControls();
       }
       _reporting.begin(selection, position: position,
-        paused: !player.state.playing, playMethod: method);
+        paused: !player.state.playing, playMethod: selection.playMethod);
       heartbeat ??= PlaybackReporter.heartbeat(_reportProgress);
       unawaited(_readSegments(entryAttempt));
       unawaited(_readTrickplay(entryAttempt, selection));
@@ -870,40 +815,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       rendererStarting = false;
       opening = false;
       if (disposed || stopReported || _host.isClosing) return;
-      if (_forceOriginal) {
-        if (_canRetrySoftware && (_isHardwareDecodeError(e) ||
-            (selection.needsDolbyVisionDecodeRecovery && !e.toString().contains(_dolbyOriginalError)))) {
-          await _retryWithSoftware(seekTo, forceTranscode: false);
-        } else if (mounted) {
-          final message = e.toString();
-          setState(() => error = message.contains(_dolbyOriginalError)
-            ? _dolbyOriginalError : '强制原画播放失败：$message');
-        }
-        return;
-      }
-      if (selection.needsDolbyVisionDecodeRecovery && !usingTranscode) {
-        if (_canRetrySoftware) {
-          await _retryWithSoftware(seekTo, forceTranscode: false);
-        } else if (!fallbackAttempted) {
-          fallbackAttempted = true;
-          try { await _fallbackDolby(selection, seekTo); } catch (fallbackError) {
-            if (mounted) setState(() => error = '$fallbackError');
-          }
-        } else if (mounted) {
-          setState(() => error = '$e');
-        }
-      } else if (_isHardwareDecodeError(e) && _canRetrySoftware) {
-        await _retryWithSoftware(seekTo, forceTranscode: usingTranscode, playAfterOpen: playAfterOpen);
-      } else if (!usingTranscode && selection.isDolbyVision && !fallbackAttempted) {
-        fallbackAttempted = true;
-        try { await _fallbackDolby(selection, seekTo); } catch (fallbackError) {
-          if (mounted) setState(() => error = '$fallbackError');
-        }
-      } else if (!usingTranscode && selection.canFallback && !fallbackAttempted) {
-        fallbackAttempted = true;
-        await _openPlan(forceTranscode: true, resumeOverride: seekTo);
+      final message = e.toString();
+      final dolbyOutputUnavailable = message.contains(_dolbyOriginalError);
+      if (_canRetrySoftware && (_isHardwareDecodeError(e) ||
+          (selection.needsDolbyVisionDecodeRecovery && !dolbyOutputUnavailable))) {
+        await _retryWithSoftware(seekTo);
       } else if (mounted) {
-        setState(() => error = '$e');
+        setState(() => error = dolbyOutputUnavailable
+            ? _dolbyOriginalError : '原画播放失败：$message');
       }
     }
   }
@@ -986,7 +905,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   );
 
   void _resetPlaybackRecovery() {
-    fallbackAttempted = false;
     openingPlaybackError = null;
     _decode.reset();
     if (mounted) setState(() { error = null; syncError = null; ready = false; });
@@ -1007,95 +925,24 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       open: _openPlan);
   }
 
-  Future<void> _chooseServerTrack({required bool subtitle}) async {
-    final old = plan;
-    if (old == null || !canControl || _switchingServerTrack) return;
-    final index = await _sidePanel<int>(Builder(builder: (ctx) =>
-      buildServerTrackPanel(ctx, plan: old, subtitle: subtitle)));
-    if (index == null || !mounted || !_session.usingTranscode ||
-        !identical(plan, old) || !canControl || _switchingServerTrack) {
-      return;
-    }
-    _switchingServerTrack = true;
-    try {
-      await _session.recover(() async {
-        if (!canControl || !usingTranscode || !identical(plan, old)) return;
-        final resume = _reportPosition();
-        final audio = subtitle ? old.activeServerAudioIndex : index;
-        final captions = subtitle ? index : (old.activeServerSubtitleIndex ?? -1);
-        final choices = await widget.api.negotiateSources(old.item,
-          mediaSourceId: old.mediaSourceId, audioStreamIndex: audio,
-          subtitleStreamIndex: captions, startAt: resume, serverPathOnly: true,
-          forceVideoTranscode: old.videoTranscodeRequested,
-          maxStreamingBitrate: _videoMode.maxStreamingBitrate);
-        if (!mounted || !canControl || !usingTranscode || !identical(plan, old)) return;
-        final next = choices.first;
-        if (!next.honorsServerTracks(audio: audio, subtitle: captions)) {
-          throw StateError('Jellyfin 没有返回所选轨道的播放地址');
-        }
-        String? subtitleData;
-        ExternalSubtitle? external;
-        if (captions >= 0 && !next.transcodeUrl!.queryParameters.keys.any(
-            (key) => key.toLowerCase() == 'subtitlestreamindex')) {
-          external = next.externalSubtitles.firstWhere((track) => track.index == captions);
-          subtitleData = await widget.api.downloadSubtitle(external);
-        }
-        if (!mounted || !canControl || !usingTranscode || !identical(plan, old)) return;
-        final anchor = _reportPosition();
-        final wasPlaying = player.state.playing;
-        if (!_session.replacePlan(old, next)) return;
-        unawaited(_reporting.end(old, position: anchor));
-        await _openPlan(forceTranscode: true, resumeOverride: anchor, playAfterOpen: wasPlaying);
-        if (!mounted || stopReported || !identical(plan, next)) return;
-        if (!ready) {
-          if (_session.replacePlan(next, old)) {
-            await _openPlan(forceTranscode: true, resumeOverride: anchor, playAfterOpen: wasPlaying);
-          }
-          throw StateError('新轨道未能开始播放');
-        }
-        if (!wasPlaying && player.state.playing) await player.pause();
-        if (external != null && subtitleData != null) {
-          await _setMainSubtitle(SubtitleTrack.data(subtitleData, title: external.label));
-        } else {
-          await _setMainSubtitle(captions < 0 ? SubtitleTrack.no() : SubtitleTrack.auto());
-        }
-      });
-    } catch (e) {
-      if (mounted && !stopReported) {
-        final reason = e is JellyfinApiException ? e.message : '服务器未能切换轨道';
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
-      }
-    } finally {
-      _switchingServerTrack = false;
-    }
-  }
-
   Future<void> _chooseAudioTrack() async {
-    if (usingTranscode && !activeItem.isAudio) {
-      await _chooseServerTrack(subtitle: false);
-      return;
-    }
     final available = player.state.tracks.audio.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.audio.id;
     await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackAudioPanel(ctx,
       available: available,
       selectedId: selectedId,
-      metadataPlan: usingTranscode ? null : plan,
+      metadataPlan: plan,
       onSelect: player.setAudioTrack,
     )));
   }
 
   Future<void> _chooseSubtitleTrack() async {
-    if (usingTranscode && !activeItem.isAudio) {
-      await _chooseServerTrack(subtitle: true);
-      return;
-    }
     final available = player.state.tracks.subtitle.where((t) => isRealTrack(t.id)).toList();
     final selectedId = player.state.track.subtitle.id;
     await _sidePanel<void>(Builder(builder: (ctx) => buildPlaybackSubtitlePanel(ctx,
       available: available,
       selectedId: selectedId,
-      metadataPlan: usingTranscode ? null : plan,
+      metadataPlan: plan,
       externalSubtitles: plan?.externalSubtitles ?? const [],
       onSelect: _setMainSubtitle,
       onExternal: _loadExternalSubtitle,
@@ -1103,7 +950,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   bool get _hasSecondarySubtitlePath => canControl && nativeSurface &&
-      !usingTranscode && !activeItem.isAudio && player.platform is NativePlayer;
+      !activeItem.isAudio && player.platform is NativePlayer;
 
   Future<void> _setMainSubtitle(SubtitleTrack track) async {
     final entry = _entryAttempt;
@@ -1282,7 +1129,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (engine is! NativePlayer || !_currentEntry(attempt) || !canControl) {
       return;
     }
-    final negotiated = plan?.videoDelivery(serverPath: usingTranscode);
+    final negotiated = plan?.videoDelivery(serverPath: false);
     final readings = await Future.wait(
         VideoAudioDiagnostic.properties.map((key) async {
       try {
@@ -1340,8 +1187,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _readTrickplay(int entry, PlaybackPlan selected) async {
-    if (!_currentEntry(entry) || selected.item.isAudio || usingTranscode ||
-        playbackOffset != Duration.zero) {
+    if (!_currentEntry(entry) || selected.item.isAudio) {
       return;
     }
     final preview = await widget.api.fetchTrickplay(
@@ -1354,7 +1200,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   bool get _canReadSegments => canControl && !activeItem.isAudio &&
-      !usingTranscode && playbackOffset == Duration.zero &&
       sources.length == 1 && VideoSegment.sameItem(activeItem.id, plan?.mediaSourceId);
 
   Future<void> _readSegments(int entry) async {
@@ -1389,7 +1234,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       });
 
   bool get _canReadChapters => canControl && !activeItem.isAudio &&
-      !usingTranscode && playbackOffset == Duration.zero &&
       player.state.duration > Duration.zero && player.platform is NativePlayer;
 
   Future<void> _showChapters() async {
@@ -1532,8 +1376,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           isAudio: activeItem.isAudio,
           subtitle: activeItem.subtitle,
           playMethod: ready && plan != null
-              ? plan!.videoDelivery(serverPath: usingTranscode).label : null,
-          usingTranscode: usingTranscode,
+              ? plan!.videoDelivery(serverPath: false).label : null,
+          usingTranscode: false,
           canControl: canControl,
           loadingNotice: !activeItem.isAudio && !_entryPictureShown &&
               !_returning && error == null
@@ -1553,8 +1397,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           isAudio: activeItem.isAudio,
           isEpisode: activeItem.type == 'Episode',
           fullscreen: cinemaFullscreen.value,
-          timelineKey: ValueKey('${activeItem.id}:${plan?.mediaSourceId}:$usingTranscode:$playbackOffset'),
-          timelineOffset: usingTranscode ? playbackOffset : Duration.zero,
+          timelineKey: ValueKey('${activeItem.id}:${plan?.mediaSourceId}'),
+          timelineOffset: Duration.zero,
           trickplay: _trickplayEntry == _entryAttempt ? _trickplay : null,
           position: (stream: player.stream.position, initial: player.state.position),
           duration: (stream: player.stream.duration, initial: player.state.duration),

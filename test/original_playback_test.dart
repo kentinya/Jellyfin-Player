@@ -3,13 +3,63 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/desktop_original_playback.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
-import 'package:jellyfin_universal_player/playback_preferences.dart';
 import 'package:jellyfin_universal_player/video_playback_session.dart';
 
 const movie = JellyfinItem(id: 'movie', name: 'Movie', type: 'Movie');
 
 void main() {
+  test('desktop uses the generic original profile for video and audio', () async {
+    final api = JellyfinApi(client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final profile = body['DeviceProfile'] as Map<String, dynamic>;
+      expect(body['EnableDirectPlay'], isTrue);
+      expect(body['EnableDirectStream'], isFalse);
+      expect(body['EnableTranscoding'], isFalse);
+      expect(request.url.queryParameters.containsKey('MaxStreamingBitrate'), isFalse);
+      expect(body.containsKey('MaxStreamingBitrate'), isFalse);
+      expect(profile['MaxStreamingBitrate'], isNull);
+      expect(profile['MaxStaticBitrate'], isNull);
+      expect(profile['TranscodingProfiles'], isEmpty);
+      expect(profile['CodecProfiles'], isEmpty);
+      expect(profile['DirectPlayProfiles'], [
+        {'Type': 'Video', 'Container': '', 'VideoCodec': '', 'AudioCodec': ''},
+        {'Type': 'Audio', 'Container': '', 'AudioCodec': ''},
+      ]);
+      return http.Response(jsonEncode({
+        'PlaySessionId': 'original',
+        'MediaSources': [
+          {
+            'Id': 'original-source',
+            'Container': 'mxf',
+            'Bitrate': 460000000,
+            'SupportsDirectPlay': true,
+            'TranscodingUrl': '/Videos/movie/master.m3u8',
+          },
+        ],
+      }), 200);
+    }))
+      ..restoreSession(
+        serverUrl: 'https://example.test/jf',
+        savedToken: 'token',
+        savedUserId: 'user',
+        savedUsername: 'User',
+      );
+    addTearDown(api.dispose);
+
+    final video = (await negotiateDesktopOriginal(api, movie)).single;
+    expect(video.directUrl?.path, '/jf/Videos/movie/stream');
+    expect(video.directUrl?.queryParameters,
+        {'static': 'true', 'mediaSourceId': 'original-source'});
+    expect(video.bitrate, 460000000);
+    expect(video.transcodeUrl, isNull);
+    const song = JellyfinItem(id: 'song', name: 'Song', type: 'Audio');
+    final audio = (await negotiateDesktopOriginal(api, song)).single;
+    expect(audio.directUrl?.path, '/jf/Audio/song/stream');
+    expect(audio.transcodeUrl, isNull);
+  });
+
   for (final range in ['DOVIWithEL', 'DOVIWithELHDR10Plus']) {
     test('P7.6 negotiates $range when the server blocks transcoding', () async {
       final api = JellyfinApi(client: MockClient((request) async {
@@ -134,8 +184,7 @@ void main() {
   test(
       'smooth preference caps negotiation and cannot open a high bitrate static stream',
       () async {
-    final mode = VideoPlaybackMode.smoothPreferred;
-    final cap = mode.maxStreamingBitrate!;
+    const cap = 12000000;
     var forced = false;
     var onlyUnknown = false;
     final api = JellyfinApi(client: MockClient((request) async {

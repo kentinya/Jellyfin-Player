@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'desktop_original_playback.dart';
 import 'jellyfin_api.dart';
 import 'music_playback_session.dart';
 import 'music_lyrics.dart';
@@ -16,6 +17,8 @@ class AudioSession extends ChangeNotifier implements MusicControls {
   );
   late final _session = MusicPlaybackSession(
     engine: _MediaKitMusicEngine(player),
+    negotiate: (api, item, startAt) =>
+        negotiateDesktopOriginal(api, item, startAt: startAt),
     onChange: _notifyUi,
   );
   final _subs = <StreamSubscription<dynamic>>[];

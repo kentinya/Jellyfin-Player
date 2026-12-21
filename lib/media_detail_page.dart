@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import 'cinema_palette.dart';
+import 'desktop_media_info.dart';
 import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'video_playback_route.dart';
@@ -331,7 +332,23 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(widget.item.name), backgroundColor: _bg),
+        appBar: AppBar(
+          title: Text(widget.item.name),
+          backgroundColor: _bg,
+          actions: [
+            if (widget.item.playable)
+              TextButton.icon(
+                label: const Text('媒体信息'),
+                icon: const Icon(Icons.info_outline),
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => DesktopMediaInfoDialog(
+                    api: widget.api, item: widget.item),
+                ),
+              ),
+            const SizedBox(width: 12),
+          ],
+        ),
         body: FutureBuilder<JellyfinItem>(
             future: detail,
             builder: (context, snapshot) {
@@ -386,7 +403,7 @@ class _DetailPageState extends State<DetailPage> {
                                           .videoPage(widget.api, episode))))),
                     ]);
               }
-              if (item.type == 'Movie' || item.type == 'Episode') {
+              if (item.playable && !item.isAudio) {
                 return _mediaDetail(item, snapshot.hasError);
               }
               return SingleChildScrollView(

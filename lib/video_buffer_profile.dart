@@ -2,12 +2,18 @@
 /// the cap, not how long startup is gated, and leaves the back cache untouched.
 abstract final class VideoBufferProfile {
   static const property = 'options/demuxer-max-bytes';
-  static const highBytes = 192 * 1024 * 1024;
+  static const legacyMiB = 192;
+  static const maxMiB = 1024;
+
+  static bool isValid(int? value) =>
+      value != null && value >= 1 && value <= maxMiB;
 
   static String? request({
-    required bool enabled,
+    required int? sizeMiB,
     required bool windows,
     required bool isAudio,
   }) =>
-      enabled && windows && !isAudio ? '$highBytes' : null;
+      windows && !isAudio && sizeMiB != null && isValid(sizeMiB)
+          ? '${sizeMiB * 1024 * 1024}'
+          : null;
 }

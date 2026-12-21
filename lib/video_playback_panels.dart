@@ -50,47 +50,6 @@ Widget buildPlaybackEpisodePanel(
               onSelect: (episode) => Navigator.pop(ctx, episode))),
     ]);
 
-/// Transcoding can deliver only one audio track, even when the source has
-/// several. Use Jellyfin indices here, not the demuxer's remapped track IDs.
-Widget buildServerTrackPanel(
-  BuildContext ctx, {
-  required PlaybackPlan plan,
-  required bool subtitle,
-}) {
-  final tracks = plan.tracks.where((track) =>
-      track.type == (subtitle ? 'Subtitle' : 'Audio') &&
-      track.index != null && track.index! >= 0);
-  final selected =
-      subtitle ? plan.activeServerSubtitleIndex : plan.activeServerAudioIndex;
-  return _trackSheet(ctx,
-      title: subtitle ? '字幕' : '音轨',
-      subtitle: '服务器处理 · 切换后从当前进度继续',
-      children: [
-        if (subtitle)
-          _trackOption(ctx,
-              title: '关闭字幕',
-              detail: '关闭服务器字幕',
-              icon: Icons.subtitles_off_rounded,
-              selected: selected == null || selected == -1,
-              onTap: () => Navigator.pop(ctx, -1)),
-        if (tracks.isEmpty) _trackEmpty('服务器未提供可选轨道'),
-        for (final track in tracks)
-          _trackOption(ctx,
-              title: trackName(
-                  title: track.displayTitle ?? track.title,
-                  language: track.language,
-                  fallback: '轨道 ${track.index}'),
-              detail: [
-                if (track.codec != null) track.codec!.toUpperCase(),
-                if (track.channelCount != null) '${track.channelCount} 声道',
-                if (track.isExternal == true) '外置字幕',
-              ].join(' · '),
-              icon: subtitle ? Icons.closed_caption_rounded : Icons.graphic_eq_rounded,
-              selected: selected == track.index,
-              onTap: () => Navigator.pop(ctx, track.index)),
-      ]);
-}
-
 Widget buildPlaybackAudioPanel(
   BuildContext ctx, {
   required List<AudioTrack> available,

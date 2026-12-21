@@ -2,19 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-enum VideoPlaybackMode {
-  originalPreferred('原画优先', '优先直放，必要时转码'),
-  originalOnly('强制原画', '只直放，不重封装或转码'),
-  smoothPreferred('流畅优先', '按 12 Mbps 协商，可转码');
-
-  const VideoPlaybackMode(this.label, this.description);
-
-  final String label;
-  final String description;
-
-  bool get directPlayOnly => this == originalOnly;
-  int? get maxStreamingBitrate => this == smoothPreferred ? 12000000 : null;
-}
+import 'video_buffer_profile.dart';
 
 /// Machine-local settings, independent from the signed-in Jellyfin account.
 class PlaybackPreferences {
@@ -25,12 +13,11 @@ class PlaybackPreferences {
 
   final FlutterSecureStorage storage;
   Future<void> _pending = Future<void>.value();
-  VideoPlaybackMode mode = VideoPlaybackMode.originalPreferred;
   bool hardware = true;
   bool multichannel = true;
   VideoAudioAccess access = VideoAudioAccess.shared;
   bool passthrough = false;
-  bool highBitrateCache = false;
+  int? cacheMiB;
 
   /// Load before creating a player; unreadable settings never prevent launch.
   static Future<void> restore() => _local.load();
@@ -44,12 +31,14 @@ class PlaybackPreferences {
       if (raw == null) return;
       final data = jsonDecode(raw);
       if (data is! Map<String, dynamic>) return;
-      mode = _byName(VideoPlaybackMode.values, data['mode'], mode);
       hardware = _bool(data['hardware'], hardware);
       multichannel = _bool(data['multichannel'], multichannel);
       access = _byName(VideoAudioAccess.values, data['access'], access);
       passthrough = _bool(data['passthrough'], passthrough);
-      highBitrateCache = _bool(data['highBitrateCache'], highBitrateCache);
+      final cache = data['videoCacheMiB'];
+      cacheMiB = data.containsKey('videoCacheMiB')
+          ? (cache is int && VideoBufferProfile.isValid(cache) ? cache : null)
+          : (data['highBitrateCache'] == true ? VideoBufferProfile.legacyMiB : null);
     } catch (_) {
       // Ignore unavailable secure storage and malformed older settings.
     }
@@ -58,12 +47,11 @@ class PlaybackPreferences {
   /// Serialize writes so rapid changes cannot persist an older snapshot last.
   Future<void> save() {
     final raw = jsonEncode({
-      'mode': mode.name,
       'hardware': hardware,
       'multichannel': multichannel,
       'access': access.name,
       'passthrough': passthrough,
-      'highBitrateCache': highBitrateCache,
+      'videoCacheMiB': cacheMiB,
     });
     return _pending = _pending.then((_) async {
       try {
@@ -78,13 +66,6 @@ class PlaybackPreferences {
       value is bool ? value : fallback;
   static T _byName<T extends Enum>(List<T> values, Object? name, T fallback) =>
       values.where((value) => value.name == name).firstOrNull ?? fallback;
-
-  static VideoPlaybackMode get videoMode => _local.mode;
-  static set videoMode(VideoPlaybackMode value) {
-    if (_local.mode == value) return;
-    _local.mode = value;
-    _local.save();
-  }
 
   static bool get hardwareAcceleration => _local.hardware;
   static set hardwareAcceleration(bool value) {
@@ -114,10 +95,13 @@ class PlaybackPreferences {
     _local.save();
   }
 
-  static bool get highBitrateVideoCache => _local.highBitrateCache;
-  static set highBitrateVideoCache(bool value) {
-    if (_local.highBitrateCache == value) return;
-    _local.highBitrateCache = value;
+  static int? get videoCacheMiB => _local.cacheMiB;
+  static set videoCacheMiB(int? value) {
+    if (value != null && !VideoBufferProfile.isValid(value)) {
+      throw RangeError.range(value, 1, VideoBufferProfile.maxMiB, 'videoCacheMiB');
+    }
+    if (_local.cacheMiB == value) return;
+    _local.cacheMiB = value;
     _local.save();
   }
 }

@@ -89,6 +89,54 @@ void main() {
     expect(opened, 'movie');
   });
 
+  testWidgets('media info shows the selected original version without playback',
+      (tester) async {
+    var metadataRequests = 0;
+    final api = _api((request) async {
+      if (request.url.path.endsWith('/PlaybackInfo')) {
+        expect(request.method, 'GET');
+        metadataRequests++;
+        return _json({
+          'MediaSources': [
+            {
+              'Id': 'version-1',
+              'Name': 'Master',
+              'Container': 'mxf',
+              'Bitrate': 460000000,
+              'MediaStreams': [
+                {'Type': 'Video', 'Codec': 'prores', 'Width': 3840, 'Height': 2160},
+                {'Type': 'Audio', 'Codec': 'flac', 'Channels': 6},
+              ],
+            },
+            {
+              'Id': 'version-2',
+              'Name': 'Alternative',
+              'Container': 'mkv',
+              'MediaStreams': [
+                {'Type': 'Subtitle', 'Codec': 'ass', 'Language': 'chi', 'IsExternal': true},
+              ],
+            },
+          ],
+        });
+      }
+      return _json({'Id': 'movie', 'Name': 'Test Movie', 'Type': 'Movie'});
+    });
+    await _mount(tester, api, _movie, (_, __) => fail('Media info opened a player'));
+    expect(metadataRequests, 0);
+    await tester.tap(find.text('媒体信息'));
+    await tester.pumpAndSettle();
+    expect(metadataRequests, 1);
+    expect(find.textContaining('PRORES · 3840 × 2160'), findsOneWidget);
+    expect(find.textContaining('FLAC · 6 声道'), findsOneWidget);
+    expect(find.textContaining('总码率  460.00 Mbps'), findsOneWidget);
+    await tester.tap(find.byType(DropdownButton<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('版本 2 · Alternative').last);
+    await tester.pumpAndSettle();
+    expect(find.text('ASS · 中文 · 外挂'), findsOneWidget);
+    expect(metadataRequests, 1);
+  });
+
   testWidgets(
       'series retries the episode query, then dispatches the selected season episode',
       (tester) async {

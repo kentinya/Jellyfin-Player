@@ -49,6 +49,48 @@ void main() {
     api.dispose();
   });
 
+  test('item ID search keeps the library and excludes unrelated results',
+      () async {
+    const id = '0123456789abcdef0123456789abcdef';
+    final api = JellyfinApi(deviceId: 'test', client: MockClient((request) async {
+      final query = request.url.queryParameters;
+      expect(query['Ids'], id);
+      expect(query.containsKey('SearchTerm'), isFalse);
+      expect(query['ParentId'], 'library-id');
+      expect(query['IncludeItemTypes'], 'Movie,Video');
+      expect(query['Fields']!.split(','), contains('Path'));
+      return http.Response(jsonEncode({
+        'TotalRecordCount': 2,
+        'Items': [
+          {'Id': 'other', 'Name': 'Same title', 'Type': 'Movie'},
+          {
+            'Id': id,
+            'Name': 'Same title',
+            'Type': 'Video',
+            'Path': r'D:\Media\Example.m2v',
+          },
+        ],
+      }), 200);
+    }))
+      ..restoreSession(serverUrl: 'https://example.com', savedToken: 'token',
+        savedUserId: 'u1', savedUsername: 'user');
+    addTearDown(api.dispose);
+
+    const library = JellyfinLibrary(
+      id: 'library-id', name: 'Movies', collectionType: 'movies',
+    );
+    final page = await api.searchItems(
+      'id:01234567-89AB-CDEF-0123-456789ABCDEF',
+      types: library.searchTypes,
+      parentId: library.id,
+      includeFileName: true,
+    );
+    expect(page.total, 1);
+    expect(page.items.single.id, id);
+    expect(page.items.single.fileName, 'Example.m2v');
+    expect(page.items.single.playable, isTrue);
+  });
+
   test('server error does not silently appear as empty search results', () async {
     final api = JellyfinApi(deviceId: 'test', client: MockClient((_) async => http.Response('down', 503)));
     api.restoreSession(serverUrl: 'https://example.com', savedToken: 'token',

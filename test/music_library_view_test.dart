@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 // Keep the existing Flutter Material import for SDK compatibility.
 // ignore: deprecated_member_use
@@ -9,6 +10,7 @@ import 'package:http/testing.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/library_page.dart';
 import 'package:jellyfin_universal_player/music_library_view.dart';
+import 'package:jellyfin_universal_player/playback_preferences.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
 class _SavedLogin implements SessionStore {
@@ -150,8 +152,30 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('设置与服务器'));
     await tester.pumpAndSettle();
-    expect(find.text('播放策略'), findsOneWidget);
+    expect(find.text('播放策略'), findsNothing);
     expect(find.text('硬件解码'), findsOneWidget);
+    if (Platform.isWindows) {
+      final original = PlaybackPreferences.videoCacheMiB;
+      addTearDown(() {
+        PlaybackPreferences.videoCacheMiB = original;
+      });
+      await tester.tap(find.text('高码率缓存'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), '1025');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('请输入 1–1024 的整数'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField), '1024');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(PlaybackPreferences.videoCacheMiB, 1024);
+      expect(find.text('1024 MiB'), findsOneWidget);
+      await tester.tap(find.text('高码率缓存'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('恢复默认'));
+      await tester.pumpAndSettle();
+      expect(PlaybackPreferences.videoCacheMiB, isNull);
+    }
     expect(tester.takeException(), isNull);
   });
 
@@ -330,6 +354,55 @@ void main() {
       expect(find.text('Details series-2'), findsOneWidget);
     },
   );
+
+  testWidgets('search distinguishes same-title tracks by source file', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    String? selectedId;
+    final api = JellyfinApi(client: MockClient((request) async {
+      if (request.url.path.endsWith('/UserViews')) return _views();
+      final query = request.url.queryParameters;
+      if (query['SearchTerm'] != 'Same title') return _page([], 0);
+      expect(query['IncludeItemTypes']!.split(','), contains('Video'));
+      expect(query['Fields']!.split(','), contains('Path'));
+      return _page([
+        {
+          ..._item('track-1', 'Same title', 'Audio'),
+          'Path': '/music/Sample.flac',
+        },
+        {
+          ..._item('track-2', 'Same title', 'Audio'),
+          'Path': '/music/Sample.opus',
+        },
+      ], 2);
+    }));
+    addTearDown(api.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: LibraryPage(
+        api: api,
+        sessionStore: _SavedLogin(),
+        openMediaDetails: (_, item) => const SizedBox.shrink(),
+        openVideo: (_, item) => const SizedBox.shrink(),
+        playMusic: (_, item, queue) => selectedId = item.id,
+        stopMusic: () async {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Same title');
+    await tester.pump();
+    expect(find.text('服务器上没有匹配的媒体'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate((widget) => widget is Text && widget.data == 'Same title'),
+      findsNWidgets(2),
+    );
+    expect(find.text('Sample.flac'), findsOneWidget);
+    await tester.tap(find.text('Sample.opus'));
+    expect(selectedId, 'track-2');
+  });
 
   testWidgets('music errors stay visible, retry works, and pages append', (
     tester,

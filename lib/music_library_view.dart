@@ -301,17 +301,25 @@ class MusicTrackRow extends StatelessWidget {
     required this.item,
     required this.onTap,
     this.number,
+    this.showFileName = false,
   });
   final JellyfinApi api;
   final JellyfinItem item;
   final VoidCallback onTap;
   final int? number;
+  final bool showFileName;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final seconds = (item.runTimeTicks ?? 0) ~/ 10000000;
+    final credits = [
+      if (item.artist?.isNotEmpty == true) item.artist!,
+      if (item.album?.isNotEmpty == true) item.album!,
+    ].join(' · ');
+    final fileName = showFileName && item.isAudio ? item.fileName : null;
     return ListTile(
+      isThreeLine: fileName != null && credits.isNotEmpty,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       leading: SizedBox(
         width: number == null ? 46 : 75,
@@ -329,14 +337,16 @@ class MusicTrackRow extends StatelessWidget {
         ),
       ),
       title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(
-        [
-          if (item.artist?.isNotEmpty == true) item.artist!,
-          if (item.album?.isNotEmpty == true) item.album!,
-        ].join(' · '),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
+      subtitle: fileName == null
+          ? Text(credits, maxLines: 1, overflow: TextOverflow.ellipsis)
+          : Tooltip(
+              message: fileName,
+              child: Text(
+                [if (credits.isNotEmpty) credits, fileName].join('\n'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

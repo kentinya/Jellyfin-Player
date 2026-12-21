@@ -13,6 +13,7 @@ import 'quick_connect_dialog.dart';
 import 'session_store.dart';
 import 'screen_library_view.dart';
 import 'screen_library_data.dart';
+import 'video_buffer_profile.dart';
 import 'video_playback_route.dart';
 
 typedef LibraryRoute = Widget Function(JellyfinApi api, JellyfinItem item);
@@ -362,8 +363,8 @@ class _LibraryPageState extends State<LibraryPage> {
 
   void _searchChanged(String value) {
     _clearSearch();
-    setState(() {});
-    if (value.trim().isEmpty) return;
+    setState(() => searching = value.trim().isNotEmpty);
+    if (!searching) return;
     final version = _searchVersion;
     _searchDebounce = Timer(const Duration(milliseconds: 350), () {
       unawaited(_fetchSearchPage(version: version, reset: true));
@@ -391,8 +392,9 @@ class _LibraryPageState extends State<LibraryPage> {
       final page = await api.searchItems(
         term,
         startIndex: offset,
-        types: _currentLibrary?.searchTypes ?? 'Movie,Series,MusicAlbum,Audio',
+        types: _currentLibrary?.searchTypes ?? JellyfinLibrary.allSearchTypes,
         parentId: _currentLibrary?.id,
+        includeFileName: true,
       );
       if (!mounted || version != _searchVersion) return;
       setState(() {
@@ -717,6 +719,7 @@ class _LibraryPageState extends State<LibraryPage> {
                                     child: MusicTrackRow(
                                       api: api,
                                       item: item,
+                                      showFileName: true,
                                       onTap: () => openItem(item),
                                     ),
                                   ),
@@ -800,7 +803,59 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
+  Future<void> _editVideoCache() async {
+    final form = GlobalKey<FormState>();
+    var size = PlaybackPreferences.videoCacheMiB;
+    final result = await showDialog<int>(
+      context: context,
+      builder: (dialog) {
+        void save() {
+          if (!form.currentState!.validate()) return;
+          form.currentState!.save();
+          Navigator.pop(dialog, size);
+        }
+
+        return AlertDialog(
+          title: const Text('高码率缓存'),
+          content: Form(
+            key: form,
+            child: TextFormField(
+              initialValue: size?.toString(),
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: '预读缓存上限（MiB）',
+                helperText: '1–1024 MiB，下次打开视频生效',
+              ),
+              validator: (value) =>
+                  VideoBufferProfile.isValid(int.tryParse(value ?? ''))
+                      ? null
+                      : '请输入 1–1024 的整数',
+              onSaved: (value) => size = int.tryParse(value ?? ''),
+              onFieldSubmitted: (_) => save(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, 0),
+              child: const Text('恢复默认'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(onPressed: save, child: const Text('保存')),
+          ],
+        );
+      },
+    );
+    if (!mounted || result == null) return;
+    setState(() => PlaybackPreferences.videoCacheMiB = result == 0 ? null : result);
+  }
+
   Widget _librarySettings(BuildContext context) {
+    final cache = PlaybackPreferences.videoCacheMiB;
     return SizedBox(
       width: 264,
       child: Container(
@@ -833,34 +888,6 @@ class _LibraryPageState extends State<LibraryPage> {
                     ),
                   ],
                 ),
-              ),
-              PopupMenuButton<VideoPlaybackMode>(
-                tooltip: '播放策略：${PlaybackPreferences.videoMode.label}',
-                initialValue: PlaybackPreferences.videoMode,
-                child: ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                  title: Text(
-                    PlaybackPreferences.videoMode.label,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  subtitle: const Text('播放策略', style: TextStyle(fontSize: 10)),
-                  trailing: const Icon(Icons.expand_more_rounded),
-                ),
-                onSelected: (mode) =>
-                    setState(() => PlaybackPreferences.videoMode = mode),
-                itemBuilder: (_) => [
-                  for (final mode in VideoPlaybackMode.values)
-                    PopupMenuItem(
-                      value: mode,
-                      child: ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(mode.label),
-                        subtitle: Text(mode.description),
-                      ),
-                    ),
-                ],
               ),
               if (Platform.isWindows)
                 PopupMenuButton<VideoAudioMenuAction>(
@@ -922,40 +949,16 @@ class _LibraryPageState extends State<LibraryPage> {
                   ],
                 ),
               if (Platform.isWindows)
-                PopupMenuButton<bool>(
-                  tooltip: '视频缓存',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                    title: const Text('视频缓存', style: TextStyle(fontSize: 13)),
-                    subtitle: Text(
-                      PlaybackPreferences.highBitrateVideoCache
-                          ? '高码率缓存'
-                          : '默认缓存',
-                      style: const TextStyle(fontSize: 10),
-                    ),
-                    trailing: const Icon(Icons.expand_more_rounded),
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  title: const Text('高码率缓存', style: TextStyle(fontSize: 13)),
+                  subtitle: Text(
+                    cache == null ? '默认缓存' : '$cache MiB',
+                    style: const TextStyle(fontSize: 10),
                   ),
-                  onSelected: (high) => setState(
-                    () => PlaybackPreferences.highBitrateVideoCache = high,
-                  ),
-                  itemBuilder: (_) => [
-                    CheckedPopupMenuItem(
-                      value: false,
-                      checked: !PlaybackPreferences.highBitrateVideoCache,
-                      child: const Text('默认缓存'),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: true,
-                      checked: PlaybackPreferences.highBitrateVideoCache,
-                      child: const ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text('高码率缓存'),
-                        subtitle: Text('预读上限 192 MiB，下一次打开视频生效'),
-                      ),
-                    ),
-                  ],
+                  trailing: const Icon(Icons.edit_outlined, size: 18),
+                  onTap: _editVideoCache,
                 ),
               SwitchListTile(
                 dense: true,
@@ -1093,7 +1096,10 @@ class _LibraryPageState extends State<LibraryPage> {
         onChanged: _searchChanged,
         style: const TextStyle(fontSize: 13),
         decoration: InputDecoration(
-          prefixIcon: const Icon(Icons.search_rounded, size: 17),
+          prefixIcon: const Tooltip(
+            message: '可用 id:项目ID 精确查找',
+            child: Icon(Icons.search_rounded, size: 17),
+          ),
           prefixIconConstraints: const BoxConstraints(minWidth: 34),
           hintText: '搜索影视与音乐',
           isDense: true,
@@ -1308,6 +1314,16 @@ class _MediaTileState extends State<_MediaTile> {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: Colors.white54, fontSize: 12),
             ),
+            if (item.fileName case final fileName? when item.playable)
+              Tooltip(
+                message: fileName,
+                child: Text(
+                  fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ),
           ],
         ),
       );

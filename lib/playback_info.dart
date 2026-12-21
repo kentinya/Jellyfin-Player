@@ -5,8 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_hdr/media_kit_hdr.dart';
+import 'desktop_media_info.dart';
 import 'jellyfin_api.dart';
-import 'playback_preferences.dart';
 import 'playback_probe.dart';
 import 'video_audio_device.dart';
 import 'video_audio_timing.dart';
@@ -28,7 +28,6 @@ class PlaybackInfoPanel extends StatefulWidget {
   final JellyfinApi api;
   final PlaybackPlan? plan;
   final bool transcoding;
-  final VideoPlaybackMode mode;
   final HdrVideoController? hdrController;
   final bool nativeSurface;
   final String? windowsAudioRequest;
@@ -42,7 +41,6 @@ class PlaybackInfoPanel extends StatefulWidget {
       required this.api,
       required this.plan,
       required this.transcoding,
-      required this.mode,
       this.hdrController,
       this.nativeSurface = false,
       this.windowsAudioRequest,
@@ -316,7 +314,6 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
       Expanded(
           child: ListView(padding: const EdgeInsets.all(22), children: [
         _section('播放方式', [
-          _line('播放策略', widget.mode.label),
           _line(
               '播放方式',
               delivery?.mode.label ??
@@ -412,6 +409,12 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
               ],
             ),
         ]),
+        if (plan != null)
+          ExpansionTile(
+            title: const Text('媒体详情'),
+            tilePadding: EdgeInsets.zero,
+            children: [DesktopMediaDetails(source: plan)],
+          ),
         _section('画面缩放', [
           _line('解码尺寸', geometry.decoded ??
               (width != null && height != null ? '$width × $height' : null)),

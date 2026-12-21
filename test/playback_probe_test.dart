@@ -78,10 +78,9 @@ void main() {
         ],
       ),
       transcoding: false,
-      mode: VideoPlaybackMode.originalPreferred,
     ))));
     expect(find.text('实时播放诊断'), findsOneWidget);
-    expect(find.text('原画优先'), findsOneWidget);
+    expect(find.text('播放策略'), findsNothing);
     expect(find.text('SOURCE · 原始媒体'), findsOneWidget);
     expect(find.text('Dolby Vision P7 · Level 6'), findsOneWidget);
     final unverified = find.text('未验证（渲染目标不等于显示链路信号）');
@@ -123,7 +122,6 @@ void main() {
       api: api,
       plan: null,
       transcoding: false,
-      mode: VideoPlaybackMode.originalPreferred,
       nativeSurface: true,
       readProperty: (key) async => values[key] ?? '',
     ))));
@@ -169,7 +167,6 @@ void main() {
       api: api,
       plan: null,
       transcoding: false,
-      mode: VideoPlaybackMode.originalPreferred,
       readProperty: (key) async => values[key] ?? '',
     ))));
     await tester.pump();
@@ -206,7 +203,6 @@ void main() {
       api: api,
       plan: null,
       transcoding: false,
-      mode: VideoPlaybackMode.originalPreferred,
       playbackGeneration: () => generation,
       readProperty: (key) async => values[key] ?? '',
     ))));
@@ -330,7 +326,6 @@ void main() {
           api: api,
           plan: null,
           transcoding: false,
-          mode: VideoPlaybackMode.originalPreferred,
           readPerformance: () async => {'cpuPercent': 12.5, 'gpuPercent': 0},
           readProperty: (key) async => switch (key) {
             'demuxer-via-network' => 'yes',

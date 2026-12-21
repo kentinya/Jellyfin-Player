@@ -12,6 +12,8 @@ import 'package:http/http.dart' as http;
 
 /// A library returned for the authenticated user, in server order.
 class JellyfinLibrary {
+  static const allSearchTypes = 'Movie,Series,MusicAlbum,Audio,Video';
+
   const JellyfinLibrary({
     required this.id,
     required this.name,
@@ -29,14 +31,19 @@ class JellyfinLibrary {
           : VideoLibraryKind.mixed;
   VideoLibraryKind get recentKind =>
       isSeries ? VideoLibraryKind.episode : catalogKind;
-  String get searchTypes => isMusic ? 'MusicAlbum,Audio' : catalogKind.apiName;
+  String get searchTypes => switch (collectionType) {
+    'music' => 'MusicAlbum,Audio',
+    'movies' => VideoLibraryKind.movieAndVideo.apiName,
+    'tvshows' => VideoLibraryKind.series.apiName,
+    _ => allSearchTypes,
+  };
 }
 
 /// Typed models for Jellyfin's /Users/{id}/Items responses.
 class JellyfinItem {
   final String id, name, type;
   final int? year, indexNumber, parentIndexNumber;
-  final String? overview, album, artist, seriesId, seriesName;
+  final String? overview, album, artist, seriesId, seriesName, fileName;
   final double? communityRating;
   final bool played;
   final List<String> genres;
@@ -46,13 +53,16 @@ class JellyfinItem {
     required this.id, required this.name, required this.type,
     this.year, this.overview, this.album, this.artist, this.indexNumber,
     this.parentIndexNumber, this.playbackPositionTicks = 0, this.runTimeTicks,
-    this.seriesId, this.seriesName, this.communityRating, this.genres = const [], this.played = false,
+    this.seriesId, this.seriesName, this.fileName, this.communityRating,
+    this.genres = const [], this.played = false,
   });
 
   factory JellyfinItem.fromJson(Map<String, dynamic> json) {
     final userData = json['UserData'];
     final data = userData is Map<String, dynamic> ? userData : <String, dynamic>{};
     final artists = json['Artists'];
+    final path = json['Path'] as String?;
+    final fileName = path?.split(RegExp(r'[/\\]')).last;
     return JellyfinItem(
       id: (json['Id'] ?? '').toString(),
       name: (json['Name'] ?? '未命名').toString(),
@@ -63,6 +73,7 @@ class JellyfinItem {
       artist: artists is List && artists.isNotEmpty ? artists.first.toString() : null,
       seriesId: json['SeriesId']?.toString(),
       seriesName: json['SeriesName']?.toString(),
+      fileName: fileName == '' ? null : fileName,
       communityRating: (json['CommunityRating'] as num?)?.toDouble(),
       played: data['Played'] == true,
       genres: (json['Genres'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
@@ -82,6 +93,7 @@ class JellyfinItem {
   String get subtitle {
     switch (type) {
       case 'Movie': return year == null ? '电影' : '电影 · $year';
+      case 'Video': return '视频';
       case 'Series': return year == null ? '电视剧' : '电视剧 · $year';
       case 'Season': return '第 ${indexNumber ?? 0} 季';
       case 'Episode': return '第 ${parentIndexNumber ?? 0} 季 · 第 ${indexNumber ?? 0} 集';
@@ -479,8 +491,10 @@ class JellyfinApi {
 
   /// Server-side search so results are not limited to the initial 500 items.
   /// Returns an explicit page; the caller controls incremental loading.
-  Future<SearchPage> searchItems(String term, {String types = 'Movie,Series,MusicAlbum,Audio',
-      int startIndex = 0, int limit = 48, String? parentId}) async {
+  Future<SearchPage> searchItems(String term, {
+      String types = JellyfinLibrary.allSearchTypes,
+      int startIndex = 0, int limit = 48, String? parentId,
+      bool includeFileName = false}) async {
     final id = userId;
     if (id == null || token == null) throw StateError('请先登录');
     final query = term.trim();
@@ -488,20 +502,35 @@ class JellyfinApi {
     if (startIndex < 0 || limit < 1 || limit > 100) {
       throw ArgumentError('无效的搜索分页参数');
     }
+    final itemId = _itemIdSearch.firstMatch(query)?.group(1)
+        ?.replaceAll('-', '').toLowerCase();
     final result = await _request('Users/$id/Items', query: {
-      'SearchTerm': query,
+      if (itemId == null) 'SearchTerm': query else 'Ids': itemId,
       if (parentId != null) 'ParentId': parentId,
       'Recursive': 'true',
       'IncludeItemTypes': types,
       'StartIndex': '$startIndex',
       'Limit': '$limit',
       'EnableUserData': 'true',
-      'Fields': 'Overview,ProductionYear,RunTimeTicks,Genres',
+      'Fields': 'Overview,ProductionYear,RunTimeTicks,Genres'
+          '${includeFileName ? ',Path' : ''}',
       'EnableTotalRecordCount': 'true',
     });
-    return SearchPage(items: _itemsFromResponse(result),
-      total: (result['TotalRecordCount'] as num?)?.toInt());
+    final items = _itemsFromResponse(result);
+    if (itemId != null) {
+      final acceptedTypes = types.split(',').toSet();
+      final exact = items.where((item) =>
+          item.id.replaceAll('-', '').toLowerCase() == itemId &&
+          acceptedTypes.contains(item.type)).take(1).toList();
+      return SearchPage(items: exact, total: exact.length);
+    }
+    return SearchPage(items: items, total: (result['TotalRecordCount'] as num?)?.toInt());
   }
+
+  static final _itemIdSearch = RegExp(
+    r'^id:\s*([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$',
+    caseSensitive: false,
+  );
 
   Future<List<JellyfinItem>> fetchItems({String types = 'Movie,Series,MusicAlbum',
       String? parentId, int limit = 500}) async {
@@ -607,8 +636,11 @@ class JellyfinApi {
           PlaybackPlan(
             item: item,
             mediaSourceId: source['Id'] as String,
+            name: source['Name']?.toString() ?? '默认媒体源',
             container: source['Container']?.toString(),
             bitrate: (source['Bitrate'] as num?)?.toInt(),
+            sizeBytes: _asInt(source['Size']),
+            runTimeTicks: _asInt(source['RunTimeTicks']),
             tracks: (source['MediaStreams'] as List<dynamic>? ?? const [])
                 .whereType<Map<String, dynamic>>()
                 .map(MediaTrackInfo.fromJson)
@@ -1164,6 +1196,8 @@ class JellyfinApi {
       results.add(PlaybackPlan(item: item, mediaSourceId: sourceId,
         name: (source['Name'] ?? '媒体源 ${i + 1}').toString(),
         container: source['Container']?.toString(),
+        sizeBytes: _asInt(source['Size']),
+        runTimeTicks: _asInt(source['RunTimeTicks']),
         defaultAudioStreamIndex: _asInt(source['DefaultAudioStreamIndex']),
         serverAudioStreamIndex: audioStreamIndex,
         serverSubtitleStreamIndex:
@@ -1535,7 +1569,7 @@ class PlaybackPlan {
   final JellyfinItem item;
   final String mediaSourceId, name;
   final String? container;
-  final int? bitrate, defaultAudioStreamIndex;
+  final int? bitrate, sizeBytes, runTimeTicks, defaultAudioStreamIndex;
   final int? serverAudioStreamIndex, serverSubtitleStreamIndex;
   final String? playSessionId;
   final Uri? directUrl, transcodeUrl;
@@ -1545,7 +1579,8 @@ class PlaybackPlan {
   final List<MediaTrackInfo> tracks;
   final bool supportsDirectPlay, supportsDirectStream;
   const PlaybackPlan({required this.item, required this.mediaSourceId,
-    this.name = '默认媒体源', this.container, this.bitrate, this.defaultAudioStreamIndex,
+    this.name = '默认媒体源', this.container, this.bitrate, this.sizeBytes,
+    this.runTimeTicks, this.defaultAudioStreamIndex,
     this.serverAudioStreamIndex, this.serverSubtitleStreamIndex,
     this.playSessionId, this.directUrl, this.transcodeUrl, this.transcodeProtocol,
     this.videoTranscodeRequested = false,

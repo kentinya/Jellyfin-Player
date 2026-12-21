@@ -22,14 +22,25 @@ class MusicPlaybackSession {
   MusicPlaybackSession({
     required this.engine,
     required void Function() onChange,
+    Future<List<PlaybackPlan>> Function(JellyfinApi, JellyfinItem, Duration)?
+        negotiate,
     Timer Function(Future<void> Function()) scheduleHeartbeat =
         PlaybackReporter.heartbeat,
   })  : _onChange = onChange,
+        _negotiate = negotiate ?? _defaultNegotiation,
         _scheduleHeartbeat = scheduleHeartbeat;
 
   final MusicPlaybackEngine engine;
   final void Function() _onChange;
+  final Future<List<PlaybackPlan>> Function(JellyfinApi, JellyfinItem, Duration)
+      _negotiate;
   final Timer Function(Future<void> Function()) _scheduleHeartbeat;
+
+  static Future<List<PlaybackPlan>> _defaultNegotiation(
+    JellyfinApi api,
+    JellyfinItem item,
+    Duration startAt,
+  ) => api.negotiateSources(item, startAt: startAt);
   JellyfinApi? _api;
   JellyfinApi? _currentApi;
   _MusicStream? _stream;
@@ -127,7 +138,7 @@ class MusicPlaybackSession {
       final latest = restart ? item : await api.refreshPlaybackItem(item);
       if (!_isCurrent(generation)) return;
       final startAt = restart ? Duration.zero : latest.resumeAt;
-      final sources = await api.negotiateSources(latest, startAt: startAt);
+      final sources = await _negotiate(api, latest, startAt);
       if (!_isCurrent(generation)) return;
       if (sources.isEmpty) throw StateError('没有可播放的音频源');
       final plan = sources.first;

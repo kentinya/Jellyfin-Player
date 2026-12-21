@@ -55,6 +55,10 @@ part 'video_playback_picture.dart';
 const _accent = CinemaPalette.accent;
 const _muted = CinemaPalette.muted;
 
+class _NoDecodedVideoFrame implements Exception {
+  const _NoDecodedVideoFrame();
+}
+
 class PlaybackPage extends StatefulWidget {
   final VideoPlaybackHost host;
   final JellyfinApi api;
@@ -490,7 +494,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       }
     }));
     subscriptions.add(player.stream.completed.listen((completed) {
-      if (completed && !disposed && !advancing) unawaited(_advance(completed: true));
+      if (completed && !opening && !disposed && !advancing) {
+        unawaited(_advance(completed: true));
+      }
     }));
     _start();
   }
@@ -653,6 +659,24 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _currentEntry(int attempt) => mounted && !_returning && !disposed &&
       !stopReported && !_host.isClosing && attempt == _entryAttempt;
 
+  Future<bool> _shouldRetryMissingHevcFrame(int attempt) async {
+    final engine = player.platform;
+    if (!Platform.isWindows || !_canRetrySoftware ||
+        plan?.videoTrack?.codec?.toLowerCase() != 'hevc' ||
+        engine is! NativePlayer || !_currentEntry(attempt)) return false;
+    try {
+      // libmpv can finish a hardware open without a decoder error or a frame.
+      // A renderer notification timeout alone is not a failed decode.
+      final idle = await engine.getProperty('idle-active');
+      final eof = await engine.getProperty('eof-reached');
+      final width = await engine.getProperty('video-out-params/w');
+      return _currentEntry(attempt) && openingPlaybackError == null &&
+          (idle == 'yes' || eof == 'yes') && (int.tryParse(width) ?? 0) <= 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _onEntryRevealed() {
     final reveal = _entryReveal;
     if (reveal != null && !reveal.isCompleted) reveal.complete();
@@ -667,13 +691,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (native) {
         final engine = player.platform;
         if (engine is NativePlayer) {
-          final rendered = await waitForNativeVideoPicture(
+          firstFrame = await waitForNativeVideoPicture(
             readPasses: () => engine.getProperty('vo-passes'),
             isCurrent: current,
           );
-          // Not all native outputs expose pass timings. The native output
-          // startup check already succeeded; use it as a bounded fallback.
-          if (!rendered && !current()) return;
         }
       } else {
         await video.waitUntilFirstFrameRendered
@@ -683,6 +704,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     } catch (_) {
       // Don't leave a permanent curtain if the renderer never publishes its
       // notification. The existing playback error/retry remains available.
+    }
+    if (!current()) return;
+    if (!firstFrame && await _shouldRetryMissingHevcFrame(attempt)) {
+      throw const _NoDecodedVideoFrame();
     }
     if (!current()) return;
     if (!native && !firstFrame &&
@@ -758,6 +783,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         if (disposed || stopReported || _host.isClosing) return;
         if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
         if (output != HdrOutputStart.started) {
+          if (await _shouldRetryMissingHevcFrame(entryAttempt)) {
+            throw const _NoDecodedVideoFrame();
+          }
+          if (!_currentEntry(entryAttempt)) return;
           // Keep the native surface for the local P7 soft-decode attempt.
           if (selection.isDolbyVisionProfile7 && _canRetrySoftware) {
             throw StateError('杜比视界 P7 原画未启动视频输出');
@@ -798,7 +827,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
         await player.play();
         if (!_currentEntry(entryAttempt)) return;
+      } else if (await _shouldRetryMissingHevcFrame(entryAttempt)) {
+        throw const _NoDecodedVideoFrame();
       }
+      if (!_currentEntry(entryAttempt)) return;
       _session.markOpened();
       final position = seekTo > Duration.zero ? seekTo : _reportPosition();
       opening = false;
@@ -811,13 +843,17 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       heartbeat ??= PlaybackReporter.heartbeat(_reportProgress);
       unawaited(_readSegments(entryAttempt));
       unawaited(_readTrickplay(entryAttempt, selection));
+      if (player.state.completed && !advancing) {
+        unawaited(_advance(completed: true));
+      }
     } catch (e) {
       rendererStarting = false;
       opening = false;
       if (disposed || stopReported || _host.isClosing) return;
       final message = e.toString();
       final dolbyOutputUnavailable = message.contains(_dolbyOriginalError);
-      if (_canRetrySoftware && (_isHardwareDecodeError(e) ||
+      if (_canRetrySoftware && (e is _NoDecodedVideoFrame ||
+          _isHardwareDecodeError(e) ||
           (selection.needsDolbyVisionDecodeRecovery && !dolbyOutputUnavailable))) {
         await _retryWithSoftware(seekTo);
       } else if (mounted) {

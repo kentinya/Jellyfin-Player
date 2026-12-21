@@ -7,7 +7,7 @@ import 'package:jellyfin_cinema_mobile/mobile_device_video.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 import 'package:jellyfin_cinema_mobile/mobile_software_video.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
-import 'package:jellyfin_cinema_mobile/mobile_startup_recovery.dart';
+import 'package:jellyfin_cinema_mobile/mobile_playback_recovery.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_delivery.dart';
 
@@ -420,7 +420,7 @@ void main() {
   test(
       'runtime software reopen is limited to one explicit video decoder failure',
       () {
-    final recovery = MobileStartupRecovery();
+    final recovery = MobilePlaybackRecovery();
     expect(recovery.observeRuntimeError('MediaCodec hardware decoder failed'),
         isFalse);
     recovery.decodedFrame();
@@ -434,7 +434,7 @@ void main() {
         isFalse);
     expect(recovery.observeRuntimeError('MediaCodec hardware decoder failed'),
         isTrue);
-    expect(recovery.runtime, isTrue);
+    expect(recovery.pending, isTrue);
     expect(recovery.takeRetry(), isTrue);
     expect(recovery.observeRuntimeError('MediaCodec decoder failed again'),
         isFalse);

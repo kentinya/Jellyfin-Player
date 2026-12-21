@@ -1,64 +1,28 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:jellyfin_cinema_mobile/mobile_startup_recovery.dart';
+import 'package:jellyfin_cinema_mobile/mobile_playback_recovery.dart';
+import 'package:jellyfin_cinema_mobile/mobile_startup_plan.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
-bool _hardware(MobileStartupRecovery recovery) => recovery.observeLog(
-      prefix: 'ffmpeg/video/hevc_mediacodec',
-      level: 'error',
-      text: 'Failed to configure MediaCodec decoder',
-    );
-
 void main() {
-  test('hardware failures cause at most one retry per original opening', () {
-    final recovery = MobileStartupRecovery();
-    expect(_hardware(recovery), isTrue);
-    expect(_hardware(recovery), isFalse);
-    expect(recovery.takeRetry(), isTrue);
-    expect(recovery.attempted, isTrue);
-    expect(recovery.takeRetry(), isFalse);
-    expect(_hardware(recovery), isFalse);
-  });
-
-  test('gives built-in fallback priority once actual decoder frames appear',
-      () {
-    final recovery = MobileStartupRecovery();
-    expect(_hardware(recovery), isTrue);
+  test('runtime recovery leaves successful startup attempts unchanged', () async {
+    final plan = MobileStartupPlan<bool>(
+      choice: MobileDecoderChoice.auto,
+      pictureProcessing: false,
+      current: () => true,
+      select: (player, software) async => true,
+      start: (player, software, output) async => null,
+      onSoftwareRetry: () => fail('successful startup needs no retry'),
+    );
+    expect(await plan.run(), isNull);
+    final attempts = plan.attempts;
+    final recovery = MobilePlaybackRecovery();
+    expect(recovery.observeRuntimeError('MediaCodec hardware decoder failed'), isFalse);
     recovery.decodedFrame();
-    expect(recovery.pending, isFalse);
+    expect(recovery.observeRuntimeError('MediaCodec hardware decoder failed'), isTrue);
+    expect(recovery.takeRetry(), isTrue);
     expect(recovery.takeRetry(), isFalse);
-    expect(_hardware(recovery), isFalse);
-  });
-
-  test(
-      'auth, network, generic video errors and audio failures do not switch decoder',
-      () {
-    final recovery = MobileStartupRecovery();
-    for (final (prefix, message) in [
-      ('ffmpeg/video', 'HTTP error 401 Unauthorized'),
-      ('vd', 'TLS handshake error'),
-      ('vd', 'Error while decoding frame'),
-      ('ffmpeg/audio/aac', 'Failed to initialize hardware decoder'),
-      ('cplayer', 'Failed to start MediaCodec'),
-      (
-        'ffmpeg/video/hevc',
-        'no data at https://mediacodec.example Stream error'
-      ),
-      ('ffmpeg/video/hevc', 'using MediaCodec hardware decoding'),
-    ]) {
-      expect(recovery.observeLog(prefix: prefix, level: 'error', text: message),
-          isFalse,
-          reason: message);
-    }
-    expect(recovery.pending, isFalse);
-  });
-
-  test('leaving before a retry cancels the pending action', () {
-    final recovery = MobileStartupRecovery();
-    expect(_hardware(recovery), isTrue);
-    recovery.cancelPending();
-    expect(recovery.takeRetry(), isFalse);
-    expect(recovery.attempted, isFalse);
+    expect(plan.attempts, attempts);
   });
 
   test(
@@ -76,7 +40,7 @@ void main() {
     final source = selectMobileSource([plan],
         mode: MobileSourceMode.originalOnly, resumeAt: resume);
     final calls = <String>[];
-    final started = await MobileStartupRecovery.restartSameOriginal(
+    final started = await MobilePlaybackRecovery.restartSameOriginal(
       source: source,
       stillCurrent: () => true,
       stop: () async => calls.add('stop'),
@@ -101,7 +65,7 @@ void main() {
     var current = true;
     final calls = <String>[];
     Future<bool> start({required bool leaves}) =>
-        MobileStartupRecovery.restartSameOriginal(
+        MobilePlaybackRecovery.restartSameOriginal(
           source: 'original',
           stillCurrent: () => current,
           stop: () async {

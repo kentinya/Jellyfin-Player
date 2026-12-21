@@ -1,12 +1,11 @@
-/// Gives mpv's own hardware fallback time to work. A separate reopen is
-/// permitted only once, before decoded video, for the current player instance.
-class MobileStartupRecovery {
-  bool _decoded = false, _pending = false, _attempted = false, _runtime = false;
+/// A playback session may recover from one video decoder error after it
+/// has decoded video. The startup plan owns its own attempt history.
+class MobilePlaybackRecovery {
+  bool _decoded = false, _pending = false, _attempted = false;
 
   bool get decoded => _decoded;
   bool get pending => _pending;
   bool get attempted => _attempted;
-  bool get runtime => _pending && _runtime;
 
   static bool looksLikeHardwareFailure(String text) {
     final s = text.toLowerCase();
@@ -32,23 +31,6 @@ class MobileStartupRecovery {
         .hasMatch(s);
   }
 
-  bool observeLog(
-      {required String prefix, required String level, required String text}) {
-    if (_decoded || _pending || _attempted) return false;
-    final definitelyVideo = prefix == 'vd' ||
-        prefix.startsWith('vd/') ||
-        prefix.startsWith('ffmpeg/video') ||
-        prefix == 'mediacodec';
-    if (!definitelyVideo ||
-        (level != 'warn' && level != 'error') ||
-        !looksLikeHardwareFailure(text)) {
-      return false;
-    }
-    return _pending = true;
-  }
-
-  /// An error event (not a warning or mere dropped frames) can re-arm the
-  /// same one-shot budget after playback has already produced frames.
   bool observeRuntimeError(String text) {
     if (!_decoded ||
         _pending ||
@@ -59,7 +41,6 @@ class MobileStartupRecovery {
             .hasMatch(text)) {
       return false;
     }
-    _runtime = true;
     return _pending = true;
   }
 
@@ -72,11 +53,10 @@ class MobileStartupRecovery {
 
   void cancelPending() {
     _pending = false;
-    _runtime = false;
   }
 
   bool takeRetry() {
-    if (!_pending || (_decoded && !_runtime) || _attempted) return false;
+    if (!_pending || _attempted) return false;
     cancelPending();
     _attempted = true;
     return true;

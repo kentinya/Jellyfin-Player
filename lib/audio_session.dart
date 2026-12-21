@@ -152,6 +152,11 @@ class _MediaKitMusicEngine implements MusicPlaybackEngine {
     if (native is NativePlayer) {
       await native.setProperty('vid', 'no');
       await native.setProperty('audio-channels', 'auto');
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        // The bundled FFmpeg Opus decoder can return an Ambisonics layout
+        // that mpv cannot represent. Prefer libopus for Windows music playback.
+        await native.setProperty('ad', 'libopus');
+      }
     }
   }
 

@@ -79,7 +79,6 @@ class MobileDolbyQuality {
     bool gpuNext = false,
     bool localDolbyProcessing = false,
     bool manualSoftware = false,
-    bool preferDav1d = false,
     bool dolbyBaseOnly = false,
     MobileHdrFormat? compatibleDolbyBase,
     bool verifyInputTransfer = false,
@@ -147,8 +146,6 @@ class MobileDolbyQuality {
             // mpv forces video EOF if no hardware decoder is selected and
             // software fallback is disabled, even with hwdec=no.
             'options/hwdec-software-fallback': manualSoftware ? 'yes' : 'no',
-            if (manualSoftware && preferDav1d)
-              'options/vd': 'lavc:libdav1d',
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
             'options/target-trc': hdrOutput ? acquired : 'srgb',
             'options/target-peak': hdrOutput ? '1000' : '100',

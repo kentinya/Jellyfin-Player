@@ -2,14 +2,15 @@
 # Corresponding source from the exact producer recipe and dependency versions.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-input="$(realpath "${1:?Media3 corresponding source directory}")"
-out="$(realpath -m "${2:?source archive output}")"
-assets="$(realpath -m "${3:?license assets destination}")"
+input="$(realpath "${1:?Media3 FFmpeg corresponding source directory}")"
+extensions="$(realpath "${2:?Media3 decoder extension source bundle}")"
+out="$(realpath -m "${3:?source archive output}")"
+assets="$(realpath -m "${4:?license assets destination}")"
 work="$(mktemp -d)"
 clone_root="$(mktemp -d)"
 trap 'rm -rf -- "$work" "$clone_root"' EXIT
 cd "$work"
-mkdir -p native-sources media3 "$assets"
+mkdir -p native-sources media3 media3-extensions "$assets"
 download() {
   curl -fsSL --retry 2 --max-time 150 "$1" -o "$2"
 }
@@ -75,6 +76,8 @@ done
 rm -rf license-scan
 test -s "$input/ffmpeg_jni.o" && test -s "$input/ffmpeg-6.1.7.tar.xz"
 cp -R "$input/." media3/
+test -s "$extensions/REVISIONS.txt" && test -s "$extensions/media3.tar.gz"
+cp -R "$extensions/." media3-extensions/
 cp "$root/../LICENSE" "$root/android/ANDROID_VIDZER_PREVIEW_NOTICES.md" .
 cp "$root/tool/"{build-vidzer-preview,prepare-vidzer-preview,stage-vidzer-preview-source}.sh .
 cp "$root/tool/patches/"{ffmpeg-8.1-dovi-split,mpv-compatible-dolby-base,mpv-opus-ambisonics-stereo}.patch .

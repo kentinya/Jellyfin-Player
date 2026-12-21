@@ -39,11 +39,12 @@ native="$work/jar/lib/arm64-v8a"
 mkdir -p "$native"
 cp prefix/arm64-v8a/lib/libmpv.so "$native/"
 "$toolchain/llvm-nm" --defined-only "$native/libmpv.so" > "$work/mpv-symbols"
-for symbol in ff_dovi_split_bsf mp_dovi_split_dispatch mp_enhancement_pair_create; do
+for symbol in ff_dovi_split_bsf ff_truehd_decoder mp_dovi_split_dispatch mp_enhancement_pair_create; do
   if ! grep -Eq " [[:alnum:]] ${symbol}$" "$work/mpv-symbols"; then
-    echo "Rebuilt libmpv is missing a Dolby enhancement-layer component: $symbol" >&2
+    echo "Rebuilt libmpv is missing required symbol: $symbol" >&2
     exit 1
   fi
+  printf 'Verified libmpv symbol: %s\n' "$symbol"
 done
 "$toolchain/aarch64-linux-android21-clang++" -shared -fPIC -O2 -static-libstdc++ \
   -Wl,-z,max-page-size=16384 -Wl,--build-id=none \

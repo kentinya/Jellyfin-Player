@@ -146,7 +146,7 @@ cmake_jni "$i/jni" iamfJNI
 copy_notices "$iamf" IAMF
 # Preserve producer pins, installable notices and exact source archives together.
 bundle="$work/source-bundle"
-mkdir -p "$bundle" "$root/build/android-release"
+mkdir -p "$bundle"
 cp "$versions" "$bundle/"
 cp "$root/tool/"{build-media3-extensions.sh,media3_dav1d_chroma.h,media3_dav1d_chroma_test.cc} "$bundle/"
 for x in "$media" "$a/jni/cpu_features" "$a/jni/dav1d" "$v/jni/libvpx" \
@@ -155,4 +155,3 @@ for x in "$media" "$a/jni/cpu_features" "$a/jni/dav1d" "$v/jni/libvpx" \
     -o "$bundle/$(basename "$x").tar.gz" HEAD
 done
 cp -R "$notices" "$bundle/licenses"
-tar -czf "$root/build/android-release/Jellyfin-Cinema-1.1.0-Media3-Extensions-Source.tar.gz" -C "$bundle" .

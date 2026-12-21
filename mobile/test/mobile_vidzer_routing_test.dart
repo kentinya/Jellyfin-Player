@@ -31,7 +31,7 @@ void main() {
     bool accepts(int profile, String matrix) =>
         MobileDolbyQuality.acceptsProcessedFrame(
           profile, 'libmpv', 'mediacodec-copy', 'yuv420p12le', matrix,
-          trustDolbyFrameMetadata: true,
+          localDolbyProcessing: true,
         );
     expect(accepts(8, 'dolbyvision'), isTrue);
     expect(accepts(8, 'bt.2020-ncl'), isFalse);

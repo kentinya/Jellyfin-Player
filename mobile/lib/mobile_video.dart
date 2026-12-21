@@ -1881,7 +1881,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         if (!_background && _nativeCurrent) await _player.play();
       }
     }, gpuNext: true, dolbyProfile: dolbyProfile, displayModes: displayModes,
-        trustDolbyFrameMetadata: dolbyProfile == 5,
+        localDolbyProcessing: route?.localProcessed == true && dolbyProfile != null,
         manualSoftware: manualSoftware,
         preferDav1d: preferDav1d,
         compatibleDolbyBase: compatibleBase,

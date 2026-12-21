@@ -10,7 +10,7 @@ void main() {
     bool accepts(String decoder, String pixels, String matrix) =>
         MobileDolbyQuality.acceptsProcessedFrame(
           5, 'libmpv', decoder, pixels, matrix,
-          manualSoftware: true, trustDolbyFrameMetadata: true,
+          manualSoftware: true, localDolbyProcessing: true,
         );
     expect(accepts('no', 'yuv420p10le', 'dolbyvision'), isTrue);
     expect(accepts('mediacodec-copy', 'p010le', 'dolbyvision'), isFalse);
@@ -18,15 +18,17 @@ void main() {
     expect(accepts('no', 'yuv420p10le', 'bt.2020-ncl'), isFalse);
   });
 
-  test('P4 and P10.0 software output require 10-bit Dolby frames', () {
-    for (final profile in [4, 10]) {
+  test('every local Dolby route requires the matrix and a reported pixel format', () {
+    for (final profile in [4, 5, 7, 8, 10]) {
       bool accepts(String pixel, String matrix) =>
           MobileDolbyQuality.acceptsProcessedFrame(
-            profile, 'libmpv', 'no', pixel, matrix, manualSoftware: true,
+            profile, 'libmpv', 'no', pixel, matrix,
+            manualSoftware: true, localDolbyProcessing: true,
           );
       expect(accepts('yuv420p10le', 'dolbyvision'), isTrue);
       expect(accepts('yuv420p10le', 'bt.2020-ncl'), isFalse);
-      expect(accepts('yuv420p', 'dolbyvision'), isFalse);
+      expect(accepts('yuv420p', 'dolbyvision'), isTrue);
+      expect(accepts('', 'dolbyvision'), isFalse);
     }
   });
   testWidgets('SDR Dolby base enables video and verifies a submitted SDR frame',

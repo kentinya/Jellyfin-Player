@@ -77,8 +77,7 @@ class MobileDolbyQuality {
     int? dolbyProfile,
     List<String> displayModes = const ['pq'],
     bool gpuNext = false,
-    bool allow8BitDolby = false,
-    bool trustDolbyFrameMetadata = false,
+    bool localDolbyProcessing = false,
     bool manualSoftware = false,
     bool preferDav1d = false,
     bool dolbyBaseOnly = false,
@@ -220,8 +219,8 @@ class MobileDolbyQuality {
                 hasBaseTransfer(input, '${state[2]}');
             final processed = gpuNext
                 ? baseSignal && acceptsProcessedFrame(dolbyProfile, '${state[0]}', '${state[1]}',
-                    '${state[3]}', '${state[4]}', allow8BitDolby: allow8BitDolby,
-                    trustDolbyFrameMetadata: trustDolbyFrameMetadata,
+                    '${state[3]}', '${state[4]}',
+                    localDolbyProcessing: localDolbyProcessing,
                     manualSoftware: manualSoftware, directDecode: directDecode)
                 : acceptsFrame(input, '${state[0]}', '${state[1]}',
                     '${state[2]}', '${state[3]}');
@@ -328,7 +327,7 @@ class MobileDolbyQuality {
 
   static bool acceptsProcessedFrame(
     int? profile, String vo, String hwdec, String pixelFormat, String colorMatrix,
-    {bool allow8BitDolby = false, bool trustDolbyFrameMetadata = false,
+    {bool localDolbyProcessing = false,
       bool manualSoftware = false, bool directDecode = false}
   ) => vo.trim() == 'libmpv' &&
       (manualSoftware ? const {'', 'no'}.contains(hwdec.trim()) :
@@ -336,7 +335,7 @@ class MobileDolbyQuality {
       pixelFormat.trim().isNotEmpty &&
       (profile == null ||
           (colorMatrix.trim().toLowerCase() == 'dolbyvision' &&
-              (allow8BitDolby || (const {5, 8}.contains(profile) && trustDolbyFrameMetadata) ||
+              (localDolbyProcessing ||
                   (directDecode && pixelFormat.trim() == 'mediacodec') ||
                   is10Bit420(pixelFormat))));
 

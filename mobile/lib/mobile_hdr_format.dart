@@ -365,11 +365,6 @@ Set<String> extraCodecHdrRanges(Set<int> types, {required String codec}) => {
     };
 
 
-/// Local P5 has to use the copy backend even with picture filters disabled.
-bool mobileVidzerUsesDirectDecode(MobileHdrSourceKind? source,
-    {required bool requested}) =>
-    requested && source != MobileHdrSourceKind.dv5;
-
 /// HDR processing follows the active display, not the source's Dolby badge.
 List<String> mobileProcessedDisplayModes(
   MobileHdrSourceKind? source, bool hdr, Set<int> displays,

@@ -11,13 +11,7 @@ void main() {
     expect(mobileProcessedDisplayModes(null, false, {2, 3}), ['sdr']);
   });
 
-  test('local P5 uses copy without picture filters and can choose an SDR window', () {
-    expect(mobileVidzerUsesDirectDecode(MobileHdrSourceKind.dv5,
-        requested: true), isFalse);
-    expect(mobileVidzerUsesDirectDecode(MobileHdrSourceKind.dv81,
-        requested: true), isTrue);
-    expect(mobileVidzerUsesDirectDecode(MobileHdrSourceKind.dv81,
-        requested: false), isFalse);
+  test('local Dolby can choose an SDR window for P5', () {
     expect(mobileProcessedDisplayModes(MobileHdrSourceKind.dv5, true, {2, 3}),
         ['pq', 'hlg', 'sdr']);
     expect(MobileDolbyQuality.acceptsProcessedFrame(5, 'libmpv',

@@ -2008,6 +2008,49 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     });
   }
 
+  Future<void> _openHdr10Trial() async {
+    final audio = await MobileAudioCapabilities.probe(_playback.primary);
+    if (!mounted || _leaving) return;
+    final source = await negotiateMobileHdr10Trial(widget.api, widget.item, audio: audio);
+    if (!mounted || _leaving) return;
+    _source = source;
+    await _prepareVideoCache(source);
+    await _prepareTexture();
+    if (!mounted || _leaving || _error != null) return;
+    _watchTextureFirstFrame();
+    await _openCurrentFile(source);
+    await _finishOpening(source);
+  }
+
+  void _watchTextureFirstFrame() {
+    final video = _video;
+    if (video == null) return;
+    unawaited(video.waitUntilFirstFrameRendered.then<void>((_) {
+      if (!mounted || _leaving || !identical(_video, video)) return;
+      setState(() {
+        _firstTextureFrame = true;
+        _hasShownInitialPicture = true;
+        if (_opened && _error == _noFirstFrame) _error = null;
+      });
+      if (!_startingPlayback) _initialPlaybackDeadline?.cancel();
+    }).catchError((Object error) {
+      _logPlayback('Texture first frame failed type=${error.runtimeType}');
+    }));
+  }
+
+  Future<void> _prepareVideoCache(MobileVideoSource source) async {
+    final native = _playback.native;
+    if (!widget.highBitrateCache || native == null) return;
+    _videoCache = await MobileVideoCache.prepare(
+      enabled: true,
+      isNetworkVideo: const {'https', 'http'}.contains(source.url.scheme),
+      isCurrent: () => mounted && !_leaving && identical(source, _source),
+      read: (key) => native.getProperty(key, waitForInitialization: false),
+      write: (key, value) =>
+          native.setProperty(key, value, waitForInitialization: false),
+    );
+  }
+
   Future<void> _open() async {
     _initialPlaybackDeadline?.cancel();
     _initialPlaybackDeadline = Timer(const Duration(seconds: 28), () {
@@ -2027,33 +2070,32 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
     });
     try {
+      if (widget.hdr10Trial) {
+        await _openHdr10Trial();
+        return;
+      }
       final output = widget.videoOutput;
-      if (output != null && !widget.hdr10Trial) {
+      if (output != null) {
         await _openConfiguredOutput(output);
         return;
       }
       final (audio, software, media3TrueHd) = await (
         MobileAudioCapabilities.probe(_playback.primary),
-        widget.hdr10Trial
-            ? Future.value(const MobileSoftwareVideo.disabled())
-            : MobileSoftwareVideo.probe(_playback.primary),
-        widget.hdr10Trial ? Future.value(false) : MobileAudioCapabilities.media3HasTrueHd(),
+        MobileSoftwareVideo.probe(_playback.primary),
+        MobileAudioCapabilities.media3HasTrueHd(),
       ).wait;
       _softwareCaps = software;
       if (!mounted || _leaving) return;
-      var source = widget.hdr10Trial
-          ? await negotiateMobileHdr10Trial(widget.api, widget.item,
-              audio: audio)
-          : await negotiateMobileSource(
-              widget.api,
-              widget.item,
-              mode: widget.sourceMode,
-              useFixedOriginalProfile: true,
-              audio: audio,
-              software: software,
-              allowLocalHdrToneMap: _allowSdrToneMap,
-              allowMedia3TrueHd: media3TrueHd,
-            );
+      var source = await negotiateMobileSource(
+        widget.api,
+        widget.item,
+        mode: widget.sourceMode,
+        useFixedOriginalProfile: true,
+        audio: audio,
+        software: software,
+        allowLocalHdrToneMap: _allowSdrToneMap,
+        allowMedia3TrueHd: media3TrueHd,
+      );
       if (!mounted || _leaving) return;
       _source = source;
       if (!widget.hdr10Trial && source.audioOnly) {
@@ -2129,17 +2171,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       }
       final plan = source.plan;
       final native = _playback.native;
-      if (widget.highBitrateCache && native != null) {
-        _videoCache = await MobileVideoCache.prepare(
-          enabled: true,
-          isNetworkVideo: const {'https', 'http'}.contains(source.url.scheme),
-          isCurrent: () => mounted && !_leaving && identical(source, _source),
-          // Audio capability probing has already initialized this instance.
-          read: (key) => native.getProperty(key, waitForInitialization: false),
-          write: (key, value) =>
-              native.setProperty(key, value, waitForInitialization: false),
-        );
-      }
+      await _prepareVideoCache(source);
       if (!mounted || _leaving) return;
       if (native != null &&
           MobileNetworkRecovery.supports(
@@ -2186,18 +2218,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (!nativeReady) {
         await _prepareTexture();
         if (!mounted || _leaving || _error != null) return;
-        final video = _video;
-        if (video != null) {
-          unawaited(video.waitUntilFirstFrameRendered.then<void>((_) {
-            if (!mounted || _leaving || !identical(_video, video)) return;
-            setState(() {
-              _firstTextureFrame = true;
-              _hasShownInitialPicture = true;
-              if (_opened && _error == _noFirstFrame) _error = null;
-            });
-            if (!_startingPlayback) _initialPlaybackDeadline?.cancel();
-          }).catchError((Object _) {}));
-        }
+        _watchTextureFirstFrame();
         if (_eligibleForStartupRecovery) _startupClock.start();
         _openingFile =
             _openCurrentFile(source, startPaused: restoreEpisodeTracks);

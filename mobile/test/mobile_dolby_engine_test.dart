@@ -276,26 +276,6 @@ void main() {
     expect(engine.videoDecoderFailed, isFalse);
   });
 
-  test('ordinary SDR retries the appropriate engine at each startup failure', () {
-    MobileSdrFallback? retry(DolbyStartup failure, {
-      bool decodingFailed = false, bool media3 = true, bool mpv = true,
-    }) => mobileSdrStartupFallback(failure,
-        videoDecoderFailed: decodingFailed,
-        media3SoftwareAvailable: media3,
-        mpvSoftwareAvailable: mpv);
-
-    expect(retry(DolbyStartup.unsupported, decodingFailed: true),
-        MobileSdrFallback.media3Software);
-    expect(retry(DolbyStartup.unsupported, decodingFailed: true, media3: false),
-        MobileSdrFallback.mpvSoftware);
-    expect(retry(DolbyStartup.mediaFormat), MobileSdrFallback.mpvSoftware);
-    expect(retry(DolbyStartup.mediaFormat, mpv: false), isNull);
-    expect(retry(DolbyStartup.unsupported), isNull);
-    for (final failure in [DolbyStartup.network, DolbyStartup.sourceRejected,
-      DolbyStartup.audioUnsupported]) {
-      expect(retry(failure, decodingFailed: true), isNull);
-    }
-  });
 
   test('verified video must still wait for audio selection and readiness',
       () async {

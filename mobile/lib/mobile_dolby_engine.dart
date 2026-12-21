@@ -112,26 +112,6 @@ MobileStartupIssue? media3StartupIssue(DolbyStartup status) => switch (status) {
   ),
 };
 
-enum MobileSdrFallback { media3Software, mpvSoftware }
-
-MobileSdrFallback? mobileSdrStartupFallback(
-  DolbyStartup failure, {
-  required bool videoDecoderFailed,
-  required bool media3SoftwareAvailable,
-  required bool mpvSoftwareAvailable,
-}) {
-  if (failure == DolbyStartup.unsupported && videoDecoderFailed &&
-      media3SoftwareAvailable) {
-    return MobileSdrFallback.media3Software;
-  }
-  if (mpvSoftwareAvailable &&
-      (failure == DolbyStartup.mediaFormat ||
-          (failure == DolbyStartup.unsupported && videoDecoderFailed))) {
-    return MobileSdrFallback.mpvSoftware;
-  }
-  return null;
-}
-
 /// Exposes Media3's live state to the existing playback chrome and Jellyfin
 /// reporting, without using the mpv controller for a Dolby-only bitstream.
 class MobileDolbyEngine extends PlatformPlayer {

@@ -44,7 +44,10 @@ Future<MobileOriginalOutput?> media3OriginalOutput(
         : await supportsHardwareHdr(output);
     if (supported) {
       return (
-        hdr: MobileHdrRoute(kind, output),
+        hdr: MobileHdrRoute(kind, output,
+            media3Hdr10Base: output == MobileHdrFormat.hdr10 &&
+                mobileHdrCodec(video) == 'hevc' &&
+                mobileDolbyCompatibleBase(kind) == output),
         software: software,
         sdrToHdr: false
       );

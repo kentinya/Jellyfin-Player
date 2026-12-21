@@ -138,19 +138,21 @@ void main() {
     expect(await startup, DolbyStartup.ready);
   });
 
-  test('P7 HEVC base is negotiated separately from P8.1 TrueHD', () async {
+  test('Dolby compatible base uses ordinary audio readiness', () async {
     await engine.dispose();
     calls.clear();
     engine = MobileDolbyEngine(channel, strictSurface: true);
-    await engine.open(Media('https://example.test/p7.mkv',
-        extras: {'hdr10Base': true, 'p7Hdr10Base': true}));
+    await engine.open(Media('https://example.test/base.mkv',
+        extras: {'hdr10Base': true}));
     expect(calls.single.arguments['hdr10Base'], true);
-    expect(calls.single.arguments['p7Hdr10Base'], true);
     final startup = engine.waitForStartup();
     await event('state', {
       'hdr10Base': true,
       'surfaceReady': true,
       'audioReady': true,
+      'audio': [
+        {'id': '1', 'codec': 'audio/true-hd', 'selected': true},
+      ],
       'outputTransfer': 'pq',
     });
     expect(await startup, DolbyStartup.ready);
@@ -168,7 +170,7 @@ void main() {
     expect(calls.map((item) => item.method), isNot(contains('unmute')));
   });
 
-  test('HDR10 base waits for the distinct frame and PCM-ready events', () async {
+  test('HDR10 base waits for both the video frame and audio readiness', () async {
     await engine.open(Media('https://example.test/original.mkv',
         extras: {'hdr10Base': true}));
     expect(calls.single.arguments['hdr10Base'], true);

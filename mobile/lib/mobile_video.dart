@@ -72,7 +72,6 @@ const _vidzerRouting = bool.fromEnvironment('CINEMA_VIDZER_ROUTING');
 const _playbackDiagnostics = bool.fromEnvironment('CINEMA_PLAYBACK_DIAGNOSTICS');
 
 void _logPlayback(String message) => debugPrint('CinemaPlayback: $message');
-const _media3P7Base = bool.fromEnvironment('CINEMA_MEDIA3_RC');
 
 class MobileVideoPage extends StatefulWidget {
   const MobileVideoPage({
@@ -222,8 +221,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             );
           }
         },
-        hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi &&
-            source.hdrRoute?.media3Hdr10Base != true,
+        hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi,
         onRecoveryChanged: (_) {
       if (mounted && !_leaving && identical(engine, _dolby)) setState(() {});
     });
@@ -1436,9 +1434,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       headers: media.headers,
       dolbyProfile: source.hdrRoute?.output.dolbyProfile,
       hdr10Base: source.hdrRoute?.media3Hdr10Base == true,
-      p7Hdr10Base: _media3P7Base && source.hdrRoute?.source == MobileHdrSourceKind.dv7 &&
-          source.hdrRoute?.output == MobileHdrFormat.hdr10 &&
-          source.hdrRoute?.baseLayer == true && source.hdrRoute?.toneMapToSdr != true,
       hdr10PlusCodec: source.hdrRoute?.output == MobileHdrFormat.hdr10Plus &&
               (widget.videoOutput != null || source.hdrRoute?.baseLayer == true) &&
               source.plan.videoTrack != null

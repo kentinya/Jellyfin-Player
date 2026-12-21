@@ -380,7 +380,6 @@ class MobileDolbyEngine extends PlatformPlayer {
       if (_expectHdr10Base) 'hdr10Base': true,
       if (_expectHdr10Plus) 'hdr10PlusCodec': hdr10PlusCodec,
       if (playable.extras?['diagnoseVideo'] == true) 'diagnoseVideo': true,
-      if (playable.extras?['p7Hdr10Base'] == true) 'p7Hdr10Base': true,
       if (playable.extras?['lanRelay'] == true) 'lanRelay': true,
       if (hdmiAudio) 'hdmiAudio': true,
     });

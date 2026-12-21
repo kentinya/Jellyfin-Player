@@ -21,7 +21,6 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.ParserException
-import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -120,10 +119,7 @@ private class DolbyMediaSurface(
     private var expectHdr10Base = false
     @Volatile private var hdr10PlusMime: String? = null
     @Volatile private var frameHdr10Plus = false
-    private var expectBaseTrueHd = false
     private var nativeMain10Decoder = false
-    private var ffmpegTrueHdDecoder = false
-    private var trueHdSelectedOnce = false
     private val hevcMain10Profiles = setOf(CodecProfileLevel.HEVCProfileMain10,
         CodecProfileLevel.HEVCProfileMain10HDR10, CodecProfileLevel.HEVCProfileMain10HDR10Plus)
     private fun hdr10PlusProfile(mime: String) = if (mime == MimeTypes.VIDEO_H265)
@@ -299,10 +295,6 @@ private class DolbyMediaSurface(
                                 (expectedProfile != null &&
                                     codec.profileLevels.any { it.profile == expectedProfile }))
                     }.toList()
-                } else if (expectBaseTrueHd && mime == MimeTypes.AUDIO_TRUEHD) {
-                    // This route is only admitted after checking the FFmpeg
-                    // extension. Use its PCM output rather than bitstream.
-                    emptyList()
                 } else if (expectHdr10Base && mime == MimeTypes.VIDEO_DOLBY_VISION) {
                     // Media3 knows the alternate HEVC MIME for DV Profile 8.
                     // Do not select a native Dolby decoder for this route.
@@ -523,16 +515,6 @@ private class DolbyMediaSurface(
                     logVideoCodecError("video codec error decoder=$videoDecoderName", videoCodecError)
                 }
             }
-            override fun onAudioDecoderInitialized(
-                eventTime: AnalyticsListener.EventTime,
-                decoderName: String,
-                initializedTimestampMs: Long,
-                initializationDurationMs: Long,
-            ) {
-                ffmpegTrueHdDecoder = decoderName.startsWith("ffmpeg") &&
-                    decoderName.endsWith("-truehd")
-                publish()
-            }
         })
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
@@ -565,22 +547,6 @@ private class DolbyMediaSurface(
                     }
                 }
                 audio = choices(tracks, C.TRACK_TYPE_AUDIO)
-                if (expectBaseTrueHd && !trueHdSelectedOnce) {
-                    val options = audio.filter {
-                        it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_TRUEHD
-                    }
-                    val initial = options.firstOrNull {
-                        it.group.isTrackSelected(it.index)
-                    } ?: options.firstOrNull {
-                        (it.group.getTrackFormat(it.index).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0
-                    } ?: options.firstOrNull()
-                    if (initial != null) {
-                        trueHdSelectedOnce = true
-                        if (!initial.group.isTrackSelected(initial.index)) {
-                            applySelection(C.TRACK_TYPE_AUDIO, false, initial)
-                        }
-                    }
-                }
                 text = choices(tracks, C.TRACK_TYPE_TEXT)
                 if (embeddedSecondaryGroup != null &&
                     embeddedSecondaryGroup == textSelector.activePrimaryId) {
@@ -702,10 +668,6 @@ private class DolbyMediaSurface(
                             else -> null
                         }
                         require(verifyHdr10Plus == (hdr10PlusMime != null))
-                        expectBaseTrueHd = expectHdr10Base && call.argument<Boolean>("p7Hdr10Base") != true
-                        if (expectBaseTrueHd) {
-                            require(FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_TRUEHD))
-                        }
                         expectedProfile = if (expectHdr10Base || processingSdr) null else when (call.argument<Int>("dvProfile")) {
                             4 -> CodecProfileLevel.DolbyVisionProfileDvheDtr
                             5 -> CodecProfileLevel.DolbyVisionProfileDvheStn
@@ -759,8 +721,6 @@ private class DolbyMediaSurface(
                         alternativeInputMime = null
                         nativeDolbyDecoder = false
                         nativeMain10Decoder = false
-                        ffmpegTrueHdDecoder = false
-                        trueHdSelectedOnce = false
                         // Muted until Flutter verifies the actual Dolby decoder.
                         player.volume = 0f
                         val start = call.argument<Number>("start")?.toLong() ?: 0L
@@ -1232,17 +1192,13 @@ private class DolbyMediaSurface(
         val shownHdr10Base = expectHdr10Base && firstFrame && nativeMain10Decoder &&
             (inputMime == MimeTypes.VIDEO_H265 || inputMime == MimeTypes.VIDEO_DOLBY_VISION) &&
             player.videoSize.width > 0 && player.videoSize.height > 0
-        val trueHdPcmWritten = ffmpegTrueHdDecoder && audioOutputSink?.writtenMode == "pcm" &&
-            audio.any { it.group.isTrackSelected(it.index) &&
-                it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_TRUEHD }
         val serverAacSelected = !expectServerAudioOnly ||
             audio.any { it.group.isTrackSelected(it.index) &&
                 it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_AAC }
         val audioReady = serverAacSelected &&
-            (!expectBaseTrueHd || unmutedOnce || trueHdPcmWritten || manualAudioOff) &&
             (player.playbackState == Player.STATE_READY ||
                 (player.playbackState == Player.STATE_ENDED && firstFrame &&
-                    !hasAudio && !expectServerAudioOnly && !expectBaseTrueHd)) &&
+                    !hasAudio && !expectServerAudioOnly)) &&
             !audioFailureSent &&
             (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })
         val shownHdr10Plus = hdr10PlusMime != null && firstFrame && frameHdr10Plus &&

@@ -11,6 +11,7 @@ import 'package:jellyfin_universal_player/video_delivery.dart';
 import 'mobile_hdr10_trial.dart';
 import 'mobile_hdr_format.dart';
 import 'mobile_hdr_surface_options.dart';
+import 'mobile_startup_failure.dart';
 
 const nativeHdrSurfaceType = 'app.jellyfincinema/hdr_native_surface';
 
@@ -107,6 +108,11 @@ class MobileNativeHdrSession {
     this.poll = const Duration(milliseconds: 90),
   });
 
+  MobileStartupIssue startupIssue = (
+    kind: MobileStartupFailure.surfaceUnavailable,
+    message: '未取得原生显示窗口',
+  );
+
   final MethodChannel bridge;
   final Future<String> Function(String) read;
   final Future<void> Function(String, String) write;
@@ -167,6 +173,10 @@ class MobileNativeHdrSession {
         return false;
       }
 
+      startupIssue = (
+        kind: MobileStartupFailure.outputChainUnavailable,
+        message: '未能建立所需的原生显示输出',
+      );
       _lastSize = (surface.width, surface.height);
       final options = pq
           ? mpvPictureToHdrOptions(surface, pictureOptions, manualSoftware: manualSoftware)
@@ -191,6 +201,10 @@ class MobileNativeHdrSession {
       }
       await write('mute', 'yes');
       if (!_live || (await read('mute')).trim() != 'yes') return false;
+      startupIssue = (
+        kind: MobileStartupFailure.decoderOrNoFrame,
+        message: '未取得可验证的原生显示首帧',
+      );
       await open();
       final verifying = Stopwatch()..start();
       while (_live && verifying.elapsed < verifyLimit) {
@@ -203,17 +217,30 @@ class MobileNativeHdrSession {
                 await bridge.invokeMethod<bool>('pqShown')
                     .timeout(const Duration(milliseconds: 450)) == true
             : isNativeHdrPath(vo, hwdec);
-        if (decodedFrame() && ready) {
+        final decoded = decodedFrame();
+        if (decoded && ready) {
           if (!_live) return false;
           await write('mute', 'no');
           _ready = _live;
           _queueResize();
           return _live;
         }
+        if (decoded && pq && vo.trim() == 'gpu' &&
+            (manualSoftware ? const {'', 'no'}.contains(hwdec.trim()) :
+                hwdec.trim() == 'mediacodec-copy')) {
+          startupIssue = (
+            kind: MobileStartupFailure.notPresented,
+            message: '已出帧，GPU 未提交 PQ 画面',
+          );
+        }
         await Future<void>.delayed(poll);
       }
-    } catch (_) {
-      // The route owns fallback and only makes it after a verified detach.
+    } on Exception catch (error) {
+      debugPrint('Native video startup failed: ${error.runtimeType}');
+      startupIssue = (
+        kind: startupIssue.kind,
+        message: '${startupIssue.message}（${error.runtimeType}）',
+      );
     }
     return false;
   }

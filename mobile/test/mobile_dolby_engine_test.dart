@@ -29,6 +29,20 @@ void main() {
         (_) {});
   }
 
+  test('startup distinguishes a missing video frame from other timeouts',
+      () async {
+    Future<DolbyStartup> startup() => engine.waitForStartup(
+      timeout: Duration.zero,
+      reportFirstFrameTimeout: true,
+    );
+    expect(await startup(), DolbyStartup.noVideoFormat);
+    await event('state', {'videoCodec': 'video/hevc', 'renderedFirstFrame': false});
+    expect(engine.videoDecoderFailed, isFalse);
+    expect(await startup(), DolbyStartup.firstFrameTimeout);
+    await event('state', {'videoCodec': 'video/hevc', 'renderedFirstFrame': true});
+    expect(await startup(), DolbyStartup.unsupported);
+  });
+
   test('normal playback carries position and never unmutes unverified Dolby',
       () async {
     await engine.open(Media(

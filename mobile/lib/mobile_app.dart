@@ -835,6 +835,9 @@ class _LibraryState extends State<_Library> {
     final audioOutput = custom == null && !hdr10Trial
         ? (_audioOutput ?? await _savedAudioOutput)
         : MobileAudioOutput.pcm;
+    final savedDecoder = custom == null && !hdr10Trial
+        ? await MobilePlaybackPreferences.loadDecoder()
+        : MobileDecoderChoice.auto;
     if (!mounted) return;
     final navigator = Navigator.of(context);
     await _withVideoAudio(() async {
@@ -845,7 +848,7 @@ class _LibraryState extends State<_Library> {
         var target = item;
         var episodeTracks = const MobileEpisodeTracks();
         var continueFullscreen = !hdr10Trial;
-        var decoder = MobileDecoderChoice.hardware;
+        var decoder = savedDecoder;
         Duration? decoderResume;
         String? decoderMediaSource;
         while (mounted && navigator.mounted) {
@@ -882,6 +885,13 @@ class _LibraryState extends State<_Library> {
                 onTimeout: () {});
             if (!mounted || !navigator.mounted) break;
             decoder = choice;
+            final saved = await MobilePlaybackPreferences.saveDecoder(choice);
+            if (!mounted || !navigator.mounted) break;
+            if (!saved) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(content: Text('解码方式仅在当前播放会话生效。')),
+              );
+            }
             decoderResume = change.resumeAt;
             decoderMediaSource = change.mediaSourceId;
             episodeTracks = change.episodeTracks ?? const MobileEpisodeTracks();
@@ -893,7 +903,6 @@ class _LibraryState extends State<_Library> {
             episodeTracks = exit?.episodeTracks ?? const MobileEpisodeTracks();
             continueFullscreen = exit?.continueFullscreen == true;
             target = next;
-            decoder = MobileDecoderChoice.hardware;
             decoderResume = null;
             decoderMediaSource = null;
             continue;

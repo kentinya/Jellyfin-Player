@@ -1,5 +1,9 @@
 package app.jellyfincinema.jellyfin_cinema_mobile
 
+import android.hardware.DataSpace
+import android.media.MediaFormat
+import android.os.Build
+import android.view.Surface
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -7,6 +11,9 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 /** Positive identities only: unknown or accelerated codecs cannot pass manual soft mode. */
 @OptIn(UnstableApi::class)
 internal object Media3SoftwareVideo {
+    private val surfaceBridgeAvailable by lazy {
+        runCatching { System.loadLibrary("cinema_mpv_pq") }.isSuccess
+    }
     private val mimes = mapOf(
         "h264" to MimeTypes.VIDEO_H264, "hevc" to MimeTypes.VIDEO_H265,
         "vp8" to MimeTypes.VIDEO_VP8, "vp9" to MimeTypes.VIDEO_VP9,
@@ -25,13 +32,13 @@ internal object Media3SoftwareVideo {
         }.getOrDefault(false)
     }
 
-    private fun system(mime: String) = runCatching {
+    fun system(mime: String) = runCatching {
         MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false)
             .filter { it.softwareOnly && !it.hardwareAccelerated }
     }.getOrDefault(emptyList())
 
-    fun inventory(systemOnly: Boolean = false): List<String> = mimes.filterValues { mime ->
-        system(mime).isNotEmpty() || (!systemOnly && extensionAvailable(mime))
+    fun inventory(): List<String> = mimes.filterValues { mime ->
+        system(mime).isNotEmpty() || extensionAvailable(mime)
     }.keys.toList()
 
     fun confirmed(mime: String?, name: String): Boolean {
@@ -43,4 +50,23 @@ internal object Media3SoftwareVideo {
             else -> false
         }
     }
+
+    // The dav1d renderer submits PQ/HLG P010 to a Surface. Verify the actual
+    // window after the first frame. Dynamic HDR metadata has its own path.
+    fun hasHdrSurfaceRenderer(mode: String): Boolean =
+        (mode == "av1-hdr10" || mode == "av1-hlg") &&
+            extensionAvailable(MimeTypes.VIDEO_AV1) && hasSurfaceBridge()
+
+    fun hdrSurfaceTransfer(surface: Surface): Int? {
+        if (!surface.isValid || !hasSurfaceBridge()) return null
+        return when (readHdrSurfaceDataSpace(surface)) {
+            DataSpace.DATASPACE_BT2020_PQ -> MediaFormat.COLOR_TRANSFER_ST2084
+            DataSpace.DATASPACE_BT2020_HLG -> MediaFormat.COLOR_TRANSFER_HLG
+            else -> null
+        }
+    }
+
+    private fun hasSurfaceBridge(): Boolean = Build.VERSION.SDK_INT >= 28 && surfaceBridgeAvailable
+
+    private external fun readHdrSurfaceDataSpace(surface: Surface): Int
 }

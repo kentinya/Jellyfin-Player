@@ -3,12 +3,38 @@ import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_source_policy.dart';
 import 'mobile_advanced_audio.dart';
+import 'mobile_startup_plan.dart';
 
 class MobilePlaybackPreferences {
   static const _key = 'mobile_video_source_policy_v1';
   static const _audioKey = 'mobile_video_audio_output_v1';
   static const _cacheKey = 'mobile_video_high_bitrate_cache_v1';
+  static const _decoderKey = 'mobile_video_decoder_choice';
   static const _sessions = SecureSessionStore();
+
+  static Future<MobileDecoderChoice> loadDecoder() async {
+    try {
+      final saved = await _sessions.storage.read(key: _decoderKey);
+      final choice = MobileDecoderChoice.fromStoredValue(saved);
+      if (saved == 'hardware' || saved == 'software') {
+        await saveDecoder(choice);
+      }
+      return choice;
+    } on Exception catch (error) {
+      debugPrint('Could not read the mobile video decoder preference: ${error.runtimeType}');
+      return MobileDecoderChoice.auto;
+    }
+  }
+
+  static Future<bool> saveDecoder(MobileDecoderChoice choice) async {
+    try {
+      await _sessions.storage.write(key: _decoderKey, value: choice.storedValue);
+      return true;
+    } on Exception catch (error) {
+      debugPrint('Could not save the mobile video decoder preference: ${error.runtimeType}');
+      return false;
+    }
+  }
 
   static Future<MobileSourceMode> load() async {
     try {

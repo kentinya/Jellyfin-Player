@@ -61,7 +61,7 @@ void main() {
       expect(values['options/hwdec'], 'mediacodec-copy');
       expect(values['options/hwdec-software-fallback'], 'no');
       expect(values['options/vf'], 'format=dolbyvision=no');
-    }, gpuNext: true, displayModes: const ['sdr'], dolbyBaseOnly: true), isTrue);
+    }, gpuNext: true, displayModes: const ['sdr'], dolbyBaseOnly: true), isNull);
     expect(await quality.close(), isTrue);
     expect(values['vid'], 'no');
   });
@@ -119,19 +119,22 @@ void main() {
       onLost: () {},
     );
     var opens = 0;
-    bool? ready;
+    var completed = false;
     final start = quality.start(MobileHdrFormat.hdr10, const {}, () async {
       opens++;
       expect(values['options/vf'], 'original');
       values['video-out-params/pixelformat'] = 'nv12';
     }, gpuNext: true, dolbyProfile: 7, manualSoftware: true,
-        compatibleDolbyBase: MobileHdrFormat.hdr10).then((result) => ready = result);
+        compatibleDolbyBase: MobileHdrFormat.hdr10).then((result) {
+      completed = true;
+      return result;
+    });
 
     await checkedOldFrame.future.timeout(const Duration(seconds: 10));
     expect(values['options/vf'], 'format=dolbyvision=no:enhancement-layer=no');
-    expect(ready, isNull);
+    expect(completed, isFalse);
     submittedFrames++;
-    expect(await start, isTrue);
+    expect(await start, isNull);
     expect(quality.usedCompatibleBase, isTrue);
     expect(opens, 1);
     expect(await quality.close(), isTrue);
@@ -171,7 +174,7 @@ void main() {
       expect(values['options/hwdec'], 'no');
       expect(values['options/hwdec-software-fallback'], 'yes');
       expect(values['options/target-trc'], 'pq');
-    }, gpuNext: true, manualSoftware: true, verifyInputTransfer: true), isTrue);
+    }, gpuNext: true, manualSoftware: true, verifyInputTransfer: true), isNull);
     expect(diagnostics, [
       'libmpv renderer-acquired gpuNext=true output=pq',
       'libmpv open-command-complete software=true',
@@ -210,7 +213,7 @@ void main() {
       diagnostic: logs.add,
     );
     expect(await quality.start(MobileHdrFormat.hdr10, const {}, () async {},
-        gpuNext: true, manualSoftware: true), isFalse);
+        gpuNext: true, manualSoftware: true), isNotNull);
     expect(logs, contains(startsWith(
         'libmpv surface-check failed method=pqShown type=PlatformException')));
     expect(logs, contains(startsWith(

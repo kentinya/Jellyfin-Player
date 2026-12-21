@@ -103,11 +103,13 @@ class AndroidHdrFormatCapabilities implements MobileHdrFormatCapabilities {
       (await AndroidHdrDisplayCapabilities.read())?.types.toSet() ?? const {};
 
   @override
-  Future<bool> supports(MobileHdrFormat format, MediaTrackInfo track) async {
+  Future<bool> supports(MobileHdrFormat format, MediaTrackInfo track,
+      {bool software = false}) async {
     if (hdrSourceKind(track) == null) return false;
     try {
       return await _channel.invokeMethod<bool>('supportsHdrFormat', {
             'profile': format.wire,
+            'software': software,
             'codec': mobileHdrCodec(track),
             'bitDepth': track.bitDepth,
             'width': track.width,

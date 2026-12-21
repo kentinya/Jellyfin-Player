@@ -44,7 +44,6 @@ import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
-import androidx.media3.exoplayer.upstream.Loader
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -67,8 +66,7 @@ internal class DolbyMediaSurfaceFactory(private val messenger: BinaryMessenger) 
     override fun create(context: Context, id: Int, args: Any?): PlatformView =
         DolbyMediaSurface(context, messenger, id,
             softwareVideo = (args as? Map<*, *>)?.get("softwareVideo") == true,
-            verifyHdr10Plus = (args as? Map<*, *>)?.get("verifyHdr10Plus") == true,
-            systemSoftwareOnly = (args as? Map<*, *>)?.get("systemSoftwareOnly") == true)
+            verifyHdr10Plus = (args as? Map<*, *>)?.get("verifyHdr10Plus") == true)
 }
 
 @OptIn(UnstableApi::class)
@@ -78,7 +76,6 @@ private class DolbyMediaSurface(
     id: Int,
     private val softwareVideo: Boolean,
     private val verifyHdr10Plus: Boolean,
-    private val systemSoftwareOnly: Boolean,
 ) : PlatformView {
     private val channel = MethodChannel(messenger, "app.jellyfincinema/dolby_surface/$id")
     @Volatile private var diagnoseVideo = false
@@ -197,9 +194,9 @@ private class DolbyMediaSurface(
                 eventHandler: Handler, eventListener: VideoRendererEventListener,
                 allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>,
             ) {
-                if (!verifyHdr10Plus || softwareVideo) {
+                if (!verifyHdr10Plus) {
                     super.buildVideoRenderers(context,
-                        if (softwareVideo && !systemSoftwareOnly) extensionRendererMode else EXTENSION_RENDERER_MODE_OFF,
+                        if (softwareVideo) extensionRendererMode else EXTENSION_RENDERER_MODE_OFF,
                         mediaCodecSelector, softwareVideo && enableDecoderFallback,
                         eventHandler, eventListener, allowedVideoJoiningTimeMs, out)
                     return
@@ -211,6 +208,7 @@ private class DolbyMediaSurface(
                 }
                 val builder = MediaCodecVideoRenderer.Builder(context)
                     .setMediaCodecSelector(mediaCodecSelector)
+                    .setEnableDecoderFallback(softwareVideo && enableDecoderFallback)
                     .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
                     .setEventHandler(eventHandler)
                     .setEventListener(eventListener)
@@ -286,19 +284,15 @@ private class DolbyMediaSurface(
                 val hdr10Plus = hdr10PlusMime
                 val eligible = if (hdr10Plus != null && mime.startsWith("video/")) {
                     if (mime != hdr10Plus) emptyList() else candidates.filter { codec ->
-                        codec.hardwareAccelerated && codec.profileLevels.any { level ->
+                        (if (softwareVideo) codec.softwareOnly && !codec.hardwareAccelerated
+                        else codec.hardwareAccelerated) && codec.profileLevels.any { level ->
                             level.profile == hdr10PlusProfile(mime)
                         }
                     }
-                } else if (softwareVideo && mime.startsWith("video/")) {
-                    if (strictSurface && mime == MimeTypes.VIDEO_DOLBY_VISION) emptyList()
-                    else candidates.filter { it.softwareOnly && !it.hardwareAccelerated }
-                } else if (strictSurface && mime.startsWith("video/")) {
-                    // Pass qualified hardware candidates to Media3 so it can
-                    // sort them against the actual video format. A Dolby
-                    // decoder still has to advertise the admitted profile.
+                } else if ((strictSurface || softwareVideo) && mime.startsWith("video/")) {
                     candidates.asSequence().filter { codec ->
-                        codec.hardwareAccelerated &&
+                        (if (softwareVideo) codec.softwareOnly && !codec.hardwareAccelerated
+                        else codec.hardwareAccelerated) &&
                             (!expectHdr10Base || mime != MimeTypes.VIDEO_H265 ||
                                 codec.profileLevels.any { it.profile in hevcMain10Profiles }) &&
                             (mime != MimeTypes.VIDEO_DOLBY_VISION ||
@@ -505,14 +499,18 @@ private class DolbyMediaSurface(
                 }.getOrNull()
                 nativeMain10Decoder = expectHdr10Base && runCatching {
                     MediaCodecSelector.DEFAULT.getDecoderInfos(MimeTypes.VIDEO_H265, false, false)
-                        .any { codec -> codec.name == decoderName && codec.hardwareAccelerated &&
+                        .any { codec -> codec.name == decoderName &&
+                            (if (softwareVideo) codec.softwareOnly && !codec.hardwareAccelerated
+                            else codec.hardwareAccelerated) &&
                             codec.profileLevels.any { it.profile in hevcMain10Profiles } }
                 }.getOrDefault(false)
                 nativeDolbyDecoder = !expectHdr10Base && runCatching {
                     MediaCodecSelector.DEFAULT
                         .getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)
                         .any { codec ->
-                            codec.name == decoderName && codec.hardwareAccelerated &&
+                            codec.name == decoderName &&
+                                (if (softwareVideo) codec.softwareOnly && !codec.hardwareAccelerated
+                                else codec.hardwareAccelerated) &&
                                 codec.profileLevels.any { it.profile == expectedProfile }
                         }
                 }.getOrDefault(false)
@@ -622,12 +620,10 @@ private class DolbyMediaSurface(
                 val kind = when {
                     transient -> "network"
                     refused || status != null -> "source"
-                    originalSdr && !firstFrame && causes.any {
-                        it is ParserException ||
-                            (it is Loader.UnexpectedLoaderException &&
-                                (it.cause is IllegalStateException || it.cause is IllegalArgumentException))
-                    } -> "mediaFormat"
-                    error.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..
+                    causes.any { it is ParserException } ||
+                        error.errorCode in PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED..
+                            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "mediaFormat"
+                    error.errorCode in PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED..
                             PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE -> "source"
                     error.errorCode in setOf(
                         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
@@ -781,7 +777,11 @@ private class DolbyMediaSurface(
                             player.playWhenReady = play
                         }
                         val videoSurface = view.videoSurfaceView as? SurfaceView
-                        if (strictSurface) requireNotNull(videoSurface) { "SurfaceView unavailable" }
+                        if (strictSurface && videoSurface == null) {
+                            channel.invokeMethod("failure", "surface")
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
                         if (processingSdr) {
                             attachPq(requireNotNull(videoSurface),
                                 call.argument<Boolean>("pictureProcessing") == true, startPlayer)
@@ -877,7 +877,8 @@ private class DolbyMediaSurface(
                     }
                 }
                 result.success(null)
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w(videoLogTag, "operation=${call.method} failed type=${error.javaClass.simpleName}")
                 result.error("dolby_playback_failed", "Unable to perform Dolby playback operation", null)
             }
         }
@@ -1218,6 +1219,14 @@ private class DolbyMediaSurface(
 
     private fun publish() {
         if (!prepared || disposed) return
+        val surfaceTransfer = if (firstFrame && softwareVideo &&
+            videoDecoderName == "libdav1d" && frameOutputTransfer == null &&
+            (expectedTransfer == MediaFormat.COLOR_TRANSFER_ST2084 ||
+                expectedTransfer == MediaFormat.COLOR_TRANSFER_HLG)) {
+            (view.videoSurfaceView as? SurfaceView)?.holder?.surface
+                ?.let(Media3SoftwareVideo::hdrSurfaceTransfer)
+        } else null
+        val verifiedTransfer = frameOutputTransfer ?: surfaceTransfer
         val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         val shownDolby = firstFrame && inputMime == MimeTypes.VIDEO_DOLBY_VISION && nativeDolbyDecoder
         val shownHdr10Base = expectHdr10Base && firstFrame && nativeMain10Decoder &&
@@ -1258,10 +1267,11 @@ private class DolbyMediaSurface(
             "dolby" to shownDolby,
             "hdr10Base" to shownHdr10Base,
             "hdr10Plus" to shownHdr10Plus,
+            "renderedFirstFrame" to firstFrame,
             "surfaceReady" to (strictSurface &&
                 (!softwareVideo || videoDecoderHardware == false) &&
                 (if (processingSdr) pqShown else firstFrame) &&
-                (expectedTransfer == null || frameOutputTransfer == expectedTransfer) &&
+                (expectedTransfer == null || verifiedTransfer == expectedTransfer) &&
                 (!expectServerSdr || (inputMime == MimeTypes.VIDEO_H264 &&
                     (frameOutputTransfer == MediaFormat.COLOR_TRANSFER_SDR_VIDEO ||
                         (frameOutputTransfer == null && serverDeclaredSdr)))) &&
@@ -1291,7 +1301,7 @@ private class DolbyMediaSurface(
             "pqSurfaceSubmitted" to (processingSdr && pqShown),
             "outputTransfer" to if (processingSdr) {
                 if (pqShown) "pq" else null
-            } else if (firstFrame) when (frameOutputTransfer) {
+            } else if (firstFrame) when (verifiedTransfer) {
                 MediaFormat.COLOR_TRANSFER_ST2084 -> "pq"
                 MediaFormat.COLOR_TRANSFER_HLG -> "hlg"
                 MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> "sdr"

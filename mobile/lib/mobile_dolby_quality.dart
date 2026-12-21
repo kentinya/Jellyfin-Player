@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import 'mobile_hdr_format.dart';
+import 'mobile_network_recovery.dart';
+import 'mobile_startup_failure.dart';
 
 /// mpv owns decode and filters; Android owns the HDR window. Scoped to a
 /// single attempt, and restores the original output before falling back.
@@ -39,13 +41,36 @@ class MobileDolbyQuality {
   String? outputTransfer;
   bool usedCompatibleBase = false;
   bool filtersEnabled = false;
-  String failure = '未取得画质渲染窗口';
 
   /// The player error stream also carries audio and transient codec logs.
   static bool abortOnPlayerError({required bool networkFailure}) =>
       networkFailure;
 
-  Future<bool> start(
+  /// Only engine errors with a specific cause can override the frame checks.
+  /// A timeout, EOF or unknown format on its own gives no such evidence.
+  static MobileStartupIssue? confirmedPlayerFailure(String message) {
+    final text = message.toLowerCase();
+    if (MobileNetworkRecovery.transientFailure(text) ||
+        RegExp(r'\bhttp(?:s)? (?:error |status |returned )?[45]\d\d\b|tls handshake failed')
+            .hasMatch(text)) {
+      return (kind: MobileStartupFailure.readError, message: '无法读取当前原片');
+    }
+    if (text.contains('could not find codec parameters') ||
+        text.contains('invalid container header') ||
+        text.contains('error parsing container')) {
+      return (
+        kind: MobileStartupFailure.containerInvalid,
+        message: '容器或轨道解析失败',
+      );
+    }
+    if (text.contains('could not open/initialize audio device') ||
+        text.contains('audio output initialization failed')) {
+      return (kind: MobileStartupFailure.audioFailed, message: '音频输出初始化失败');
+    }
+    return null;
+  }
+
+  Future<MobileStartupIssue?> start(
     MobileHdrFormat input,
     Map<String, String> pictureOptions,
     Future<void> Function() open, {
@@ -62,8 +87,17 @@ class MobileDolbyQuality {
     bool directDecode = false,
   }) async {
     if (!gpuNext && !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
-      return false;
+      return (
+        kind: MobileStartupFailure.outputChainUnavailable,
+        message: '没有适用的画质输出。',
+      );
     }
+    var kind = MobileStartupFailure.surfaceUnavailable;
+    var failure = '未取得画质渲染窗口';
+    MobileStartupIssue failed() => (
+      kind: _lost ? MobileStartupFailure.surfaceUnavailable : kind,
+      message: _lost ? '画质渲染窗口已丢失' : failure,
+    );
     filtersEnabled = gpuNext && pictureOptions.isNotEmpty;
     final startupClock = Stopwatch()..start();
     var stage = 'acquire-window';
@@ -97,12 +131,13 @@ class MobileDolbyQuality {
         }).timeout(const Duration(milliseconds: 450));
         if (acquired == false) {
           failure = '系统显示窗口或 gpu-next 初始化失败';
-          return false;
+          return failed();
         }
         if (acquired is String && displayModes.contains(acquired)) {
           diagnostic?.call('libmpv renderer-acquired gpuNext=$gpuNext output=$acquired');
           final hdrOutput = acquired != 'sdr';
           outputTransfer = acquired;
+          kind = MobileStartupFailure.outputChainUnavailable;
           final settings = {
             'options/vo': 'libmpv',
             // Media Kit initializes vid=no; our render API surface doesn't
@@ -124,21 +159,22 @@ class MobileDolbyQuality {
             'mute': 'yes',
           };
           for (final setting in settings.entries) {
-            if (!_live) return false;
+            if (!_live) return failed();
             stage = 'configure:${setting.key}';
             failure = '画质参数设置失败（${setting.key}）';
             _saved[setting.key] = await read(setting.key);
             await write(setting.key, setting.value);
           }
-          if (!_live) return false;
+          if (!_live) return failed();
           stage = 'verify-decoder-options';
+          kind = MobileStartupFailure.decoderOrNoFrame;
           if ((await read('vid')).trim() != 'auto') {
             failure = 'Vidzer 无法启用视频轨';
-            return false;
+            return failed();
           }
           if (manualSoftware && (await read('options/hwdec')).trim() != 'no') {
             failure = 'Vidzer 未能关闭硬解';
-            return false;
+            return failed();
           }
           _opened = true;
           stage = 'open-source';
@@ -225,13 +261,26 @@ class MobileDolbyQuality {
             final safeMatrix = const {
               'dolbyvision', 'bt.2020-ncl', 'bt.2020-cl', 'bt.709', 'bt.601',
             }.contains(matrix) ? matrix : '未报告';
-            failure = !decoderMatches || pixel.isEmpty
-                ? '未取得 $expected 的视频帧'
-                : state[5] != true
-                    ? '硬解已出帧，GPU 未提交画面'
-                    : dolbyProfile != null && matrix != 'dolbyvision'
-                        ? 'GPU 已提交画面，但视频帧未报告杜比色彩数据（$safeMatrix）'
-                        : 'GPU 已提交画面，但片源格式未通过检查';
+            (kind, failure) = switch ((decoderMatches, pixel, state[5])) {
+              (false, _, _) || (_, '', _) => (
+                MobileStartupFailure.decoderOrNoFrame,
+                '未取得 $expected 的视频帧',
+              ),
+              (_, _, false) => (
+                MobileStartupFailure.notPresented,
+                '已出帧，GPU 未提交画面',
+              ),
+              (_, _, true) when dolbyProfile != null && matrix.isNotEmpty &&
+                  matrix != 'dolbyvision' && framesBeforeBase == null => (
+                MobileStartupFailure.noDolbyMetadata,
+                '已提交画面，但视频帧未报告杜比色彩数据（$safeMatrix）',
+              ),
+              (_, _, true) => (
+                MobileStartupFailure.decoderOrNoFrame,
+                '已提交画面，但输出验收未通过',
+              ),
+              _ => (MobileStartupFailure.decoderOrNoFrame, '首帧验收原因未明'),
+            };
             if (_live && firstFrame &&
                 (baseReady || (framesBeforeBase == null && processed))) {
               usedCompatibleBase = baseReady;
@@ -242,28 +291,11 @@ class MobileDolbyQuality {
               stage = 'unmute';
               await write('mute', _saved['mute'] ?? 'no');
               ready = _live;
-              return ready;
+              return ready ? null : failed();
             }
             await Future<void>.delayed(const Duration(milliseconds: 90));
           }
           if (_live && stage != 'compatible-base-switch') stage = 'first-frame-deadline';
-          if (_live && manualSoftware) {
-            final detail = await Future.wait([
-              read('hwdec-current'),
-              read('core-idle'),
-              read('paused-for-cache'),
-              read('demuxer-cache-time'),
-              read('video-params/pixelformat'),
-              read('video-out-params/pixelformat'),
-            ]);
-            if (_live) {
-              final values = detail.map(startupStateValue).toList();
-              failure += '\n硬解 ${values[0]} · 空闲 ${values[1]}'
-                  ' · 缓冲暂停 ${values[2]} · 缓存秒数 ${values[3]}'
-                  '\n解码像素 ${values[4]} · 输出像素 ${values[5]}';
-              if (preferDav1d) failure += ' · 选用 dav1d';
-            }
-          }
           if (diagnostic != null && _live) {
             final selected = startupStateValue(await read('vid'));
             final decoder = startupStateValue(await read('video-codec'));
@@ -272,13 +304,13 @@ class MobileDolbyQuality {
                 'codec=$decoder decodedPixel=$decoded output=$reportedOutput '
                 'submitted=$reportedSubmission');
           }
-          return false;
+          return failed();
         }
         await Future<void>.delayed(const Duration(milliseconds: 90));
       }
       if (_live) stage = 'acquire-window-deadline';
-    } catch (error) {
-      // Caller restores the original playback path after the renderer closes.
+    } on Exception catch (error) {
+      failure += '（$stage · ${error.runtimeType}）';
       diagnostic?.call('libmpv startup exception stage=$stage type=${error.runtimeType}');
     } finally {
       if (!ready) {
@@ -286,7 +318,7 @@ class MobileDolbyQuality {
             'current=${current()} surfaceLost=$_lost closing=${_close != null} $lastCheck');
       }
     }
-    return false;
+    return failed();
   }
 
   static String startupStateValue(String raw) {
@@ -343,17 +375,26 @@ class MobileDolbyQuality {
     bool ok = true;
     try {
       if (_opened) await stop();
-    } catch (_) { ok = false; }
+    } on Exception catch (error) {
+      diagnostic?.call('libmpv cleanup failed type=${error.runtimeType}');
+      ok = false;
+    }
     try {
       if (_leaseRequested) {
         await channel.invokeMethod<void>('releaseMpvPq')
             .timeout(const Duration(seconds: 2));
       }
-    } catch (_) { ok = false; }
+    } on Exception catch (error) {
+      diagnostic?.call('libmpv cleanup failed type=${error.runtimeType}');
+      ok = false;
+    }
     for (final entry in _saved.entries.toList().reversed) {
       try {
         await write(entry.key, entry.value);
-      } catch (_) { ok = false; }
+      } on Exception catch (error) {
+        diagnostic?.call('libmpv option restore failed type=${error.runtimeType}');
+        ok = false;
+      }
     }
     channel.setMethodCallHandler(null);
     return ok;

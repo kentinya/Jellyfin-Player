@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'mobile_media3_diagnostics.dart';
+import 'mobile_startup_failure.dart';
 
 const mobileDolbyAudioError = '当前音轨无法解码或输出，可尝试切换音轨。';
 
@@ -17,12 +18,11 @@ const _dolbySurfaceType = 'app.jellyfincinema/dolby_surface';
 class MobileDolbySurface extends StatelessWidget {
   const MobileDolbySurface({
     super.key, required this.onReady, this.softwareVideo = false,
-    this.verifyHdr10Plus = false, this.systemSoftwareOnly = false,
+    this.verifyHdr10Plus = false,
   });
   final ValueChanged<MethodChannel> onReady;
   final bool softwareVideo;
   final bool verifyHdr10Plus;
-  final bool systemSoftwareOnly;
 
   @override
   Widget build(BuildContext context) => PlatformViewLink(
@@ -35,7 +35,6 @@ class MobileDolbySurface extends StatelessWidget {
             creationParams: {
               'softwareVideo': softwareVideo,
               if (verifyHdr10Plus) 'verifyHdr10Plus': true,
-              if (systemSoftwareOnly) 'systemSoftwareOnly': true,
             },
             creationParamsCodec: const StandardMessageCodec(),
             onFocus: () => params.onFocusChanged(true),
@@ -56,12 +55,62 @@ class MobileDolbySurface extends StatelessWidget {
 enum DolbyStartup {
   ready,
   unsupported,
+  videoDecoder,
+  noVideoFormat,
+  firstFrameTimeout,
+  pageLeft,
+  surfaceUnavailable,
+  outputUnavailable,
   mediaFormat,
   network,
   sourceRejected,
   audioUnsupported,
   hdrProcessingUnavailable,
 }
+
+MobileStartupIssue? media3StartupIssue(DolbyStartup status) => switch (status) {
+  DolbyStartup.ready => null,
+  DolbyStartup.unsupported => (
+    kind: MobileStartupFailure.decoderOrNoFrame,
+    message: '起播验收未通过，原因未明。',
+  ),
+  DolbyStartup.videoDecoder => (
+    kind: MobileStartupFailure.decoderOrNoFrame,
+    message: '视频轨没有可用解码器，或视频解码器报错。',
+  ),
+  DolbyStartup.noVideoFormat => (
+    kind: MobileStartupFailure.decoderOrNoFrame,
+    message: '起播超时，未收到视频输入格式。',
+  ),
+  DolbyStartup.firstFrameTimeout => (
+    kind: MobileStartupFailure.decoderOrNoFrame,
+    message: '收到视频输入格式，但未取得首帧。',
+  ),
+  DolbyStartup.pageLeft => (
+    kind: MobileStartupFailure.pageLeft,
+    message: '已离开播放页。',
+  ),
+  DolbyStartup.surfaceUnavailable => (
+    kind: MobileStartupFailure.surfaceUnavailable,
+    message: '未取得可用的 Android 渲染窗口。',
+  ),
+  DolbyStartup.outputUnavailable || DolbyStartup.hdrProcessingUnavailable => (
+    kind: MobileStartupFailure.outputChainUnavailable,
+    message: '无法确认所需的 HDR 显示输出。',
+  ),
+  DolbyStartup.mediaFormat => (
+    kind: MobileStartupFailure.containerInvalid,
+    message: '容器或轨道解析失败。',
+  ),
+  DolbyStartup.network || DolbyStartup.sourceRejected => (
+    kind: MobileStartupFailure.readError,
+    message: '读取原片失败，请检查服务器连接或登录状态。',
+  ),
+  DolbyStartup.audioUnsupported => (
+    kind: MobileStartupFailure.audioFailed,
+    message: '音频播放失败，当前播放器的音频恢复未成功。',
+  ),
+};
 
 enum MobileSdrFallback { media3Software, mpvSoftware }
 
@@ -124,6 +173,8 @@ class MobileDolbyEngine extends PlatformPlayer {
   bool hdr10PlusConfirmed = false;
   bool? actualVideoHardware;
   bool videoDecoderFailed = false;
+  bool _receivedVideoFormat = false;
+  bool _renderedFirstFrame = false;
   bool _expectHdr10Base = false;
   bool _expectHdr10Plus = false;
   bool _expectNativeDolby = false;
@@ -133,9 +184,20 @@ class MobileDolbyEngine extends PlatformPlayer {
   String secondarySubtitleId = 'no';
   Future<DolbyStartup> waitForStartup({
     Duration timeout = const Duration(seconds: 9),
+    bool reportFirstFrameTimeout = false,
   }) => _startup.future.timeout(
     timeout,
-    onTimeout: () => DolbyStartup.unsupported,
+    onTimeout: () {
+      if (!reportFirstFrameTimeout) return DolbyStartup.unsupported;
+      if (_renderedFirstFrame) {
+        return _expectHdr10Plus && !hdr10PlusConfirmed
+            ? DolbyStartup.outputUnavailable
+            : DolbyStartup.unsupported;
+      }
+      return _receivedVideoFormat
+          ? DolbyStartup.firstFrameTimeout
+          : DolbyStartup.noVideoFormat;
+    },
   );
 
   void abortStartup() => _settle(DolbyStartup.unsupported);
@@ -161,6 +223,8 @@ class MobileDolbyEngine extends PlatformPlayer {
         'network' => DolbyStartup.network,
         'source' => DolbyStartup.sourceRejected,
         'mediaFormat' => DolbyStartup.mediaFormat,
+        'videoDecoder' => DolbyStartup.videoDecoder,
+        'surface' => DolbyStartup.surfaceUnavailable,
         'audio' => DolbyStartup.audioUnsupported,
         'hdrProcessing' => DolbyStartup.hdrProcessingUnavailable,
         _ => DolbyStartup.unsupported,
@@ -181,6 +245,8 @@ class MobileDolbyEngine extends PlatformPlayer {
     }
     if (call.method != 'state' || call.arguments is! Map) return;
     final data = call.arguments as Map;
+    _receivedVideoFormat |= data['videoCodec'] is String;
+    _renderedFirstFrame |= data['renderedFirstFrame'] == true;
     actualVideoHardware = data['videoHardware'] as bool?;
     final videos = (data['width'] as int? ?? 0, data['height'] as int? ?? 0);
     final params = VideoParams(

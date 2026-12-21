@@ -112,22 +112,28 @@ class MainActivity : FlutterActivity() {
         super.onStop()
     }
 
+    private val regularDecoders by lazy {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { !it.isEncoder }
+    }
     private val hardwareDecoders by lazy {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             // Older releases do not expose whether a codec is hardware accelerated.
             emptyList()
         } else {
-            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-                .filter { !it.isEncoder && !it.isAlias && it.isHardwareAccelerated }
+            regularDecoders.filter { !it.isAlias && it.isHardwareAccelerated }
         }
     }
 
-    private val capsByMime = mutableMapOf<String, List<MediaCodecInfo.CodecCapabilities>>()
+    private val capsByMime = mutableMapOf<Pair<String, Boolean>, List<MediaCodecInfo.CodecCapabilities>>()
 
     @Synchronized
-    private fun capabilities(mime: String): List<MediaCodecInfo.CodecCapabilities> =
-        capsByMime.getOrPut(mime) {
-            hardwareDecoders.mapNotNull { info ->
+    private fun capabilities(mime: String, software: Boolean): List<MediaCodecInfo.CodecCapabilities> =
+        capsByMime.getOrPut(mime to software) {
+            val systemNames = if (software) Media3SoftwareVideo.system(mime).map { it.name }.toSet()
+                else emptySet()
+            val decoders = if (software) regularDecoders.filter { it.name in systemNames }
+                else hardwareDecoders
+            decoders.mapNotNull { info ->
                 runCatching { info.getCapabilitiesForType(mime) }
                     .getOrNull()?.takeUnless { caps ->
                         caps.isFeatureRequired(MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback) ||
@@ -230,9 +236,7 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             val method = call.method
             if (method == "media3SoftwareVideoInventory") {
-                result.success(Media3SoftwareVideo.inventory(
-                    systemOnly = call.argument<Boolean>("systemOnly") == true,
-                ))
+                result.success(Media3SoftwareVideo.inventory())
                 return@setMethodCallHandler
             }
             if (method == "media3AudioInventory") {
@@ -311,6 +315,7 @@ class MainActivity : FlutterActivity() {
             val height = call.argument<Int>("height")
             val fps = call.argument<Double>("fps")
             val bitrate = call.argument<Number>("bitrate")?.toLong()
+            val software = call.argument<Boolean>("software") == true
             Thread {
                 val answer = runCatching<Any> {
                     when (method) {
@@ -332,7 +337,8 @@ class MainActivity : FlutterActivity() {
                                 else -> null
                             }
                             mode != null && width != null && height != null && fps != null &&
-                                supportsVideo(mode, width, height, fps, bitrate)
+                                (supportsVideo(mode, width, height, fps, bitrate, software) ||
+                                    (software && Media3SoftwareVideo.hasHdrSurfaceRenderer(mode)))
                         }
                         else -> profile != null && width != null && height != null && fps != null &&
                             supportsVideo(profile, width, height, fps, bitrate)
@@ -368,7 +374,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun supportsVideo(
-        profile: String, width: Int, height: Int, fps: Double, bitrate: Long?
+        profile: String, width: Int, height: Int, fps: Double, bitrate: Long?,
+        software: Boolean = false,
     ): Boolean {
         val (mime, androidProfile) = when (profile) {
             "avc-baseline" -> MediaFormat.MIMETYPE_VIDEO_AVC to MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
@@ -398,7 +405,7 @@ class MainActivity : FlutterActivity() {
             "av1-hdr10plus" -> MediaFormat.MIMETYPE_VIDEO_AV1 to MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus
             else -> return false
         }
-        return capabilities(mime).any { caps ->
+        return capabilities(mime, software).any { caps ->
             runCatching {
                 val video = caps.videoCapabilities ?: return@runCatching false
                 // Main10 carries the HDR10 base bitstream. Some vendors list

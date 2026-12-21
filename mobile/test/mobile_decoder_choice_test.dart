@@ -3,6 +3,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_decoder_choice.dart';
 
 void main() {
+  test('legacy hardware migrates to auto, explicit hardware round trips', () {
+    expect(MobileDecoderChoice.fromStoredValue('hardware'), MobileDecoderChoice.auto);
+    expect(MobileDecoderChoice.fromStoredValue(null), MobileDecoderChoice.auto);
+    for (final choice in MobileDecoderChoice.values) {
+      expect(MobileDecoderChoice.fromStoredValue(choice.storedValue), choice);
+    }
+  });
+
   testWidgets('no decoder is selected before actual readback', (tester) async {
     final changes = <MobileDecoderChoice>[];
     await tester.pumpWidget(MaterialApp(home: Scaffold(

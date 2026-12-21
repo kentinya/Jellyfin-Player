@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:jellyfin_cinema_mobile/mobile_dolby_engine.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
 import 'package:jellyfin_cinema_mobile/mobile_original_output.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
@@ -25,103 +24,6 @@ MediaTrackInfo video(String range, {int? profile, int? base}) =>
     });
 
 void main() {
-  test('Media3 runtime decoder rejection tries system software before libmpv',
-      () async {
-    for (final (range, initial, decoderFailed, softwareAvailable, softwareReady,
-        expected) in [
-      ('HDR10', DolbyStartup.unsupported, true, true, true,
-        ['Media3 hardware', 'Media3 software']),
-      ('SDR', DolbyStartup.unsupported, true, true, false,
-        ['Media3 hardware', 'Media3 software', 'libmpv']),
-      ('HDR10', DolbyStartup.unsupported, true, false, false,
-        ['Media3 hardware', 'libmpv']),
-      ('SDR', DolbyStartup.unsupported, false, true, false,
-        ['Media3 hardware', 'libmpv']),
-      ('SDR', DolbyStartup.mediaFormat, false, true, false,
-        ['Media3 hardware', 'libmpv']),
-      ('HDR10', DolbyStartup.network, false, true, false,
-        ['Media3 hardware', 'libmpv']),
-    ]) {
-      final attempts = <String>[];
-      final ready = await startOriginalVideo(
-        pictureProcessing: false,
-        current: () => true,
-        tryMedia3: () => startMedia3Original(
-          preferSoftware: false,
-          current: () => true,
-          select: (software) => media3OriginalOutput(video(range),
-            displays: {2},
-            convertSdr: true,
-            preferSoftware: software,
-            supportsSystemSoftware: () async => softwareAvailable,
-            supportsHardwareVideo: () async => true,
-            supportsHardwareHdr: (_) async => true,
-          ),
-          tryOutput: (output) async {
-            attempts.add(output.software ? 'Media3 software' : 'Media3 hardware');
-            expect(output.sdrToHdr, range == 'SDR');
-            expect(output.hdr?.output,
-                range == 'HDR10' ? MobileHdrFormat.hdr10 : null);
-            return (
-              status: output.software && softwareReady ? DolbyStartup.ready : initial,
-              videoDecoderFailed: decoderFailed,
-            );
-          },
-        ),
-        tryMpv: ({required retry}) async {
-          expect(retry, isTrue);
-          attempts.add('libmpv');
-          return true;
-        },
-      );
-      expect(ready, isTrue);
-      expect(attempts, expected);
-    }
-  });
-
-  test(
-      'engine order has one fallback, and picture processing never calls Media3',
-      () async {
-    for (final (quality, media3Ready, mpvReady, expected) in [
-      (true, false, false, ['libmpv']),
-      (true, false, true, ['libmpv']),
-      (false, true, false, ['Media3']),
-      (false, false, false, ['Media3', 'libmpv retry']),
-      (false, false, true, ['Media3', 'libmpv retry']),
-    ]) {
-      final attempts = <String>[];
-      final ready = await startOriginalVideo(
-        pictureProcessing: quality,
-        current: () => true,
-        tryMedia3: () async {
-          attempts.add('Media3');
-          return media3Ready;
-        },
-        tryMpv: ({required retry}) async {
-          attempts.add(retry ? 'libmpv retry' : 'libmpv');
-          return mpvReady;
-        },
-      );
-      expect(attempts, expected);
-      expect(ready, (quality ? false : media3Ready) || mpvReady);
-    }
-  });
-
-  test('leaving after Media3 failure cancels the one libmpv retry', () async {
-    var current = true;
-    expect(
-        await startOriginalVideo(
-          pictureProcessing: false,
-          current: () => current,
-          tryMedia3: () async {
-            current = false;
-            return false;
-          },
-          tryMpv: ({required retry}) async => fail('should not retry'),
-        ),
-        isFalse);
-  });
-
   test('SDR uses confirmed hardware or system software and obeys PQ support',
       () async {
     for (final (hardware, soft, displays) in [
@@ -134,8 +36,8 @@ void main() {
       final media3 = await media3OriginalOutput(original,
           displays: displays,
           convertSdr: true,
-          preferSoftware: false,
-          supportsSystemSoftware: () async => soft,
+          software: !hardware,
+          supportsMedia3Software: (_) async => soft,
           supportsHardwareVideo: () async => hardware,
           supportsHardwareHdr: (_) async => false);
       if (!hardware && !soft) {
@@ -152,19 +54,19 @@ void main() {
     }
   });
 
-  test('confirmed hardware is checked before probing system software',
+  test('confirmed hardware is checked before probing Media3 software',
       () async {
     final checks = <String>[];
     final output = await media3OriginalOutput(
       video('SDR'),
       displays: {},
       convertSdr: false,
-      preferSoftware: false,
+      software: false,
       supportsHardwareVideo: () async {
         checks.add('hardware');
         return true;
       },
-      supportsSystemSoftware: () async {
+      supportsMedia3Software: (_) async {
         checks.add('software');
         return true;
       },
@@ -174,25 +76,32 @@ void main() {
     expect(checks, ['hardware']);
   });
 
-  test('Media3 builds lacking P7 base extraction leave it to libmpv', () async {
-    final original = video('DOVIWithELHDR10Plus', profile: 7, base: 6);
-    final output = await media3OriginalOutput(
-      original,
-      displays: {2, 4},
-      convertSdr: false,
-      preferSoftware: false,
-      supportsHardwareVideo: () async => false,
-      supportsSystemSoftware: () async => true,
-      supportsHardwareHdr: (_) async => true,
-      media3P7Base: false,
-    );
-    expect(output, isNull);
-    expect(
-        mpvOriginalOutput(original,
-                displays: {2, 4}, convertSdr: false, software: true)
-            ?.hdr
-            ?.output,
-        MobileHdrFormat.hdr10);
+  test('HDR and Dolby Media3 software use the same ordered output candidates',
+      () async {
+    for (final (track, format) in [
+      (video('HDR10Plus'), MobileHdrFormat.hdr10Plus),
+      (video('DOVI', profile: 5, base: 0), MobileHdrFormat.dolby5),
+      (video('DOVIWithHDR10Plus', profile: 8, base: 1), MobileHdrFormat.hdr10),
+    ]) {
+      final checked = <MobileHdrFormat?>[];
+      final output = await media3OriginalOutput(
+        track,
+        displays: {1, 2, 4},
+        convertSdr: false,
+        software: true,
+        supportsMedia3Software: (candidate) async {
+          checked.add(candidate);
+          return candidate == format;
+        },
+        supportsHardwareVideo: () async => fail('manual software'),
+        supportsHardwareHdr: (_) async => fail('manual software'),
+      );
+      expect(output?.hdr?.output, format);
+      expect(output?.software, isTrue);
+      expect(checked, format == MobileHdrFormat.hdr10
+          ? [MobileHdrFormat.dolby8, MobileHdrFormat.hdr10Plus, format]
+          : [format]);
+    }
   });
 
   test('dual P10 output selects verified native, HDR10+ or HDR10 in order',
@@ -204,8 +113,8 @@ void main() {
         media3OriginalOutput(original,
             displays: displays,
             convertSdr: true,
-            preferSoftware: software,
-            supportsSystemSoftware: () async => software,
+            software: software,
+            supportsMedia3Software: (format) async => software && format == MobileHdrFormat.hdr10,
             supportsHardwareVideo: () async => false,
             supportsHardwareHdr: (format) async => supported.contains(format));
     const supported = {
@@ -270,8 +179,8 @@ void main() {
         media3OriginalOutput(original,
             displays: displays,
             convertSdr: true,
-            preferSoftware: false,
-            supportsSystemSoftware: () async => fail('no compatible base'),
+            software: false,
+            supportsMedia3Software: (format) async => false,
             supportsHardwareVideo: () async => fail('requires the P4 profile'),
             supportsHardwareHdr: (format) async =>
                 supportsP4 && format == MobileHdrFormat.dolby4);

@@ -97,10 +97,10 @@ class MobileSoftwareVideo {
     }
   }
 
-  static Future<MobileSoftwareVideo> probeMedia3({bool systemOnly = false}) async {
+  static Future<MobileSoftwareVideo> probeMedia3() async {
     try {
       final values = await _channel.invokeListMethod<String>(
-          'media3SoftwareVideoInventory', {'systemOnly': systemOnly})
+          'media3SoftwareVideoInventory')
           .timeout(const Duration(milliseconds: 900));
       return MobileSoftwareVideo._manual(
         Set.unmodifiable((values ?? const <String>[])

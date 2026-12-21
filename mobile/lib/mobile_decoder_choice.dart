@@ -1,12 +1,8 @@
 import 'package:flutter/material.dart';
 
-enum MobileDecoderChoice {
-  hardware('硬解'),
-  software('软解');
+import 'mobile_startup_plan.dart';
 
-  const MobileDecoderChoice(this.label);
-  final String label;
-}
+export 'mobile_startup_plan.dart' show MobileDecoderChoice;
 
 class MobileDecoderPicker extends StatelessWidget {
   const MobileDecoderPicker({

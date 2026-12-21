@@ -26,8 +26,8 @@ internal class MpvPqRenderer(
     private val thread = HandlerThread("CinemaMpvPq").apply { start() }
     private val worker = Handler(thread.looper)
     private val closing = AtomicBoolean(false)
-    private var closed = false
-    private val afterClose = mutableListOf<() -> Unit>()
+    private var closeResult: Result<Unit>? = null
+    private val afterClose = mutableListOf<(Result<Unit>) -> Unit>()
     private var egl = EGL14.EGL_NO_DISPLAY
     private var gl = EGL14.EGL_NO_CONTEXT
     private var window = EGL14.EGL_NO_SURFACE
@@ -118,26 +118,27 @@ internal class MpvPqRenderer(
     }
 
     // Caller awaits this before allowing media_kit to destroy mpv.
-    fun close(done: () -> Unit = {}) {
-        if (closed) { done(); return }
+    fun close(done: (Result<Unit>) -> Unit) {
+        closeResult?.let { done(it); return }
         afterClose.add(done)
         if (!closing.compareAndSet(false, true)) return
         worker.post {
-            try {
+            val result = runCatching {
                 if (render != 0L) freeRender(render)
                 if (egl != EGL14.EGL_NO_DISPLAY) {
-                    EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-                    if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(egl, window)
-                    if (gl != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(egl, gl)
-                    EGL14.eglReleaseThread()
+                    val detached = EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE,
+                        EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    val surfaceClosed = window == EGL14.EGL_NO_SURFACE || EGL14.eglDestroySurface(egl, window)
+                    val contextClosed = gl == EGL14.EGL_NO_CONTEXT || EGL14.eglDestroyContext(egl, gl)
+                    val threadReleased = EGL14.eglReleaseThread()
+                    check(detached && surfaceClosed && contextClosed && threadReleased)
                 }
-            } finally {
-                main.post {
-                    closed = true
-                    afterClose.toList().also { afterClose.clear() }.forEach { it() }
-                }
-                thread.quitSafely()
+            }.onFailure { Log.w("CinemaMpvSurface", "EGL teardown failed", it) }
+            main.post {
+                closeResult = result
+                afterClose.toList().also { afterClose.clear() }.forEach { it(result) }
             }
+            thread.quitSafely()
         }
     }
 

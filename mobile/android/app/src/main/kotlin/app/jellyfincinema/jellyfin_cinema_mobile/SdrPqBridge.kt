@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.util.Log
 import android.view.Display
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,6 +35,8 @@ internal class SdrPqBridge(
     private val worker = Handler(thread.looper)
     private val closing = AtomicBoolean(false)
     private val confirmedSdr = AtomicBoolean(false)
+    private var releaseResult: Result<Unit>? = null
+    private val afterRelease = mutableListOf<(Result<Unit>) -> Unit>()
     private var egl = EGL14.EGL_NO_DISPLAY
     private var context = EGL14.EGL_NO_CONTEXT
     private var target = EGL14.EGL_NO_SURFACE
@@ -168,26 +171,36 @@ internal class SdrPqBridge(
         }
     }
 
-    override fun close() {
+    override fun close() = close { }
+
+    fun close(done: (Result<Unit>) -> Unit) {
+        releaseResult?.let { done(it); return }
+        afterRelease.add(done)
         if (closing.compareAndSet(false, true)) worker.post { release() }
     }
 
     private fun release() {
-        try {
+        val result = runCatching {
             texture?.setOnFrameAvailableListener(null)
             decoder?.release()
             texture?.release()
             if (program != 0) GLES30.glDeleteProgram(program)
             if (textureId != 0) GLES30.glDeleteTextures(1, intArrayOf(textureId), 0)
             if (egl != EGL14.EGL_NO_DISPLAY) {
-                EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-                if (target != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(egl, target)
-                if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(egl, context)
-                // EGL_DEFAULT_DISPLAY is process-shared with Flutter; do not
-                // eglTerminate it when closing this independently owned context.
-                EGL14.eglReleaseThread()
+                val detached = EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                val surfaceClosed = target == EGL14.EGL_NO_SURFACE || EGL14.eglDestroySurface(egl, target)
+                val contextClosed = context == EGL14.EGL_NO_CONTEXT || EGL14.eglDestroyContext(egl, context)
+                // EGL_DEFAULT_DISPLAY is process-shared with Flutter.
+                val threadReleased = EGL14.eglReleaseThread()
+                check(detached && surfaceClosed && contextClosed && threadReleased)
             }
-        } finally { thread.quitSafely() }
+        }.onFailure { Log.w("CinemaSdrToPq", "EGL teardown failed", it) }
+        main.post {
+            releaseResult = result
+            afterRelease.toList().also { afterRelease.clear() }.forEach { it(result) }
+        }
+        thread.quitSafely()
     }
 
     private companion object {

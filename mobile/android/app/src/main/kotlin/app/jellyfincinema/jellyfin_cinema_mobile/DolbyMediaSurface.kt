@@ -28,6 +28,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -40,6 +41,9 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.Loader
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
@@ -358,7 +362,7 @@ private class DolbyMediaSurface(
     private var openGeneration = 0
     private var foreground = true
     private var usingLanRelay = false
-    private var unmutedOnce = false
+    @Volatile private var unmutedOnce = false
     private var networkRetryUsed = false
     private var recoverPosition: Long? = null
     private var repreparePending = false
@@ -577,7 +581,7 @@ private class DolbyMediaSurface(
                 val kind = when {
                     transient -> "network"
                     refused || status != null -> "source"
-                    causes.any { it is ParserException } ||
+                    causes.any { it is ParserException || isConfirmedExtractorFailure(it) } ||
                         error.errorCode in PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED..
                             PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "mediaFormat"
                     error.errorCode in PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED..
@@ -598,7 +602,7 @@ private class DolbyMediaSurface(
                         " decoder=$videoDecoderName mime=$inputMime firstFrame=$firstFrame" +
                         " causes=${causes.map { it.javaClass.name }}")
                 }
-                if (!strictSurface && kind == "network" && retryNetworkOnce()) return
+                if (kind == "network" && retryNetworkOnce()) return
                 cancelRecovery()
                 channel.invokeMethod("failure", kind)
                 publish()
@@ -706,9 +710,21 @@ private class DolbyMediaSurface(
                         val start = call.argument<Number>("start")?.toLong() ?: 0L
                         val play = call.argument<Boolean>("play") == true
                         val startPlayer = {
-                            val mediaSource =
-                                ProgressiveMediaSource.Factory(upstream, AviRecordExtractorsFactory())
-                                    .createMediaSource(media)
+                            val mediaSource = ProgressiveMediaSource.Factory(upstream, AviRecordExtractorsFactory())
+                                .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+                                    override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                                        val readFailed = generateSequence<Throwable>(info.exception) { it.cause }
+                                            .take(8).any { cause ->
+                                                cause is SSLException || cause is SecurityException ||
+                                                    cause is DataSourceException &&
+                                                    cause.reason in PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED..
+                                                        PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+                                            }
+                                        return if (!unmutedOnce && readFailed) C.TIME_UNSET
+                                            else super.getRetryDelayMsFor(info)
+                                    }
+                                })
+                                .createMediaSource(media)
                             player.setMediaSource(mediaSource, start)
                             player.prepare()
                             player.playWhenReady = play
@@ -867,6 +883,12 @@ private class DolbyMediaSurface(
         pqHolderCallback = callback
         holder.addCallback(callback)
         if (holder.surface.isValid) callback.surfaceCreated(holder)
+    }
+
+    private fun isConfirmedExtractorFailure(error: Throwable): Boolean {
+        val cause = (error as? Loader.UnexpectedLoaderException)?.cause ?: return false
+        return (cause is IllegalArgumentException || cause is IllegalStateException) &&
+            cause.stackTrace.any { it.className.startsWith("androidx.media3.extractor.") }
     }
 
     private fun failPq() {
@@ -1156,12 +1178,12 @@ private class DolbyMediaSurface(
 
     private fun publish() {
         if (!prepared || disposed) return
+        val window = (view.videoSurfaceView as? SurfaceView)?.holder?.surface
         val surfaceTransfer = if (firstFrame && softwareVideo &&
             videoDecoderName == "libdav1d" && frameOutputTransfer == null &&
             (expectedTransfer == MediaFormat.COLOR_TRANSFER_ST2084 ||
                 expectedTransfer == MediaFormat.COLOR_TRANSFER_HLG)) {
-            (view.videoSurfaceView as? SurfaceView)?.holder?.surface
-                ?.let(Media3SoftwareVideo::hdrSurfaceTransfer)
+            window?.let(Media3SoftwareVideo::hdrSurfaceTransfer)
         } else null
         val verifiedTransfer = frameOutputTransfer ?: surfaceTransfer
         val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
@@ -1178,8 +1200,18 @@ private class DolbyMediaSurface(
         val shownHdr10Plus = hdr10PlusMime != null && firstFrame && frameHdr10Plus &&
             view.display?.hdrCapabilities?.supportedHdrTypes
                 ?.contains(Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS) == true
-        if (recoverPosition != null && !repreparePending &&
-            (shownDolby || shownHdr10Base || shownHdr10Plus) && audioReady) {
+        val surfaceReady = strictSurface &&
+            (!softwareVideo || videoDecoderHardware == false) &&
+            (if (processingSdr) pqShown else firstFrame) &&
+            (expectedTransfer == null || verifiedTransfer == expectedTransfer) &&
+            player.videoSize.width > 0 && player.videoSize.height > 0
+        val recoveredPicture = when {
+            hdr10PlusMime != null -> shownHdr10Plus && surfaceReady
+            expectHdr10Base -> shownHdr10Base && (!strictSurface || surfaceReady)
+            expectedProfile != null -> shownDolby && (!strictSurface || surfaceReady)
+            else -> surfaceReady
+        }
+        if (recoverPosition != null && !repreparePending && recoveredPicture && audioReady) {
             cancelRecovery()
             if (unmutedOnce) player.volume = 1f
         }
@@ -1198,11 +1230,8 @@ private class DolbyMediaSurface(
             "hdr10Base" to shownHdr10Base,
             "hdr10Plus" to shownHdr10Plus,
             "renderedFirstFrame" to firstFrame,
-            "surfaceReady" to (strictSurface &&
-                (!softwareVideo || videoDecoderHardware == false) &&
-                (if (processingSdr) pqShown else firstFrame) &&
-                (expectedTransfer == null || verifiedTransfer == expectedTransfer) &&
-                player.videoSize.width > 0 && player.videoSize.height > 0),
+            "surfaceAvailable" to (window?.isValid == true),
+            "surfaceReady" to surfaceReady,
             "videoCodec" to inputMime,
             "videoDecoderName" to videoDecoderName,
             "videoHardware" to videoDecoderHardware,

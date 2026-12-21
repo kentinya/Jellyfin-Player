@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_native_hdr.dart';
@@ -194,6 +196,25 @@ void main() {
     surface = {'window': 0, 'width': 1920, 'height': 1080};
     expect(await hdr.start(() async => fail('cannot open')), isFalse);
     expect(operations, ['acquire']);
+  });
+
+  test('an unavailable producer still waits for window teardown', () async {
+    final releasing = Completer<void>();
+    final released = Completer<void>();
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'release') {
+        releasing.complete();
+        await released.future;
+        throw PlatformException(code: 'pq_surface_close_failed');
+      }
+      return null;
+    });
+    final hdr = session();
+    expect(await hdr.start(() async => fail('cannot open')), isFalse);
+    final closed = hdr.detach();
+    await releasing.future;
+    released.complete();
+    expect(await closed, isFalse);
   });
 
   test('surface loss reaches the route and never frees an attached JNI ref',

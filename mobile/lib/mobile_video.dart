@@ -66,7 +66,8 @@ import 'mobile_player_panel.dart';
 
 // Keep the conservative/default profile available to the Android baseline test.
 const mobileVideoProfile = mobileOriginalProfile;
-const _playbackDiagnostics = bool.fromEnvironment('CINEMA_PLAYBACK_DIAGNOSTICS');
+const _playbackDiagnostics =
+    bool.fromEnvironment('CINEMA_PLAYBACK_DIAGNOSTICS');
 
 void _logPlayback(String message) => debugPrint('CinemaPlayback: $message');
 
@@ -108,8 +109,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   late final _playback = MobilePlaybackSession(
     Player(
         configuration: const PlayerConfiguration(
-          logLevel: _playbackDiagnostics ? MPVLogLevel.v : MPVLogLevel.warn,
-        )),
+      logLevel: _playbackDiagnostics ? MPVLogLevel.v : MPVLogLevel.warn,
+    )),
     videoAudioFocus: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
         ? MobileVideoAudioFocus(onPaused: _onVideoAudioPaused)
         : null,
@@ -159,20 +160,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   bool get _media3Recovering => _dolby?.recovering == true;
 
-  void _dolbySurfaceReady(MethodChannel channel) {
-    final pending = _dolbySurface;
-    if (pending != null && !pending.isCompleted) pending.complete(channel);
-  }
-
   Future<DolbyStartup> _tryMedia3(MobileVideoSource source,
-      {bool startPaused = false,
-      bool strictSurface = false,
-      bool softwareVideo = false,
-      bool sdrToHdr = false,
-      bool pictureProcessing = false,
-      bool configuredOriginal = false}) async {
-    final verifyHdr10Plus = source.hdrRoute?.output == MobileHdrFormat.hdr10Plus &&
-        (configuredOriginal || source.hdrRoute?.baseLayer == true);
+      {required bool softwareVideo, required bool sdrToHdr}) async {
+    final verifyHdr10Plus =
+        source.hdrRoute?.output == MobileHdrFormat.hdr10Plus;
     _dolbySurface = Completer<MethodChannel?>();
     setState(() {
       ++_dolbyViewGeneration;
@@ -191,15 +182,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     late final MobileDolbyEngine engine;
     engine = MobileDolbyEngine(channel,
-        strictSurface: strictSurface,
+        strictSurface: true,
         sdrToHdr: sdrToHdr,
-        pictureProcessing: pictureProcessing,
-        expectedTransfer: configuredOriginal ? switch (source.hdrRoute?.output) {
+        expectedTransfer: switch (source.hdrRoute?.output) {
           MobileHdrFormat.hdr10 => 'pq',
           MobileHdrFormat.hlg => 'hlg',
           MobileHdrFormat.sdrBase => 'sdr',
           _ => null,
-        } : null,
+        },
         originalLocalTracks: true,
         onTrackNotice: (message) {
           if (mounted && !_leaving && identical(engine, _dolby)) {
@@ -210,8 +200,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         },
         hdmiAudio: widget.audioOutput == MobileAudioOutput.hdmi,
         onRecoveryChanged: (_) {
-      if (mounted && !_leaving && identical(engine, _dolby)) setState(() {});
-    });
+          if (mounted && !_leaving && identical(engine, _dolby)) {
+            setState(() {});
+          }
+        });
     _dolby = engine;
     _media3Subtitles = MobileMedia3Subtitles(
       engine: engine,
@@ -223,20 +215,20 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     );
     _playback.attachAlternate(engine);
     try {
-      await _openCurrentFile(source, startPaused: startPaused)
+      await _openCurrentFile(source,
+              stillOpening: () =>
+                  identical(_dolby, engine) && _playback.usingAlternate)
           .timeout(const Duration(seconds: 3));
       final result = await engine.waitForStartup(
-        timeout: Duration(
-            seconds: verifyHdr10Plus ? 6 : 9),
-        reportFirstFrameTimeout: configuredOriginal,
+        timeout: Duration(seconds: verifyHdr10Plus ? 6 : 9),
+        reportFirstFrameTimeout: true,
       );
-      if (result == DolbyStartup.network || result == DolbyStartup.sourceRejected) return result;
-      if (!mounted || _leaving) return DolbyStartup.pageLeft;
       if (_playbackDiagnostics) {
-        _logPlayback('Media3 startup result=${result.name} software=$softwareVideo '
-            'videoDecoderFailed=${engine.videoDecoderFailed}');
+        _logPlayback(
+            'Media3 startup result=${result.name} software=$softwareVideo');
       }
       if (result != DolbyStartup.ready) return result;
+      if (!mounted || _leaving) return DolbyStartup.pageLeft;
       if (!_episodeTracks.empty) await _restoreEpisodeTracks();
       if (!mounted || _leaving) return DolbyStartup.pageLeft;
       if (_background) await _player.pause();
@@ -250,8 +242,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
       return DolbyStartup.ready;
     } on JellyfinApiException catch (error) {
-      _logPlayback('Media3 source setup failed type=${error.runtimeType}');
-      return DolbyStartup.sourceRejected;
+      _logPlayback('Media3 source setup failed kind=${error.kind.name}');
+      return _confirmedReadFailure(error)
+          ? DolbyStartup.sourceRejected
+          : DolbyStartup.unsupported;
     } on Exception catch (error) {
       _logPlayback('Media3 startup failed type=${error.runtimeType}');
       return engine.terminalFailure ?? DolbyStartup.unsupported;
@@ -273,7 +267,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   VideoController? _video;
   MobileNativeHdrSession? _nativeHdr;
   Completer<MethodChannel?>? _nativeSurface;
-  Future<Object?>? _nativeOpening;
+  Future<MobileStartupIssue?>? _nativeOpening;
   Future<void>? _nativeFallback;
   bool _nativeVisible = false, _nativeActive = false;
   bool _mpvPqRequested = false;
@@ -300,7 +294,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       setState(() {
         _nativeVisible = false;
         _nativeActive = false;
-        final preferSoftware = widget.decoderChoice == MobileDecoderChoice.software;
+        final preferSoftware =
+            widget.decoderChoice == MobileDecoderChoice.software;
         _video = VideoController(
           _playback.primary,
           configuration: VideoControllerConfiguration(
@@ -320,8 +315,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       MethodChannel('com.alexmercerind/media_kit_video');
 
   bool get _nativeFilteredPicture =>
-      _mpvPqReady || (_nativeActive && _dolbyQualityReady && !_nativeFailed &&
-      _dolbyQuality?.filtersEnabled == true);
+      _mpvPqReady ||
+      (_nativeActive &&
+          _dolbyQualityReady &&
+          !_nativeFailed &&
+          _dolbyQuality?.filtersEnabled == true);
 
   bool get _pictureCurrent =>
       mounted &&
@@ -464,14 +462,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         : 16 / 9;
   }
 
-  void _nativeViewReady(MethodChannel channel) {
-    final pending = _nativeSurface;
-    if (pending != null && !pending.isCompleted) pending.complete(channel);
-  }
-
   Future<bool> _tryNative(
       MobileVideoSource source, NativePlayer engine, bool restoreTracks,
-      {bool pq = false, bool manualSoftware = false, bool applyFilters = true,
+      {bool pq = false,
+      bool manualSoftware = false,
+      bool applyFilters = true,
       MobileLanReadTrace? lanTrace}) async {
     _nativeFailed = false;
     _nativeSurface = Completer<MethodChannel?>();
@@ -489,8 +484,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       pq: pq,
       manualSoftware: manualSoftware,
       pictureOptions: pq && applyFilters
-          ? [for (final option in MobilePicturePreset.balanced.options.entries)
-              (option.key.option, option.value)]
+          ? [
+              for (final option in MobilePicturePreset.balanced.options.entries)
+                (option.key.option, option.value)
+            ]
           : const [],
       codec: mobileHdrCodec(source.plan.videoTrack!) ?? 'hevc',
       read: (key) => engine
@@ -505,7 +502,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     );
     _nativeHdr = session;
     final ready = await session.start(() async {
-      await _openCurrentFile(source, startPaused: restoreTracks, lanTrace: lanTrace);
+      await _openMpvStartupFile(source,
+          startPaused: restoreTracks, trace: lanTrace);
       if (restoreTracks && _nativeCurrent) {
         await _restoreEpisodeTracks();
         if (_nativeCurrent && !_background) await _player.play();
@@ -720,8 +718,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       !(_nativeVisible && _nativeFailed) &&
       _error == null;
 
-  bool get _outputCanBeObserved => _outputHasPicture &&
-      _badgePictureSource != null && identical(_badgePictureSource, _source);
+  bool get _outputCanBeObserved =>
+      _outputHasPicture &&
+      _badgePictureSource != null &&
+      identical(_badgePictureSource, _source);
 
   // Sample output only after the rendered-frame signal has cleared the startup
   // cover and Flutter has committed the video view. Metadata alone cannot arm it.
@@ -740,7 +740,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   void _observePlaybackOutput() {
     if (!_outputCanBeObserved) {
       final source = _source;
-      if (_outputHasPicture && source != null &&
+      if (_outputHasPicture &&
+          source != null &&
           !identical(_pendingBadgePictureSource, source)) {
         unawaited(_armOutputBadgeAfterPicture(source));
       }
@@ -757,8 +758,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (_dolbyReady && alternate != null) {
       _outputBadge.observe(MobileOutputSignal.fromTransfer(
         alternate.outputTransfer,
-        nativeDolby: alternate.dolbyDecoderConfirmed &&
-            !alternate.hdr10BaseConfirmed,
+        nativeDolby:
+            alternate.dolbyDecoderConfirmed && !alternate.hdr10BaseConfirmed,
       ));
       return;
     }
@@ -795,6 +796,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _readingOutput = false;
     }
   }
+
   bool _opened = false, _background = false;
   bool _firstTextureFrame = false;
   bool _hasShownInitialPicture = false;
@@ -840,8 +842,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         ready: _canUseTools && !widget.hdr10Trial,
         textureDecoded: _playbackRecovery.decoded,
         nativeVerified: _nativeActive && !_nativeFailed,
-        media3Verified: _dolbyReady && (_dolby?.dolbyDecoderConfirmed == true ||
-            _dolby?.hdr10BaseConfirmed == true || _dolby?.hdr10PlusConfirmed == true),
+        media3Verified: _dolbyReady &&
+            (_dolby?.dolbyDecoderConfirmed == true ||
+                _dolby?.hdr10BaseConfirmed == true ||
+                _dolby?.hdr10PlusConfirmed == true),
         recovering: _retrying ||
             _playbackRecovery.pending ||
             _media3Recovering ||
@@ -990,25 +994,40 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   bool get _canRecoverDecoderDuringPlayback =>
-      _opened && !widget.hdr10Trial &&
+      _opened &&
+      !widget.hdr10Trial &&
       widget.decoderChoice != MobileDecoderChoice.hardware &&
       _originalTimeline &&
       _plan?.videoTrack?.isHdr == false;
 
   void _onDecoderLog(PlayerLog log) {
+    if (!_opened &&
+        _nativeVisible &&
+        !_nativeActive &&
+        (log.level == 'error' || log.level == 'fatal')) {
+      _recordMpvStartupIssue(log.text);
+    }
     if (_playbackDiagnostics && !_playback.usingAlternate) {
-      final prefix = MobileDolbyQuality.startupStateValue(log.prefix.replaceAll('/', '.'));
+      final prefix =
+          MobileDolbyQuality.startupStateValue(log.prefix.replaceAll('/', '.'));
       final decoder = RegExp(r'Selected (?:codec|decoder): ([A-Za-z0-9_:-]+)')
-          .firstMatch(log.text)?.group(1);
+          .firstMatch(log.text)
+          ?.group(1);
       if (decoder != null) {
         _logPlayback('libmpv decoder-selected driver=$decoder');
       } else if ((log.level == 'error' || log.level == 'fatal') &&
-          (prefix == 'vd' || prefix.startsWith('vd.') ||
-              prefix.startsWith('ffmpeg.video') || prefix.startsWith('vo.'))) {
+          (prefix == 'vd' ||
+              prefix.startsWith('vd.') ||
+              prefix.startsWith('ffmpeg.video') ||
+              prefix.startsWith('vo.'))) {
         final operation = log.text.toLowerCase();
-        final stage = operation.contains('initializ') ? 'initialize'
-            : operation.contains('decod') ? 'decode'
-            : operation.contains('format') ? 'format' : 'unknown';
+        final stage = operation.contains('initializ')
+            ? 'initialize'
+            : operation.contains('decod')
+                ? 'decode'
+                : operation.contains('format')
+                    ? 'format'
+                    : 'unknown';
         _logPlayback('libmpv error component=$prefix stage=$stage');
       }
     }
@@ -1029,11 +1048,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return;
     }
     if (_nativeVisible && !_nativeActive && _nativeOpening != null) {
-      final issue = MobileDolbyQuality.confirmedPlayerFailure(message);
-      if (issue != null && _mpvStartupIssue?.kind != MobileStartupFailure.readError) {
-        _mpvStartupIssue = issue;
-        if (issue.kind == MobileStartupFailure.readError) _nativeFailed = true;
-      }
+      _recordMpvStartupIssue(message);
       return;
     }
     if (MobileNetworkRecovery.transientFailure(message) &&
@@ -1075,6 +1090,16 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           MobilePlaybackRecovery.looksLikeHardwareFailure(message);
       _error = network ? '无法读取视频，请检查服务器连接或登录状态。' : '无法播放当前片源，请尝试其他影片或播放策略。';
     });
+  }
+
+  void _recordMpvStartupIssue(String message) {
+    final issue = MobileDolbyQuality.confirmedPlayerFailure(message);
+    if (issue == null ||
+        _mpvStartupIssue?.kind == MobileStartupFailure.readError) {
+      return;
+    }
+    _mpvStartupIssue = issue;
+    if (issue.kind == MobileStartupFailure.readError) _nativeFailed = true;
   }
 
   bool _beginConnectionWait() {
@@ -1210,17 +1235,26 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               false => MobileDecoderChoice.software,
               null => null,
             }
-          : native == null ? null : switch ((await native
-              .getProperty('hwdec-current', waitForInitialization: false)
-              .timeout(const Duration(milliseconds: 450))).trim().toLowerCase()) {
-              'mediacodec' || 'mediacodec-copy' => MobileDecoderChoice.hardware,
-              'no' => MobileDecoderChoice.software,
-              _ => null,
-            };
-      if (_outputHasPicture && identical(source, _source) &&
+          : native == null
+              ? null
+              : switch ((await native
+                      .getProperty('hwdec-current',
+                          waitForInitialization: false)
+                      .timeout(const Duration(milliseconds: 450)))
+                  .trim()
+                  .toLowerCase()) {
+                  'mediacodec' ||
+                  'mediacodec-copy' =>
+                    MobileDecoderChoice.hardware,
+                  'no' => MobileDecoderChoice.software,
+                  _ => null,
+                };
+      if (_outputHasPicture &&
+          identical(source, _source) &&
           identical(native, _playback.native) &&
           identical(alternate, _dolbyReady ? _dolby : null) &&
-          actual != null && actual != _actualDecoder) {
+          actual != null &&
+          actual != _actualDecoder) {
         setState(() => _actualDecoder = actual);
       }
     } catch (_) {
@@ -1254,17 +1288,27 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _openCurrentFile(MobileVideoSource source,
-      {bool startPaused = false, Duration? resumeAt,
-       MobileLanReadTrace? lanTrace}) async {
+      {bool startPaused = false,
+      Duration? resumeAt,
+      MobileLanReadTrace? lanTrace,
+      bool Function()? stillOpening}) async {
     if (_playbackDiagnostics) {
-      final codec = MobileDolbyQuality.startupStateValue(source.plan.videoTrack?.codec ?? '');
-      final container = MobileDolbyQuality.startupStateValue(source.plan.container ?? '');
-      _logPlayback('open engine=${_playback.usingAlternate ? "Media3" : "libmpv"} '
+      final codec = MobileDolbyQuality.startupStateValue(
+          source.plan.videoTrack?.codec ?? '');
+      final container =
+          MobileDolbyQuality.startupStateValue(source.plan.container ?? '');
+      _logPlayback(
+          'open engine=${_playback.usingAlternate ? "Media3" : "libmpv"} '
           'codec=$codec container=$container delivery=${source.delivery.name}');
     }
     final media = await MobileLanMedia.resolveVideo(widget.api, source.url,
         trace: lanTrace);
-    if (!mounted || _leaving || !identical(source, _source)) return;
+    if (!mounted ||
+        _leaving ||
+        !identical(source, _source) ||
+        stillOpening?.call() == false) {
+      return;
+    }
     if (_playback.native case final native?) {
       if (media.relay) await protectLanMpv(native, hls: media.hls);
       _mpvDirectAudio ??= MobileMpvDirectAudio(
@@ -1277,17 +1321,21 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       );
       await _mpvDirectAudio!.clear();
     }
-    if (!mounted || _leaving || !identical(source, _source)) return;
+    if (!mounted ||
+        _leaving ||
+        !identical(source, _source) ||
+        stillOpening?.call() == false) {
+      return;
+    }
     await _playback.openSource(
       url: media.url,
       start: resumeAt ?? source.engineStart,
       headers: media.headers,
       dolbyProfile: source.hdrRoute?.output.dolbyProfile,
       hdr10Base: source.hdrRoute?.media3Hdr10Base == true,
-      hdr10PlusCodec: source.hdrRoute?.output == MobileHdrFormat.hdr10Plus &&
-              (widget.videoOutput != null || source.hdrRoute?.baseLayer == true) &&
-              source.plan.videoTrack != null
-          ? mobileHdrCodec(source.plan.videoTrack!) : null,
+      hdr10PlusCodec: source.hdrRoute?.output == MobileHdrFormat.hdr10Plus
+          ? mobileHdrCodec(source.plan.videoTrack!)
+          : null,
       diagnoseVideo: _playbackDiagnostics ||
           source.plan.videoTrack?.codec?.trim().toLowerCase() == 'vc1',
       lanRelay: media.relay,
@@ -1296,7 +1344,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _restoreRuntimeDecoder(
-      {required Duration failedAt, required String? failedRenderSignature}) async {
+      {required Duration failedAt,
+      required String? failedRenderSignature}) async {
     final source = _source;
     final native = _playback.native;
     bool current() =>
@@ -1314,7 +1363,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     try {
       final currentRender = failedRenderSignature == null
-          ? null : await _rendererFrameSignature();
+          ? null
+          : await _rendererFrameSignature();
       if (!current() || !_playbackRecovery.pending) return;
       final framesResumed = currentRender != null &&
           currentRender != failedRenderSignature &&
@@ -1345,7 +1395,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         waitForInitialization: false,
       ))
           .trim();
-      final wasPaused = (await native.getProperty('pause', waitForInitialization: false))
+      final wasPaused =
+          (await native.getProperty('pause', waitForInitialization: false))
                   .trim() ==
               'yes';
       if (!current() || !_playbackRecovery.takeRetry()) return;
@@ -1397,7 +1448,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _retryDeadline = Timer(const Duration(seconds: 10), _recoveryFailed);
       }
     } on Exception catch (error) {
-      _logPlayback('libmpv runtime decoder recovery failed type=${error.runtimeType}');
+      _logPlayback(
+          'libmpv runtime decoder recovery failed type=${error.runtimeType}');
       if (mounted && !_leaving && !_networkErrorShown) _recoveryFailed();
     }
   }
@@ -1438,7 +1490,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final original = await negotiateMobileOriginal(widget.api, widget.item,
         mediaSourceId: widget.decoderMediaSourceId,
         resumeAt: widget.decoderResume);
-    bool current() => mounted && !_leaving;
+    bool current() => mounted && !_leaving && !_disposeStarted;
     if (!current()) return;
     _source = original;
     final video = original.plan.videoTrack;
@@ -1448,7 +1500,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final ordinarySdr = !video.isHdr && !video.isDolbyVision;
     final displays = await hdrCaps.displayTypes();
     if (!mounted || _leaving) return;
-    if (settings.sdrToHdr && ordinarySdr &&
+    if (settings.sdrToHdr &&
+        ordinarySdr &&
         !displays.contains(MobileHdrFormat.hdr10.displayType)) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         const SnackBar(content: Text('当前屏幕不支持 PQ，继续以 SDR 播放。')),
@@ -1459,7 +1512,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final kind = hdrSourceKind(video);
     final base = mobileDolbyCompatibleBase(kind) ??
         (kind == null ? null : mobileSdrToneMapBase(kind));
-    final plan = MobileStartupPlan<MobileOriginalOutput>(
+    final plan = MobileStartupPlan<(MobileOriginalOutput, Set<int>)>(
       choice: widget.decoderChoice,
       pictureProcessing: settings.pictureProcessing,
       current: current,
@@ -1467,8 +1520,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         const SnackBar(content: Text('改用软解重试')),
       ),
       select: (player, software) async {
+        if (!await _visibility.whenVisible() || !current()) return null;
+        final displays = await hdrCaps.displayTypes();
         if (player == MobileStartupPlayer.media3) {
-          return media3OriginalOutput(
+          final output = await media3OriginalOutput(
             video,
             displays: displays,
             convertSdr: settings.sdrToHdr,
@@ -1477,25 +1532,33 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               if (format != null) {
                 return hdrCaps.supports(format, video, software: true);
               }
-              final inventory = await (media3Software ??= MobileSoftwareVideo.probeMedia3());
+              final inventory =
+                  await (media3Software ??= MobileSoftwareVideo.probeMedia3());
               return inventory.acceptsManual(video);
             },
             supportsHardwareVideo: () => videoCaps.supportsHardware(video),
             supportsHardwareHdr: (format) => hdrCaps.supports(format, video),
           );
+          return output == null ? null : (output, displays);
         }
 
         final supported = software
-            ? (await (mpvSoftware ??= MobileSoftwareVideo.probe(_playback.primary)))
+            ? (await (mpvSoftware ??=
+                    MobileSoftwareVideo.probe(_playback.primary)))
                 .acceptsManual(video)
-            : (base != null && base != MobileHdrFormat.sdrBase &&
+            : (base != null &&
+                    base != MobileHdrFormat.sdrBase &&
                     await hdrCaps.supports(base, video)) ||
                 await videoCaps.supportsHardware(video);
         if (!supported) return null;
-        return mpvOriginalOutput(video, displays: displays,
-            convertSdr: settings.sdrToHdr, software: software);
+        final output = mpvOriginalOutput(video,
+            displays: displays,
+            convertSdr: settings.sdrToHdr,
+            software: software);
+        return output == null ? null : (output, displays);
       },
-      start: (player, software, output) async {
+      start: (player, software, selected) async {
+        final (output, displays) = selected;
         final source = original.withHdrRoute(output.hdr);
         _source = source;
         if (_playbackDiagnostics) {
@@ -1504,12 +1567,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         }
         if (player == MobileStartupPlayer.media3) {
           try {
-            final opening = _dolbyOpening = _tryMedia3(source, strictSurface: true,
-                softwareVideo: software, sdrToHdr: output.sdrToHdr,
-                configuredOriginal: true);
+            final opening = _dolbyOpening = _tryMedia3(source,
+                softwareVideo: software, sdrToHdr: output.sdrToHdr);
             return media3StartupIssue(await opening);
           } finally {
-            if (current() && !_dolbyReady && (_dolby != null || _dolbyVisible)) {
+            if (current() &&
+                !_dolbyReady &&
+                (_dolby != null || _dolbyVisible)) {
               await _releaseMedia3();
             }
           }
@@ -1527,7 +1591,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     );
     final failure = await plan.run();
     if (!current() || failure?.kind == MobileStartupFailure.pageLeft) return;
-    if (failure != null) throw JellyfinApiException(plan.describeFailure(failure));
+    if (failure != null) {
+      throw JellyfinApiException(plan.describeFailure(failure));
+    }
     await _finishOpening(_source!);
   }
 
@@ -1540,16 +1606,21 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }) async {
     final engine = _playback.native;
     if (engine == null) {
-      return (kind: MobileStartupFailure.outputChainUnavailable,
-          message: '未取得 libmpv 播放器');
+      return (
+        kind: MobileStartupFailure.outputChainUnavailable,
+        message: '未取得 libmpv 播放器'
+      );
     }
     _mpvStartupIssue = null;
-    if (!_rangeReconnect && MobileNetworkRecovery.supports(
-        source.url, original: true, trial: false)) {
+    if (!_rangeReconnect &&
+        MobileNetworkRecovery.supports(source.url,
+            original: true, trial: false)) {
       _rangeReconnect = await MobileNetworkRecovery.configure(
         read: (key) => engine.getProperty(key, waitForInitialization: false),
         write: (key, value) => engine.setProperty(
-          key, value, waitForInitialization: false,
+          key,
+          value,
+          waitForInitialization: false,
         ),
         current: () => mounted && !_leaving && identical(source, _source),
       );
@@ -1559,28 +1630,46 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     final trace = source.url.scheme == 'http' ? MobileLanReadTrace() : null;
     MobileStartupIssue? issue;
-    bool detached;
-    if (sdrToHdr) {
-      _mpvPqRequested = true;
-      final ready = await _tryNative(source, engine, !_episodeTracks.empty,
-          pq: true, manualSoftware: software, applyFilters: applyFilters,
-          lanTrace: trace);
-      if (ready) return null;
-      issue = _nativeHdr?.startupIssue ?? (
-        kind: MobileStartupFailure.surfaceUnavailable,
-        message: '未取得 SDR 转 HDR 的渲染窗口',
+    try {
+      if (sdrToHdr) {
+        _mpvPqRequested = true;
+        final ready = await _tryNative(source, engine, !_episodeTracks.empty,
+            pq: true,
+            manualSoftware: software,
+            applyFilters: applyFilters,
+            lanTrace: trace);
+        if (!ready) {
+          issue = _nativeHdr?.startupIssue ??
+              (
+                kind: MobileStartupFailure.surfaceUnavailable,
+                message: '未取得 SDR 转 HDR 的渲染窗口',
+              );
+        }
+      } else {
+        issue = await _tryMpvOutput(source,
+            applyFilters: applyFilters,
+            manualSoftware: software,
+            displays: displays,
+            lanTrace: trace);
+      }
+    } on Exception catch (error) {
+      _logPlayback('libmpv startup failed type=${error.runtimeType}');
+      issue = (
+        kind: MobileStartupFailure.decoderOrNoFrame,
+        message: '起播异常（${error.runtimeType}）'
       );
-      // Take the diagnostic snapshot before close stops playback.
-      issue = await _mpvFailureDetails(engine, trace, issue);
-      detached = await (_nativeHdr?.detach() ?? Future.value(true));
-      if (detached) _nativeHdr = null;
-    } else {
-      issue = await _tryMpvOutput(source, applyFilters: applyFilters,
-          manualSoftware: software, displays: displays, lanTrace: trace);
-      if (issue == null) return null;
-      issue = await _mpvFailureDetails(engine, trace, issue);
-      detached = await (_dolbyQuality?.close() ?? Future.value(true));
-      if (detached) _dolbyQuality = null;
+    }
+    if (issue == null) return null;
+
+    // Cancel pending opens before collecting diagnostics or detaching.
+    _nativeFailed = true;
+    issue = await _mpvFailureDetails(engine, trace, issue);
+    final detached = sdrToHdr
+        ? await (_nativeHdr?.detach() ?? Future.value(true))
+        : await (_dolbyQuality?.close() ?? Future.value(true));
+    if (detached) {
+      _nativeHdr = null;
+      _dolbyQuality = null;
     }
     if (mounted && !_leaving) {
       setState(() {
@@ -1589,14 +1678,57 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         _nativeFailed = false;
       });
     }
-    if (detached || issue.kind == MobileStartupFailure.readError) return issue;
-    return (kind: MobileStartupFailure.surfaceUnavailable,
-        message: '${issue.message}\n无法关闭 libmpv 渲染窗口。');
+    if (detached) return issue;
+    return (
+      kind: issue.kind == MobileStartupFailure.readError
+          ? MobileStartupFailure.readError
+          : MobileStartupFailure.surfaceUnavailable,
+      message: '${issue.message}\n无法关闭 libmpv 渲染窗口。'
+    );
   }
 
+  Future<void> _openMpvStartupFile(
+    MobileVideoSource source, {
+    required bool startPaused,
+    required MobileLanReadTrace? trace,
+  }) async {
+    try {
+      await _openCurrentFile(source,
+              startPaused: startPaused,
+              lanTrace: trace,
+              stillOpening: () => _nativeCurrent)
+          .timeout(const Duration(seconds: 9));
+    } on JellyfinApiException catch (error) {
+      if (_confirmedReadFailure(error)) {
+        _mpvStartupIssue =
+            (kind: MobileStartupFailure.readError, message: '无法读取当前原片');
+      }
+      rethrow;
+    }
+  }
+
+  bool _confirmedReadFailure(JellyfinApiException error) =>
+      error.kind == JellyfinFailureKind.network ||
+      error.kind == JellyfinFailureKind.unauthorized ||
+      error.statusCode != null && error.statusCode! >= 400;
+
   Future<MobileStartupIssue> _mpvFailureDetails(
-    NativePlayer engine, MobileLanReadTrace? trace, MobileStartupIssue fallback,
+    NativePlayer engine,
+    MobileLanReadTrace? trace,
+    MobileStartupIssue fallback,
   ) async {
+    final details = await Future.wait([
+      for (final key in [
+        'hwdec-current',
+        'core-idle',
+        'paused-for-cache',
+        'demuxer-cache-time',
+        'video-params/pixelformat',
+        'video-out-params/pixelformat',
+      ])
+        _readMpvStartupProperty(engine, key)
+            .then(MobileDolbyQuality.startupStateValue),
+    ]);
     if (_mpvStartupIssue case final issue?
         when issue.kind == MobileStartupFailure.readError) {
       fallback = issue;
@@ -1605,35 +1737,36 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     } else if (_mpvStartupIssue case final issue?) {
       fallback = issue;
     }
-    final details = await Future.wait([
-      for (final key in [
-        'hwdec-current', 'core-idle', 'paused-for-cache', 'demuxer-cache-time',
-        'video-params/pixelformat', 'video-out-params/pixelformat',
-      ])
-        _readMpvStartupProperty(engine, key).then(MobileDolbyQuality.startupStateValue),
-    ]);
-    return (kind: fallback.kind, message: [
-      fallback.message,
-      'hwdec-current=${details[0]} · core-idle=${details[1]} '
-          '· paused-for-cache=${details[2]} · demuxer-cache-time=${details[3]}',
-      '解码像素 ${details[4]} · 输出像素 ${details[5]}',
-      if (trace != null) trace.summary,
-    ].join('\n'));
+    return (
+      kind: fallback.kind,
+      message: [
+        fallback.message,
+        'hwdec-current=${details[0]} · core-idle=${details[1]} '
+            '· paused-for-cache=${details[2]} · demuxer-cache-time=${details[3]}',
+        '解码像素 ${details[4]} · 输出像素 ${details[5]}',
+        if (trace != null) trace.summary,
+      ].join('\n')
+    );
   }
 
-  Future<String> _readMpvStartupProperty(NativePlayer engine, String name) async {
+  Future<String> _readMpvStartupProperty(
+      NativePlayer engine, String name) async {
     try {
-      return await engine.getProperty(name, waitForInitialization: false)
+      return await engine
+          .getProperty(name, waitForInitialization: false)
           .timeout(const Duration(milliseconds: 450));
     } on Exception catch (error) {
-      _logPlayback('libmpv property unavailable name=$name type=${error.runtimeType}');
+      _logPlayback(
+          'libmpv property unavailable name=$name type=${error.runtimeType}');
       return '';
     }
   }
 
   Future<MobileStartupIssue?> _tryMpvOutput(MobileVideoSource source,
-      {required bool applyFilters, required bool manualSoftware,
-      required Set<int> displays, required MobileLanReadTrace? lanTrace}) async {
+      {required bool applyFilters,
+      required bool manualSoftware,
+      required Set<int> displays,
+      required MobileLanReadTrace? lanTrace}) async {
     const left = (kind: MobileStartupFailure.pageLeft, message: '已离开播放页');
     final engine = _playback.native!;
     final route = source.hdrRoute;
@@ -1644,16 +1777,20 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final dolbyProfile = mobileLocalDolbyProfile(route?.source);
     final displayModes = dolbyProfile != null
         ? mobileLocalDolbyDisplayModes(route!.source, displays)
-        : [switch (route?.output) {
-      MobileHdrFormat.hdr10 => 'pq',
-      MobileHdrFormat.hlg => 'hlg',
-      _ => 'sdr',
-    }];
+        : [
+            switch (route?.output) {
+              MobileHdrFormat.hdr10 => 'pq',
+              MobileHdrFormat.hlg => 'hlg',
+              _ => 'sdr',
+            }
+          ];
     final handle = await _playback.primary.handle;
     if (!mounted || _leaving) return left;
     if (!MobileDolbyQuality.hasNativeHandle(handle)) {
-      return (kind: MobileStartupFailure.outputChainUnavailable,
-          message: 'Vidzer 播放器未返回原生句柄');
+      return (
+        kind: MobileStartupFailure.outputChainUnavailable,
+        message: 'Vidzer 播放器未返回原生句柄'
+      );
     }
 
     _nativeFailed = false;
@@ -1663,19 +1800,22 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _nativeVisible = true;
       _dolbyQualityAttempt = true;
     });
-    final channel = await _nativeSurface!.future.timeout(
-        const Duration(seconds: 2), onTimeout: () => null);
+    final channel = await _nativeSurface!.future
+        .timeout(const Duration(seconds: 2), onTimeout: () => null);
     if (!mounted || _leaving) return left;
     if (channel == null) {
-      return (kind: MobileStartupFailure.surfaceUnavailable,
-          message: 'Android 未创建画质处理显示窗口');
+      return (
+        kind: MobileStartupFailure.surfaceUnavailable,
+        message: 'Android 未创建画质处理显示窗口'
+      );
     }
     final quality = MobileDolbyQuality(
       channel: channel,
       handle: handle,
       read: (name) => _readMpvStartupProperty(engine, name),
-      write: (name, value) => engine.setProperty(name, value,
-          waitForInitialization: false).timeout(const Duration(milliseconds: 450)),
+      write: (name, value) => engine
+          .setProperty(name, value, waitForInitialization: false)
+          .timeout(const Duration(milliseconds: 450)),
       stop: _player.stop,
       current: () => _nativeCurrent,
       onLost: _nativeLost,
@@ -1686,48 +1826,62 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     // Attach before opening so a short clip can emit its track and format
     // events even if playback has ended by the time startup is checked.
     String? reportedVideoTracks;
-    final trackDiagnostics = _playbackDiagnostics ? engine.stream.tracks.listen((tracks) {
-      final codecs = tracks.video.where((track) => isRealTrack(track.id))
-          .map((track) => MobileDolbyQuality.startupStateValue(track.codec ?? ''))
-          .join(',');
-      if (codecs != reportedVideoTracks) {
-        reportedVideoTracks = codecs;
-        _logPlayback('libmpv video-tracks=[$codecs]');
-      }
-    }) : null;
-    final formatDiagnostics = _playbackDiagnostics ? engine.stream.videoParams.listen((params) {
-      if ((params.w ?? 0) > 0 && (params.h ?? 0) > 0) {
-        _logPlayback('libmpv video-params size=${params.w}x${params.h} '
-            'pixel=${MobileDolbyQuality.startupStateValue(params.pixelformat ?? '')}');
-      }
-    }) : null;
-    final selectionDiagnostics = _playbackDiagnostics ? engine.stream.track.listen((track) {
-      final selected = MobileDolbyQuality.startupStateValue(track.video.id);
-      final codec = MobileDolbyQuality.startupStateValue(track.video.codec ?? '');
-      _logPlayback('libmpv video-selected id=$selected codec=$codec');
-    }) : null;
+    final trackDiagnostics = _playbackDiagnostics
+        ? engine.stream.tracks.listen((tracks) {
+            final codecs = tracks.video
+                .where((track) => isRealTrack(track.id))
+                .map((track) =>
+                    MobileDolbyQuality.startupStateValue(track.codec ?? ''))
+                .join(',');
+            if (codecs != reportedVideoTracks) {
+              reportedVideoTracks = codecs;
+              _logPlayback('libmpv video-tracks=[$codecs]');
+            }
+          })
+        : null;
+    final formatDiagnostics = _playbackDiagnostics
+        ? engine.stream.videoParams.listen((params) {
+            if ((params.w ?? 0) > 0 && (params.h ?? 0) > 0) {
+              _logPlayback('libmpv video-params size=${params.w}x${params.h} '
+                  'pixel=${MobileDolbyQuality.startupStateValue(params.pixelformat ?? '')}');
+            }
+          })
+        : null;
+    final selectionDiagnostics = _playbackDiagnostics
+        ? engine.stream.track.listen((track) {
+            final selected =
+                MobileDolbyQuality.startupStateValue(track.video.id);
+            final codec =
+                MobileDolbyQuality.startupStateValue(track.video.codec ?? '');
+            _logPlayback('libmpv video-selected id=$selected codec=$codec');
+          })
+        : null;
     final issue = await quality.start(base, {
       if (applyFilters)
         for (final option in MobilePicturePreset.balanced.options.entries)
           option.key.option: option.value,
     }, () async {
       final restore = !_episodeTracks.empty;
-      await _openCurrentFile(source, startPaused: restore, lanTrace: lanTrace)
-          .timeout(const Duration(seconds: 9));
+      await _openMpvStartupFile(source, startPaused: restore, trace: lanTrace);
       if (restore && _nativeCurrent) {
         await _restoreEpisodeTracks();
         if (!_background && _nativeCurrent) await _player.play();
       }
-    }, gpuNext: true, dolbyProfile: dolbyProfile, displayModes: displayModes,
-        localDolbyProcessing: route?.localProcessed == true && dolbyProfile != null,
+    },
+        gpuNext: true,
+        dolbyProfile: dolbyProfile,
+        displayModes: displayModes,
+        localDolbyProcessing:
+            route?.localProcessed == true && dolbyProfile != null,
         manualSoftware: manualSoftware,
         compatibleDolbyBase: compatibleBase,
         verifyInputTransfer: dolbyProfile == null &&
-            const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(base)).whenComplete(() async {
-          await trackDiagnostics?.cancel();
-          await formatDiagnostics?.cancel();
-          await selectionDiagnostics?.cancel();
-        });
+            const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}
+                .contains(base)).whenComplete(() async {
+      await trackDiagnostics?.cancel();
+      await formatDiagnostics?.cancel();
+      await selectionDiagnostics?.cancel();
+    });
     if (issue == null && _nativeCurrent) {
       setState(() {
         if (dolbyProfile != null && route != null) {
@@ -1741,8 +1895,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               route.source,
               actualOutput,
               localProcessed: !quality.usedCompatibleBase,
-              toneMapToSdr: quality.usedCompatibleBase &&
-                  compatibleBase != actualOutput,
+              toneMapToSdr:
+                  quality.usedCompatibleBase && compatibleBase != actualOutput,
             ));
           }
         }
@@ -1752,8 +1906,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
       return null;
     }
-    return issue ?? (kind: MobileStartupFailure.surfaceUnavailable,
-        message: '画质渲染窗口已丢失');
+    return issue ??
+        (kind: MobileStartupFailure.surfaceUnavailable, message: '画质渲染窗口已丢失');
   }
 
   Future<void> _finishOpening(MobileVideoSource source) async {
@@ -1793,13 +1947,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<void> _openHdr10Trial() async {
     _initialPlaybackDeadline = Timer(const Duration(seconds: 28), () {
-      if (mounted && !_leaving && !_background && _startingPlayback && _error == null) {
+      if (mounted &&
+          !_leaving &&
+          !_background &&
+          _startingPlayback &&
+          _error == null) {
         setState(() => _error = _noFirstFrame);
       }
     });
     final audio = await MobileAudioCapabilities.probe(_playback.primary);
     if (!mounted || _leaving) return;
-    final source = await negotiateMobileHdr10Trial(widget.api, widget.item, audio: audio);
+    final source =
+        await negotiateMobileHdr10Trial(widget.api, widget.item, audio: audio);
     if (!mounted || _leaving) return;
     _source = source;
     await _prepareVideoCache(source);
@@ -1845,12 +2004,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         await _openHdr10Trial();
         return;
       }
-      await _openConfiguredOutput(widget.videoOutput ?? const MobileVideoOutputSettings());
+      await _openConfiguredOutput(
+          widget.videoOutput ?? const MobileVideoOutputSettings());
     } on JellyfinApiException catch (e) {
       if (mounted && !_leaving) setState(() => _error = e.message);
     } on TimeoutException {
       if (mounted && !_leaving) setState(() => _error = _noFirstFrame);
-    } catch (_) {
+    } catch (error) {
+      _logPlayback('Video startup failed type=${error.runtimeType}');
       if (mounted && !_leaving) {
         setState(() => _error = '无法打开当前片源，请确认服务器连接和播放策略。');
       }
@@ -1912,17 +2073,29 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<void> _disposePlayback() async {
     if (_dolbyOpening != null) {
       _dolby?.abortStartup();
-      await _dolbyOpening?.catchError((Object _) => DolbyStartup.unsupported);
+      try {
+        await _dolbyOpening;
+      } catch (error) {
+        _logPlayback(
+            'Media3 startup disposal failed type=${error.runtimeType}');
+      }
     }
     if (_nativeOpening != null) {
-      await _nativeOpening?.catchError((Object _) => false);
-      await _nativeFallback?.catchError((Object _) {});
+      try {
+        await _nativeOpening;
+        await _nativeFallback;
+      } catch (error) {
+        _logPlayback(
+            'libmpv startup disposal failed type=${error.runtimeType}');
+      }
       await _nativeHdr?.detach();
     }
     await _dolbyQuality?.close();
     try {
       await _player.dispose();
-    } catch (_) {}
+    } catch (error) {
+      _logPlayback('Video disposal failed type=${error.runtimeType}');
+    }
   }
 
   @override
@@ -1976,7 +2149,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   Future<Map<String, String>> _readDiagnostics() async {
     final alternate = _dolby;
-    if (_dolbyReady && alternate != null) return _readMedia3Diagnostics(alternate);
+    if (_dolbyReady && alternate != null) {
+      return _readMedia3Diagnostics(alternate);
+    }
     final state = _player.state;
     final video = state.videoParams;
     final engine = _playback.native;
@@ -2031,8 +2206,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '协商的送流方式': _deliveryLabel,
       if (_source?.hdrRoute case final hdrRoute?)
         '当前 HDR 路径': _nativeActive && !_nativeFailed
-                ? '${hdrRoute.label} · 屏幕输出未回读'
-                : '${hdrRoute.label} · 已走通用渲染，不保证 HDR 输出',
+            ? '${hdrRoute.label} · 屏幕输出未回读'
+            : '${hdrRoute.label} · 已走通用渲染，不保证 HDR 输出',
       '内核解码尺寸': w != null && w > 0 && h != null && h > 0 ? '$w × $h' : unknown,
       '视频编码': state.track.video.codec?.toUpperCase() ?? unknown,
       ...audioReadback.rows,
@@ -2055,10 +2230,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     };
   }
 
-  Future<Map<String, String>> _readMedia3Diagnostics(MobileDolbyEngine engine) async {
+  Future<Map<String, String>> _readMedia3Diagnostics(
+      MobileDolbyEngine engine) async {
     final plan = _plan;
     final display = await AndroidHdrDisplayCapabilities.read();
-    if (!_canUseTools || !identical(engine, _dolby) || !identical(plan, _plan)) {
+    if (!_canUseTools ||
+        !identical(engine, _dolby) ||
+        !identical(plan, _plan)) {
       return const {};
     }
     final state = engine.state;
@@ -2075,13 +2253,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '协商的送流方式': _deliveryLabel,
       if (w != null && h != null && w > 0 && h > 0) '内核解码尺寸': '$w × $h',
       ...engine.diagnostics.values,
-      if (engine.hdr10PlusConfirmed)
-        'HDR10+': '已读取解码帧动态元数据 · 非屏幕回读',
+      if (engine.hdr10PlusConfirmed) 'HDR10+': '已读取解码帧动态元数据 · 非屏幕回读',
       if (sourceRange != MobileHdrDiagnostics.unknown)
         '原片动态范围（Jellyfin）': sourceRange,
       if (display != null) '当前屏幕支持的 HDR 格式': display.label,
-      if (codec != null && codec.isNotEmpty)
-        '当前送入的音轨编码': codec.toUpperCase(),
+      if (codec != null && codec.isNotEmpty) '当前送入的音轨编码': codec.toUpperCase(),
       if (channels != null && channels > 0) '当前音轨声道（Media3）': '$channels',
       if (sampleRate != null && sampleRate > 0)
         '当前音轨采样率（Media3）': '$sampleRate Hz',
@@ -2170,8 +2346,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         completed: _player.state.completed,
         healthy: _playbackRecovery.decoded,
         position: _position,
-        duration:
-            _player.state.duration,
+        duration: _player.state.duration,
       );
 
   Future<void> _offerNextEpisode() async {
@@ -2237,7 +2412,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
-  Future<void> _chooseEpisode(BuildContext surface, MobilePlayerAnchor? anchor) async {
+  Future<void> _chooseEpisode(
+      BuildContext surface, MobilePlayerAnchor? anchor) async {
     final id = widget.item.seriesId;
     if (!_canUseTools || id == null || id.isEmpty) return;
     _cancelAutoplay();
@@ -2251,7 +2427,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     await _advanceEpisode(surface, next);
   }
 
-  Future<void> _changeDecoder(MobileDecoderChoice target, {String? edition}) async {
+  Future<void> _changeDecoder(MobileDecoderChoice target,
+      {String? edition}) async {
     if (_advancing || _leaving || _background) return;
     if (target == widget.decoderChoice && _error == null) {
       return;
@@ -2269,7 +2446,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         settled,
         decoderChoice: target,
         resumeAt: resume,
-        mediaSourceId: edition ?? _source?.plan.mediaSourceId ?? widget.decoderMediaSourceId,
+        mediaSourceId: edition ??
+            _source?.plan.mediaSourceId ??
+            widget.decoderMediaSourceId,
         episodeTracks: _episodeTracks,
         continueFullscreen: fullscreen,
       ));
@@ -2474,12 +2653,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             tools: [
               if (!widget.hdr10Trial &&
                   widget.item.seriesId?.isNotEmpty == true)
-                Builder(builder: (button) => IconButton(
-                  tooltip: '选集',
-                  icon: const Icon(Icons.playlist_play_rounded),
-                  onPressed: () => unawaited(_chooseEpisode(
-                    surface, MobilePlayerAnchor.capture(button))),
-                )),
+                Builder(
+                    builder: (button) => IconButton(
+                          tooltip: '选集',
+                          icon: const Icon(Icons.playlist_play_rounded),
+                          onPressed: () => unawaited(_chooseEpisode(
+                              surface, MobilePlayerAnchor.capture(button))),
+                        )),
               _trackButton(MobileTrackKind.audio),
               _trackButton(MobileTrackKind.subtitle),
               _optionsButton(),
@@ -2507,8 +2687,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Widget? _playbackStatus() {
     final loading = _startingPlayback;
     final recovering = _retrying || _playbackRecovery.pending;
-    final reconnecting = (_waitingForConnection || _media3Recovering) &&
-        _player.state.buffering;
+    final reconnecting =
+        (_waitingForConnection || _media3Recovering) && _player.state.buffering;
     if (_error == null && !loading && !recovering && !reconnecting) return null;
     return MobileVideoStatus(
       onStartupBackdrop: !_hasShownInitialPicture,
@@ -2520,6 +2700,12 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       connectionTakingLong: _connectionTakingLong,
     );
   }
+
+  ValueChanged<MethodChannel> _completeSurface(
+          Completer<MethodChannel?>? pending) =>
+      (channel) {
+        if (pending != null && !pending.isCompleted) pending.complete(channel);
+      };
 
   @override
   Widget build(BuildContext context) => MobilePlaybackExit(
@@ -2534,7 +2720,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                   key: ValueKey(_dolbyViewGeneration),
                   softwareVideo: _media3SoftwareVideo,
                   verifyHdr10Plus: _media3VerifyHdr10Plus,
-                  onReady: _dolbySurfaceReady,
+                  onReady: _completeSurface(_dolbySurface),
                 ),
                 if (!_dolbyReady) const ColoredBox(color: Colors.black),
                 Builder(
@@ -2546,7 +2732,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                   key: ValueKey(_nativeViewGeneration),
                   aspect: _nativeAspect,
                   pq: _mpvPqRequested || _dolbyQualityAttempt,
-                  onReady: _nativeViewReady,
+                  onReady: _completeSurface(_nativeSurface),
                 ),
                 Builder(builder: _playbackControls),
               ] else if (_video case final video?)

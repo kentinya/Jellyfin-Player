@@ -11,10 +11,10 @@ enum MobileDecoderChoice {
   String get storedValue => 'v2:$name';
 
   static MobileDecoderChoice fromStoredValue(String? value) => switch (value) {
-    'v2:hardware' => hardware,
-    'software' || 'v2:software' => software,
-    _ => auto,
-  };
+        'v2:hardware' => hardware,
+        'software' || 'v2:software' => software,
+        _ => auto,
+      };
 }
 
 enum MobileStartupPlayer {
@@ -55,7 +55,11 @@ class MobileStartupPlan<Output> {
   final _attempts = <MobileStartupAttempt>[];
   List<MobileStartupAttempt> get attempts => List.unmodifiable(_attempts);
 
-  Future<MobileStartupIssue?> run() async {
+  late final Future<MobileStartupIssue?> _result = _run();
+
+  Future<MobileStartupIssue?> run() => _result;
+
+  Future<MobileStartupIssue?> _run() async {
     const left = (
       kind: MobileStartupFailure.pageLeft,
       message: '已离开播放页',
@@ -71,7 +75,8 @@ class MobileStartupPlan<Output> {
         if (choice != MobileDecoderChoice.hardware) true,
       ]) {
         if (!current()) return left;
-        if (software && hardwareFailure != null &&
+        if (software &&
+            hardwareFailure != null &&
             !softwareMayHelp(hardwareFailure.kind)) {
           break;
         }
@@ -90,19 +95,20 @@ class MobileStartupPlan<Output> {
         hardwareFailure = failure;
       }
     }
-    return failure ?? (
-      kind: MobileStartupFailure.outputChainUnavailable,
-      message: '没有可用的原片解码和输出路径。',
-    );
+    return failure ??
+        (
+          kind: MobileStartupFailure.outputChainUnavailable,
+          message: '没有可用的原片解码和输出路径。',
+        );
   }
 
   String describeFailure(MobileStartupIssue failure) {
-    if (attempts.isEmpty) return failure.message;
+    if (_attempts.isEmpty) return failure.message;
     return [
       if (failure.kind == MobileStartupFailure.readError) '无法读取当前原片。',
-      for (final (index, attempt) in attempts.indexed)
+      for (final (index, attempt) in _attempts.indexed)
         '${index + 1}. ${attempt.player.label} ${attempt.software ? '软解' : '硬解'}'
-        ' — ${attempt.failure?.message ?? '已通过首帧验收'}',
+            ' — ${attempt.failure?.message ?? '已通过首帧验收'}',
     ].join('\n');
   }
 }

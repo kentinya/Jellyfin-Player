@@ -32,15 +32,40 @@ void main() {
   test('startup distinguishes a missing video frame from other timeouts',
       () async {
     Future<DolbyStartup> startup() => engine.waitForStartup(
-      timeout: Duration.zero,
-      reportFirstFrameTimeout: true,
-    );
+          timeout: Duration.zero,
+          reportFirstFrameTimeout: true,
+        );
     expect(await startup(), DolbyStartup.noVideoFormat);
-    await event('state', {'videoCodec': 'video/hevc', 'renderedFirstFrame': false});
-    expect(engine.videoDecoderFailed, isFalse);
+    await event(
+        'state', {'videoCodec': 'video/hevc', 'renderedFirstFrame': false});
     expect(await startup(), DolbyStartup.firstFrameTimeout);
-    await event('state', {'videoCodec': 'video/hevc', 'renderedFirstFrame': true});
+    await event(
+        'state', {'videoCodec': 'video/hevc', 'renderedFirstFrame': true});
     expect(await startup(), DolbyStartup.unsupported);
+  });
+
+  test(
+      'an unsubmitted PQ frame and missing HDR10+ metadata are distinguishable',
+      () async {
+    Future<DolbyStartup> startup() => engine.waitForStartup(
+          timeout: Duration.zero,
+          reportFirstFrameTimeout: true,
+        );
+    await engine.dispose();
+    engine = MobileDolbyEngine(channel, sdrToHdr: true, strictSurface: true);
+    await engine.open(Media('https://example.test/pq.mkv'));
+    await event(
+        'state', {'renderedFirstFrame': true, 'pqSurfaceSubmitted': false});
+    expect(await startup(), DolbyStartup.notPresented);
+
+    await engine.dispose();
+    engine = MobileDolbyEngine(channel, strictSurface: true);
+    await engine.open(Media('https://example.test/hdr10plus.mkv',
+        extras: {'hdr10PlusCodec': 'hevc'}));
+    await event('state', {'renderedFirstFrame': true, 'hdr10Plus': false});
+    expect(await startup(), DolbyStartup.outputUnavailable);
+    await event('state', {'surfaceAvailable': false});
+    expect(await startup(), DolbyStartup.surfaceUnavailable);
   });
 
   test('normal playback carries position and never unmutes unverified Dolby',
@@ -75,7 +100,8 @@ void main() {
     expect(calls.last.method, 'unmute');
   });
 
-  test('strict Android surface accepts a real SDR frame without native Dolby', () async {
+  test('strict Android surface accepts a real SDR frame without native Dolby',
+      () async {
     await engine.dispose();
     calls.clear();
     engine = MobileDolbyEngine(channel, strictSurface: true);
@@ -99,22 +125,27 @@ void main() {
     expect(engine.outputTransfer, 'sdr');
   });
 
-  test('native Dolby startup requires real Dolby, not just a base picture', () async {
+  test('native Dolby startup requires real Dolby, not just a base picture',
+      () async {
     await engine.dispose();
     engine = MobileDolbyEngine(channel, strictSurface: true);
-    await engine.open(Media('https://example.test/av1.mkv',
-        extras: {'dvProfile': 10}));
+    await engine
+        .open(Media('https://example.test/av1.mkv', extras: {'dvProfile': 10}));
     var ready = false;
     final startup = engine.waitForStartup().then((value) {
       ready = true;
       return value;
     });
     await event('state', {
-      'surfaceReady': true, 'audioReady': true, 'dolby': false,
+      'surfaceReady': true,
+      'audioReady': true,
+      'dolby': false,
     });
     expect(ready, isFalse);
     await event('state', {
-      'surfaceReady': true, 'audioReady': true, 'dolby': true,
+      'surfaceReady': true,
+      'audioReady': true,
+      'dolby': true,
     });
     expect(await startup, DolbyStartup.ready);
   });
@@ -129,11 +160,15 @@ void main() {
       return value;
     });
     await event('state', {
-      'completed': true, 'surfaceReady': false, 'audioReady': true,
+      'completed': true,
+      'surfaceReady': false,
+      'audioReady': true,
     });
     expect(ready, isFalse);
     await event('state', {
-      'completed': true, 'surfaceReady': true, 'audioReady': true,
+      'completed': true,
+      'surfaceReady': true,
+      'audioReady': true,
     });
     expect(await startup, DolbyStartup.ready);
   });
@@ -142,8 +177,8 @@ void main() {
     await engine.dispose();
     calls.clear();
     engine = MobileDolbyEngine(channel, strictSurface: true);
-    await engine.open(Media('https://example.test/base.mkv',
-        extras: {'hdr10Base': true}));
+    await engine.open(
+        Media('https://example.test/base.mkv', extras: {'hdr10Base': true}));
     expect(calls.single.arguments['hdr10Base'], true);
     final startup = engine.waitForStartup();
     await event('state', {
@@ -166,11 +201,13 @@ void main() {
     await engine.open(Media('https://example.test/original.mkv'));
     expect(calls.single.arguments['sdrToHdr'], true);
     await event('failure', 'hdrProcessing');
-    expect(await engine.waitForStartup(), DolbyStartup.hdrProcessingUnavailable);
+    expect(
+        await engine.waitForStartup(), DolbyStartup.hdrProcessingUnavailable);
     expect(calls.map((item) => item.method), isNot(contains('unmute')));
   });
 
-  test('HDR10 base waits for both the video frame and audio readiness', () async {
+  test('HDR10 base waits for both the video frame and audio readiness',
+      () async {
     await engine.open(Media('https://example.test/original.mkv',
         extras: {'hdr10Base': true}));
     expect(calls.single.arguments['hdr10Base'], true);
@@ -185,9 +222,13 @@ void main() {
     await event('state', {'hdr10Base': true, 'audioReady': false});
     expect(settled, false);
     await event('state', {
-      'hdr10Base': true, 'audioReady': true, 'audioOutput': 'pcm',
+      'hdr10Base': true,
+      'audioReady': true,
+      'audioOutput': 'pcm',
       'outputTransfer': 'pq',
-      'width': 3840, 'height': 2160, 'position': 250,
+      'width': 3840,
+      'height': 2160,
+      'position': 250,
     });
     expect(await result, DolbyStartup.ready);
     expect(engine.hdr10BaseConfirmed, true);
@@ -210,19 +251,23 @@ void main() {
       return value;
     });
     await event('state', {
-      'surfaceReady': true, 'audioReady': true, 'outputTransfer': 'pq',
+      'surfaceReady': true,
+      'audioReady': true,
+      'outputTransfer': 'pq',
     });
     expect(settled, isFalse);
     await event('state', {
-      'surfaceReady': true, 'audioReady': true, 'hdr10Plus': true,
+      'surfaceReady': true,
+      'audioReady': true,
+      'hdr10Plus': true,
     });
     expect(await result, DolbyStartup.ready);
     expect(engine.hdr10PlusConfirmed, isTrue);
   });
 
   test('Video diagnostics are forwarded for the selected original', () async {
-    await engine.open(Media('https://example.test/vc1.mkv',
-        extras: {'diagnoseVideo': true}));
+    await engine.open(
+        Media('https://example.test/vc1.mkv', extras: {'diagnoseVideo': true}));
     expect(calls.single.arguments['diagnoseVideo'], isTrue);
     calls.clear();
     await engine.open(Media('https://example.test/other.mkv'));
@@ -274,9 +319,7 @@ void main() {
     await engine.open(Media('https://example.test/original.ogv'));
     await event('failure', 'mediaFormat');
     expect(await engine.waitForStartup(), DolbyStartup.mediaFormat);
-    expect(engine.videoDecoderFailed, isFalse);
   });
-
 
   test('verified video must still wait for audio selection and readiness',
       () async {

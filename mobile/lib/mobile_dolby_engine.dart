@@ -17,7 +17,9 @@ const _dolbySurfaceType = 'app.jellyfincinema/dolby_surface';
 
 class MobileDolbySurface extends StatelessWidget {
   const MobileDolbySurface({
-    super.key, required this.onReady, this.softwareVideo = false,
+    super.key,
+    required this.onReady,
+    this.softwareVideo = false,
     this.verifyHdr10Plus = false,
   });
   final ValueChanged<MethodChannel> onReady;
@@ -26,30 +28,30 @@ class MobileDolbySurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PlatformViewLink(
-    viewType: _dolbySurfaceType,
-    onCreatePlatformView: (params) =>
-        PlatformViewsService.initExpensiveAndroidView(
-            id: params.id,
-            viewType: _dolbySurfaceType,
-            layoutDirection: TextDirection.ltr,
-            creationParams: {
-              'softwareVideo': softwareVideo,
-              if (verifyHdr10Plus) 'verifyHdr10Plus': true,
-            },
-            creationParamsCodec: const StandardMessageCodec(),
-            onFocus: () => params.onFocusChanged(true),
-          )
-          ..addOnPlatformViewCreatedListener(params.onPlatformViewCreated)
-          ..addOnPlatformViewCreatedListener(
-            (id) => onReady(MethodChannel('$_dolbySurfaceType/$id')),
-          )
-          ..create(),
-    surfaceFactory: (_, controller) => AndroidViewSurface(
-      controller: controller as AndroidViewController,
-      hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-      gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
-    ),
-  );
+        viewType: _dolbySurfaceType,
+        onCreatePlatformView: (params) =>
+            PlatformViewsService.initExpensiveAndroidView(
+          id: params.id,
+          viewType: _dolbySurfaceType,
+          layoutDirection: TextDirection.ltr,
+          creationParams: {
+            'softwareVideo': softwareVideo,
+            if (verifyHdr10Plus) 'verifyHdr10Plus': true,
+          },
+          creationParamsCodec: const StandardMessageCodec(),
+          onFocus: () => params.onFocusChanged(true),
+        )
+              ..addOnPlatformViewCreatedListener(params.onPlatformViewCreated)
+              ..addOnPlatformViewCreatedListener(
+                (id) => onReady(MethodChannel('$_dolbySurfaceType/$id')),
+              )
+              ..create(),
+        surfaceFactory: (_, controller) => AndroidViewSurface(
+          controller: controller as AndroidViewController,
+          hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+          gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
+        ),
+      );
 }
 
 enum DolbyStartup {
@@ -60,6 +62,7 @@ enum DolbyStartup {
   firstFrameTimeout,
   pageLeft,
   surfaceUnavailable,
+  notPresented,
   outputUnavailable,
   mediaFormat,
   network,
@@ -69,48 +72,54 @@ enum DolbyStartup {
 }
 
 MobileStartupIssue? media3StartupIssue(DolbyStartup status) => switch (status) {
-  DolbyStartup.ready => null,
-  DolbyStartup.unsupported => (
-    kind: MobileStartupFailure.decoderOrNoFrame,
-    message: '起播验收未通过，原因未明。',
-  ),
-  DolbyStartup.videoDecoder => (
-    kind: MobileStartupFailure.decoderOrNoFrame,
-    message: '视频轨没有可用解码器，或视频解码器报错。',
-  ),
-  DolbyStartup.noVideoFormat => (
-    kind: MobileStartupFailure.decoderOrNoFrame,
-    message: '起播超时，未收到视频输入格式。',
-  ),
-  DolbyStartup.firstFrameTimeout => (
-    kind: MobileStartupFailure.decoderOrNoFrame,
-    message: '收到视频输入格式，但未取得首帧。',
-  ),
-  DolbyStartup.pageLeft => (
-    kind: MobileStartupFailure.pageLeft,
-    message: '已离开播放页。',
-  ),
-  DolbyStartup.surfaceUnavailable => (
-    kind: MobileStartupFailure.surfaceUnavailable,
-    message: '未取得可用的 Android 渲染窗口。',
-  ),
-  DolbyStartup.outputUnavailable || DolbyStartup.hdrProcessingUnavailable => (
-    kind: MobileStartupFailure.outputChainUnavailable,
-    message: '无法确认所需的 HDR 显示输出。',
-  ),
-  DolbyStartup.mediaFormat => (
-    kind: MobileStartupFailure.containerInvalid,
-    message: '容器或轨道解析失败。',
-  ),
-  DolbyStartup.network || DolbyStartup.sourceRejected => (
-    kind: MobileStartupFailure.readError,
-    message: '读取原片失败，请检查服务器连接或登录状态。',
-  ),
-  DolbyStartup.audioUnsupported => (
-    kind: MobileStartupFailure.audioFailed,
-    message: '音频播放失败，当前播放器的音频恢复未成功。',
-  ),
-};
+      DolbyStartup.ready => null,
+      DolbyStartup.unsupported => (
+          kind: MobileStartupFailure.decoderOrNoFrame,
+          message: '起播验收未通过，原因未明。',
+        ),
+      DolbyStartup.videoDecoder => (
+          kind: MobileStartupFailure.decoderOrNoFrame,
+          message: '视频轨没有可用解码器，或视频解码器报错。',
+        ),
+      DolbyStartup.noVideoFormat => (
+          kind: MobileStartupFailure.decoderOrNoFrame,
+          message: '起播超时，未收到视频输入格式。',
+        ),
+      DolbyStartup.firstFrameTimeout => (
+          kind: MobileStartupFailure.decoderOrNoFrame,
+          message: '收到视频输入格式，但未取得首帧。',
+        ),
+      DolbyStartup.pageLeft => (
+          kind: MobileStartupFailure.pageLeft,
+          message: '已离开播放页。',
+        ),
+      DolbyStartup.surfaceUnavailable => (
+          kind: MobileStartupFailure.surfaceUnavailable,
+          message: '未取得可用的 Android 渲染窗口。',
+        ),
+      DolbyStartup.notPresented => (
+          kind: MobileStartupFailure.notPresented,
+          message: '已解码视频帧，GPU 未提交所需画面。',
+        ),
+      DolbyStartup.outputUnavailable ||
+      DolbyStartup.hdrProcessingUnavailable =>
+        (
+          kind: MobileStartupFailure.outputChainUnavailable,
+          message: '无法确认所需的 HDR 显示输出。',
+        ),
+      DolbyStartup.mediaFormat => (
+          kind: MobileStartupFailure.containerInvalid,
+          message: '容器或轨道解析失败。',
+        ),
+      DolbyStartup.network || DolbyStartup.sourceRejected => (
+          kind: MobileStartupFailure.readError,
+          message: '读取原片失败，请检查服务器连接或登录状态。',
+        ),
+      DolbyStartup.audioUnsupported => (
+          kind: MobileStartupFailure.audioFailed,
+          message: '音频播放失败，当前播放器的音频恢复未成功。',
+        ),
+    };
 
 /// Exposes Media3's live state to the existing playback chrome and Jellyfin
 /// reporting, without using the mpv controller for a Dolby-only bitstream.
@@ -134,10 +143,7 @@ class MobileDolbyEngine extends PlatformPlayer {
   final ValueChanged<String>? onTrackNotice;
   final bool originalLocalTracks;
   final String? expectedTransfer;
-  final bool hdmiAudio,
-      strictSurface,
-      sdrToHdr,
-      pictureProcessing;
+  final bool hdmiAudio, strictSurface, sdrToHdr, pictureProcessing;
   String? audioOutputMode;
   String? outputTransfer;
   MobileMedia3Diagnostics diagnostics = const MobileMedia3Diagnostics.empty();
@@ -147,9 +153,17 @@ class MobileDolbyEngine extends PlatformPlayer {
   bool hdr10BaseConfirmed = false;
   bool hdr10PlusConfirmed = false;
   bool? actualVideoHardware;
-  bool videoDecoderFailed = false;
-  bool _receivedVideoFormat = false;
-  bool _renderedFirstFrame = false;
+  ({
+    bool inputFormat,
+    bool firstFrame,
+    bool? surfaceAvailable,
+    bool? pqSubmitted
+  }) _observation = (
+    inputFormat: false,
+    firstFrame: false,
+    surfaceAvailable: null,
+    pqSubmitted: null
+  );
   bool _expectHdr10Base = false;
   bool _expectHdr10Plus = false;
   bool _expectNativeDolby = false;
@@ -160,22 +174,34 @@ class MobileDolbyEngine extends PlatformPlayer {
   Future<DolbyStartup> waitForStartup({
     Duration timeout = const Duration(seconds: 9),
     bool reportFirstFrameTimeout = false,
-  }) => _startup.future.timeout(
-    timeout,
-    onTimeout: () {
-      if (!reportFirstFrameTimeout) return DolbyStartup.unsupported;
-      if (_renderedFirstFrame) {
-        return _expectHdr10Plus && !hdr10PlusConfirmed
-            ? DolbyStartup.outputUnavailable
-            : DolbyStartup.unsupported;
-      }
-      return _receivedVideoFormat
-          ? DolbyStartup.firstFrameTimeout
-          : DolbyStartup.noVideoFormat;
-    },
-  );
+  }) =>
+      _startup.future.timeout(
+        timeout,
+        onTimeout: () {
+          if (!reportFirstFrameTimeout) return DolbyStartup.unsupported;
+          if (_observation.surfaceAvailable == false) {
+            return DolbyStartup.surfaceUnavailable;
+          }
+          if (_observation.firstFrame) {
+            if (_expectHdr10Plus && !hdr10PlusConfirmed) {
+              return DolbyStartup.outputUnavailable;
+            }
+            if (sdrToHdr && _observation.pqSubmitted == false) {
+              return DolbyStartup.notPresented;
+            }
+            if (expectedTransfer != null &&
+                outputTransfer != expectedTransfer) {
+              return DolbyStartup.outputUnavailable;
+            }
+            return DolbyStartup.unsupported;
+          }
+          return _observation.inputFormat
+              ? DolbyStartup.firstFrameTimeout
+              : DolbyStartup.noVideoFormat;
+        },
+      );
 
-  void abortStartup() => _settle(DolbyStartup.unsupported);
+  void abortStartup() => _settle(DolbyStartup.pageLeft);
 
   void _settle(DolbyStartup result) {
     if (!_startup.isCompleted) _startup.complete(result);
@@ -193,7 +219,6 @@ class MobileDolbyEngine extends PlatformPlayer {
       return;
     }
     if (call.method == 'failure') {
-      if (call.arguments == 'videoDecoder') videoDecoderFailed = true;
       final result = switch (call.arguments) {
         'network' => DolbyStartup.network,
         'source' => DolbyStartup.sourceRejected,
@@ -220,8 +245,12 @@ class MobileDolbyEngine extends PlatformPlayer {
     }
     if (call.method != 'state' || call.arguments is! Map) return;
     final data = call.arguments as Map;
-    _receivedVideoFormat |= data['videoCodec'] is String;
-    _renderedFirstFrame |= data['renderedFirstFrame'] == true;
+    _observation = (
+      inputFormat: _observation.inputFormat || data['videoCodec'] is String,
+      firstFrame: _observation.firstFrame || data['renderedFirstFrame'] == true,
+      surfaceAvailable: data['surfaceAvailable'] as bool?,
+      pqSubmitted: data['pqSurfaceSubmitted'] as bool?,
+    );
     actualVideoHardware = data['videoHardware'] as bool?;
     final videos = (data['width'] as int? ?? 0, data['height'] as int? ?? 0);
     final params = VideoParams(
@@ -277,8 +306,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       '1',
       null,
       null,
-      codec:
-          data['videoCodec'] as String? ??
+      codec: data['videoCodec'] as String? ??
           (strictSurface ? null : 'dolby-vision'),
     );
     final tracks = Tracks(video: [video], audio: audio, subtitle: subtitle);
@@ -287,8 +315,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       audio: audioSelected ?? AudioTrack.auto(),
       subtitle: subtitleSelected ?? SubtitleTrack.no(),
     );
-    final preservePosition =
-        terminalFailure != null &&
+    final preservePosition = terminalFailure != null &&
         pos == Duration.zero &&
         length == Duration.zero;
     state = state.copyWith(
@@ -297,11 +324,11 @@ class MobileDolbyEngine extends PlatformPlayer {
       buffering: recovering || data['buffering'] == true,
       position: recovering
           ? (anchored != null
-                ? Duration(milliseconds: anchored)
-                : before.position)
+              ? Duration(milliseconds: anchored)
+              : before.position)
           : preservePosition
-          ? before.position
-          : pos,
+              ? before.position
+              : pos,
       duration: (recovering || preservePosition) && length == Duration.zero
           ? before.duration
           : length,
@@ -330,10 +357,13 @@ class MobileDolbyEngine extends PlatformPlayer {
     final firstPicture = _expectHdr10Base
         ? hdr10BaseConfirmed && (!strictSurface || data['surfaceReady'] == true)
         : strictSurface
-            ? data['surfaceReady'] == true && (!_expectNativeDolby || dolbyDecoderConfirmed)
+            ? data['surfaceReady'] == true &&
+                (!_expectNativeDolby || dolbyDecoderConfirmed)
             : dolbyDecoderConfirmed;
-    if (firstPicture && (!_expectHdr10Plus || hdr10PlusConfirmed) &&
-        data['audioReady'] == true && !recovering) {
+    if (firstPicture &&
+        (!_expectHdr10Plus || hdr10PlusConfirmed) &&
+        data['audioReady'] == true &&
+        !recovering) {
       _settle(DolbyStartup.ready);
     }
   }
@@ -357,7 +387,8 @@ class MobileDolbyEngine extends PlatformPlayer {
     _expectHdr10Base = playable.extras?['hdr10Base'] == true;
     final hdr10PlusCodec = playable.extras?['hdr10PlusCodec'];
     _expectHdr10Plus = hdr10PlusCodec is String;
-    _expectNativeDolby = playable.extras?['dvProfile'] is int && !_expectHdr10Base;
+    _expectNativeDolby =
+        playable.extras?['dvProfile'] is int && !_expectHdr10Base;
     return _invoke('open', {
       'uri': playable.uri,
       'headers': playable.httpHeaders ?? const <String, String>{},
@@ -388,11 +419,12 @@ class MobileDolbyEngine extends PlatformPlayer {
     String text,
     String format, {
     required bool secondary,
-  }) => setExternalSubtitleBytes(
-    Uint8List.fromList(utf8.encode(text)),
-    format,
-    secondary: secondary,
-  );
+  }) =>
+      setExternalSubtitleBytes(
+        Uint8List.fromList(utf8.encode(text)),
+        format,
+        secondary: secondary,
+      );
 
   Future<bool> setExternalSubtitleBytes(
     Uint8List bytes,
@@ -441,9 +473,11 @@ class MobileDolbyEngine extends PlatformPlayer {
       await channel
           .invokeMethod<void>('shutdown')
           .timeout(const Duration(milliseconds: 450));
-    } catch (_) {
-      // The platform view also owns and releases its player on removal.
+    } on Exception catch (error) {
+      debugPrint('Media3 shutdown failed: ${error.runtimeType}');
+      // The platform view also releases the player on removal.
+    } finally {
+      await super.dispose();
     }
-    await super.dispose();
   }
 }

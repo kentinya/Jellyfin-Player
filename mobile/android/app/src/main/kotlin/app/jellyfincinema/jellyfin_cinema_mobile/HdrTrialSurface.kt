@@ -99,11 +99,15 @@ private class HdrTrialSurface(
         )
     }
 
-    private fun closePq() {
-        pqBridge?.close()
-        pqBridge = null
+    private fun closePq(done: (Result<Unit>) -> Unit = {}) {
         pqInput = null
         pqShown = false
+        val bridge = pqBridge
+        if (bridge == null) done(Result.success(Unit))
+        else bridge.close { result ->
+            if (result.isSuccess && pqBridge === bridge) pqBridge = null
+            done(result)
+        }
     }
 
     init {
@@ -171,10 +175,12 @@ private class HdrTrialSurface(
                     lostLease = true
                     val renderer = mpvPq
                     if (renderer == null) result.success(null)
-                    else renderer.close {
-                        mpvPq = null
-                        if (destroyed) channel.setMethodCallHandler(null)
-                        result.success(null)
+                    else renderer.close { closed ->
+                        if (closed.isSuccess) {
+                            mpvPq = null
+                            if (destroyed) channel.setMethodCallHandler(null)
+                            result.success(null)
+                        } else result.error("mpv_surface_close_failed", "Unable to close the mpv EGL window", null)
                     }
                 }
                 "pqShown" -> {
@@ -192,10 +198,12 @@ private class HdrTrialSurface(
                     val idToRelease = reference
                     reference = 0
                     lostLease = true
-                    closePq()
-                    if (idToRelease != 0L) TrialSurfaceReferences.releaseAfterPlayerStops(idToRelease)
-                    if (destroyed) channel.setMethodCallHandler(null)
-                    result.success(null)
+                    closePq { closed ->
+                        if (idToRelease != 0L) TrialSurfaceReferences.releaseAfterPlayerStops(idToRelease)
+                        if (destroyed) channel.setMethodCallHandler(null)
+                        if (closed.isSuccess) result.success(null)
+                        else result.error("pq_surface_close_failed", "Unable to close the PQ EGL window", null)
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -234,9 +242,9 @@ private class HdrTrialSurface(
             closePq()
             val renderer = mpvPq
             if (renderer == null) channel.setMethodCallHandler(null)
-            else renderer.close {
+            else renderer.close { closed ->
                 // Dart may still request release as part of route disposal.
-                mpvPq = null
+                if (closed.isSuccess) mpvPq = null
             }
         }
     }

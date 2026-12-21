@@ -42,22 +42,21 @@ class MobileDolbyQuality {
   bool usedCompatibleBase = false;
   bool filtersEnabled = false;
 
-  /// The player error stream also carries audio and transient codec logs.
-  static bool abortOnPlayerError({required bool networkFailure}) =>
-      networkFailure;
-
   /// Only engine errors with a specific cause can override the frame checks.
   /// A timeout, EOF or unknown format on its own gives no such evidence.
   static MobileStartupIssue? confirmedPlayerFailure(String message) {
     final text = message.toLowerCase();
     if (MobileNetworkRecovery.transientFailure(text) ||
-        RegExp(r'\bhttp(?:s)? (?:error |status |returned )?[45]\d\d\b|tls handshake failed')
+        RegExp(r'\bhttp(?:s)? (?:error |status |returned )?[45]\d\d\b'
+                r'|tls handshake failed|could not resolve host|name or service not known')
             .hasMatch(text)) {
       return (kind: MobileStartupFailure.readError, message: '无法读取当前原片');
     }
     if (text.contains('could not find codec parameters') ||
         text.contains('invalid container header') ||
-        text.contains('error parsing container')) {
+        text.contains('error parsing container') ||
+        text.contains('invalid data found when processing input') &&
+            text.contains('opening demuxer')) {
       return (
         kind: MobileStartupFailure.containerInvalid,
         message: '容器或轨道解析失败',
@@ -84,7 +83,8 @@ class MobileDolbyQuality {
     bool verifyInputTransfer = false,
     bool directDecode = false,
   }) async {
-    if (!gpuNext && !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
+    if (!gpuNext &&
+        !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
       return (
         kind: MobileStartupFailure.outputChainUnavailable,
         message: '没有适用的画质输出。',
@@ -93,9 +93,9 @@ class MobileDolbyQuality {
     var kind = MobileStartupFailure.surfaceUnavailable;
     var failure = '未取得画质渲染窗口';
     MobileStartupIssue failed() => (
-      kind: _lost ? MobileStartupFailure.surfaceUnavailable : kind,
-      message: _lost ? '画质渲染窗口已丢失' : failure,
-    );
+          kind: _lost ? MobileStartupFailure.surfaceUnavailable : kind,
+          message: _lost ? '画质渲染窗口已丢失' : failure,
+        );
     filtersEnabled = gpuNext && pictureOptions.isNotEmpty;
     final startupClock = Stopwatch()..start();
     var stage = 'acquire-window';
@@ -103,7 +103,8 @@ class MobileDolbyQuality {
     var ready = false;
     Future<T?> readSurface<T>(String method) async {
       try {
-        return await channel.invokeMethod<T>(method)
+        return await channel
+            .invokeMethod<T>(method)
             .timeout(const Duration(milliseconds: 450));
       } catch (error) {
         diagnostic?.call('libmpv surface-check failed method=$method '
@@ -111,6 +112,7 @@ class MobileDolbyQuality {
         rethrow;
       }
     }
+
     channel.setMethodCallHandler((call) async {
       if (call.method == 'surfaceLost' && _close == null) {
         _lost = true;
@@ -124,7 +126,9 @@ class MobileDolbyQuality {
       while (_live && deadline.elapsed < const Duration(seconds: 2)) {
         _leaseRequested = true;
         final acquired = await channel.invokeMethod<Object?>('acquireMpvPq', {
-          'handle': handle, 'modes': displayModes, 'gpuNext': gpuNext,
+          'handle': handle,
+          'modes': displayModes,
+          'gpuNext': gpuNext,
           if (diagnostic != null) 'diagnose': true,
         }).timeout(const Duration(milliseconds: 450));
         if (acquired == false) {
@@ -132,7 +136,8 @@ class MobileDolbyQuality {
           return failed();
         }
         if (acquired is String && displayModes.contains(acquired)) {
-          diagnostic?.call('libmpv renderer-acquired gpuNext=$gpuNext output=$acquired');
+          diagnostic?.call(
+              'libmpv renderer-acquired gpuNext=$gpuNext output=$acquired');
           final hdrOutput = acquired != 'sdr';
           outputTransfer = acquired;
           kind = MobileStartupFailure.outputChainUnavailable;
@@ -141,15 +146,19 @@ class MobileDolbyQuality {
             // Media Kit initializes vid=no; our render API surface doesn't
             // attach its VideoController, which normally enables video.
             'vid': 'auto',
-            'options/hwdec': manualSoftware ? 'no' :
-                directDecode ? 'mediacodec' : 'mediacodec-copy',
+            'options/hwdec': manualSoftware
+                ? 'no'
+                : directDecode
+                    ? 'mediacodec'
+                    : 'mediacodec-copy',
             // mpv forces video EOF if no hardware decoder is selected and
             // software fallback is disabled, even with hwdec=no.
             'options/hwdec-software-fallback': manualSoftware ? 'yes' : 'no',
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
             'options/target-trc': hdrOutput ? acquired : 'srgb',
             'options/target-peak': hdrOutput ? '1000' : '100',
-            if (!gpuNext || dolbyBaseOnly) 'options/vf': 'format=dolbyvision=no',
+            if (!gpuNext || dolbyBaseOnly)
+              'options/vf': 'format=dolbyvision=no',
             for (final entry in pictureOptions.entries)
               'options/${entry.key}': entry.value,
             'mute': 'yes',
@@ -176,30 +185,38 @@ class MobileDolbyQuality {
           stage = 'open-source';
           failure = '未能打开原片';
           await open();
-          diagnostic?.call('libmpv open-command-complete software=$manualSoftware');
+          diagnostic
+              ?.call('libmpv open-command-complete software=$manualSoftware');
           failure = '未收到解码状态';
           stage = 'first-frame-check';
           final frames = Stopwatch()..start();
           const dolbyDeadline = Duration(seconds: 6);
           const baseDeadline = Duration(seconds: 2);
           int? framesBeforeBase;
+          MobileStartupIssue? dolbyFailure;
           var reportedOutput = false;
           var reportedSubmission = false;
           while (_live) {
             if (frames.elapsed >= dolbyDeadline && framesBeforeBase == null) {
               if (compatibleDolbyBase == null) break;
               stage = 'compatible-base-switch';
+              if (kind == MobileStartupFailure.noDolbyMetadata) {
+                dolbyFailure = failed();
+              }
               final count = await readSurface<int>('mpvFrameCount');
               _saved['options/vf'] = await read('options/vf');
               if (!_live || count == null) break;
               // Reconfigure the existing filter chain on the same source.
-              await write('options/vf', 'format=dolbyvision=no:enhancement-layer=no');
+              await write(
+                  'options/vf', 'format=dolbyvision=no:enhancement-layer=no');
               framesBeforeBase = count;
               frames.reset();
               stage = 'compatible-base-check';
               diagnostic?.call('libmpv requesting compatible Dolby base');
             }
-            if (framesBeforeBase != null && frames.elapsed >= baseDeadline) break;
+            if (framesBeforeBase != null && frames.elapsed >= baseDeadline) {
+              break;
+            }
             final state = await Future.wait([
               read('current-vo'),
               read('hwdec-current'),
@@ -209,28 +226,34 @@ class MobileDolbyQuality {
               // presence is exposed by the Dolby color system, not a Profile property.
               read('video-out-params/colormatrix'),
               readSurface<bool>('pqShown'),
-              if (framesBeforeBase != null)
-                readSurface<int>('mpvFrameCount'),
+              if (framesBeforeBase != null) readSurface<int>('mpvFrameCount'),
             ]);
-            final baseSignal = !verifyInputTransfer ||
-                hasBaseTransfer(input, '${state[2]}');
+            final baseSignal =
+                !verifyInputTransfer || hasBaseTransfer(input, '${state[2]}');
             final processed = gpuNext
-                ? baseSignal && acceptsProcessedFrame(dolbyProfile, '${state[0]}', '${state[1]}',
-                    '${state[3]}', '${state[4]}',
-                    localDolbyProcessing: localDolbyProcessing,
-                    manualSoftware: manualSoftware, directDecode: directDecode)
+                ? baseSignal &&
+                    acceptsProcessedFrame(dolbyProfile, '${state[0]}',
+                        '${state[1]}', '${state[3]}', '${state[4]}',
+                        localDolbyProcessing: localDolbyProcessing,
+                        manualSoftware: manualSoftware,
+                        directDecode: directDecode)
                 : acceptsFrame(input, '${state[0]}', '${state[1]}',
                     '${state[2]}', '${state[3]}');
             final decoder = '${state[1]}'.trim();
-            final expected = manualSoftware ? 'FFmpeg 软解' :
-                directDecode ? 'mediacodec' : 'mediacodec-copy';
+            final expected = manualSoftware
+                ? 'FFmpeg 软解'
+                : directDecode
+                    ? 'mediacodec'
+                    : 'mediacodec-copy';
             final decoderMatches = manualSoftware
-                ? const {'', 'no'}.contains(decoder) : decoder == expected;
+                ? const {'', 'no'}.contains(decoder)
+                : decoder == expected;
             final pixel = '${state[3]}'.trim();
             if (diagnostic != null) {
               if (!reportedOutput && pixel.isNotEmpty) {
                 reportedOutput = true;
-                diagnostic?.call('libmpv video-output pixel=${startupStateValue(pixel)} '
+                diagnostic?.call(
+                    'libmpv video-output pixel=${startupStateValue(pixel)} '
                     'transfer=${startupStateValue("${state[2]}")}');
               }
               if (!reportedSubmission && state[5] == true) {
@@ -240,13 +263,16 @@ class MobileDolbyQuality {
             }
             final matrix = '${state[4]}'.trim().toLowerCase();
             final baseReady = compatibleDolbyBase != null &&
-                matrix.isNotEmpty && matrix != 'dolbyvision' &&
-                hasCompatibleBaseFrame(compatibleDolbyBase, '${state[2]}', pixel) &&
-                acceptsProcessedFrame(null, '${state[0]}', decoder, pixel, matrix,
+                matrix.isNotEmpty &&
+                matrix != 'dolbyvision' &&
+                hasCompatibleBaseFrame(
+                    compatibleDolbyBase, '${state[2]}', pixel) &&
+                acceptsProcessedFrame(
+                    null, '${state[0]}', decoder, pixel, matrix,
                     manualSoftware: manualSoftware, directDecode: directDecode);
             final firstFrame = state[5] == true &&
-                (framesBeforeBase == null || (state[6] is int &&
-                    (state[6] as int) > framesBeforeBase));
+                (framesBeforeBase == null ||
+                    (state[6] is int && (state[6] as int) > framesBeforeBase));
             if (diagnostic != null) {
               lastCheck = 'vo=${startupStateValue("${state[0]}")} '
                   'hwdec=${startupStateValue(decoder)} pixel=${startupStateValue(pixel)} '
@@ -255,29 +281,44 @@ class MobileDolbyQuality {
                   'transferMatches=$baseSignal frameMatches=$processed compatibleBase=$baseReady';
             }
             final safeMatrix = const {
-              'dolbyvision', 'bt.2020-ncl', 'bt.2020-cl', 'bt.709', 'bt.601',
-            }.contains(matrix) ? matrix : '未报告';
+              'dolbyvision',
+              'bt.2020-ncl',
+              'bt.2020-cl',
+              'bt.709',
+              'bt.601',
+            }.contains(matrix)
+                ? matrix
+                : '未报告';
             (kind, failure) = switch ((decoderMatches, pixel, state[5])) {
               (false, _, _) || (_, '', _) => (
-                MobileStartupFailure.decoderOrNoFrame,
-                '未取得 $expected 的视频帧',
-              ),
+                  MobileStartupFailure.decoderOrNoFrame,
+                  '未取得 $expected 的视频帧',
+                ),
               (_, _, false) => (
-                MobileStartupFailure.notPresented,
-                '已出帧，GPU 未提交画面',
-              ),
-              (_, _, true) when dolbyProfile != null && matrix.isNotEmpty &&
-                  matrix != 'dolbyvision' && framesBeforeBase == null => (
-                MobileStartupFailure.noDolbyMetadata,
-                '已提交画面，但视频帧未报告杜比色彩数据（$safeMatrix）',
-              ),
+                  MobileStartupFailure.notPresented,
+                  '已出帧，GPU 未提交画面',
+                ),
+              (_, _, true)
+                  when dolbyProfile != null &&
+                      matrix.isNotEmpty &&
+                      matrix != 'dolbyvision' &&
+                      framesBeforeBase == null =>
+                (
+                  MobileStartupFailure.noDolbyMetadata,
+                  '已提交画面，但视频帧未报告杜比色彩数据（$safeMatrix）',
+                ),
+              (_, _, true) when !baseSignal => (
+                  MobileStartupFailure.outputChainUnavailable,
+                  '画面未通过所选 HDR 输出的色彩验收',
+                ),
               (_, _, true) => (
-                MobileStartupFailure.decoderOrNoFrame,
-                '已提交画面，但输出验收未通过',
-              ),
+                  MobileStartupFailure.decoderOrNoFrame,
+                  '已提交画面，但输出验收未通过',
+                ),
               _ => (MobileStartupFailure.decoderOrNoFrame, '首帧验收原因未明'),
             };
-            if (_live && firstFrame &&
+            if (_live &&
+                firstFrame &&
                 (baseReady || (framesBeforeBase == null && processed))) {
               usedCompatibleBase = baseReady;
               if (usedCompatibleBase) {
@@ -291,26 +332,33 @@ class MobileDolbyQuality {
             }
             await Future<void>.delayed(const Duration(milliseconds: 90));
           }
-          if (_live && stage != 'compatible-base-switch') stage = 'first-frame-deadline';
+          if (_live && stage != 'compatible-base-switch') {
+            stage = 'first-frame-deadline';
+          }
           if (diagnostic != null && _live) {
             final selected = startupStateValue(await read('vid'));
             final decoder = startupStateValue(await read('video-codec'));
-            final decoded = startupStateValue(await read('video-params/pixelformat'));
+            final decoded =
+                startupStateValue(await read('video-params/pixelformat'));
             diagnostic?.call('libmpv startup timeout selectedVideo=$selected '
                 'codec=$decoder decodedPixel=$decoded output=$reportedOutput '
                 'submitted=$reportedSubmission');
           }
-          return failed();
+          return kind == MobileStartupFailure.decoderOrNoFrame && !_lost
+              ? dolbyFailure ?? failed()
+              : failed();
         }
         await Future<void>.delayed(const Duration(milliseconds: 90));
       }
       if (_live) stage = 'acquire-window-deadline';
     } on Exception catch (error) {
       failure += '（$stage · ${error.runtimeType}）';
-      diagnostic?.call('libmpv startup exception stage=$stage type=${error.runtimeType}');
+      diagnostic?.call(
+          'libmpv startup exception stage=$stage type=${error.runtimeType}');
     } finally {
       if (!ready) {
-        diagnostic?.call('libmpv startup exit stage=$stage elapsedMs=${startupClock.elapsedMilliseconds} '
+        diagnostic?.call(
+            'libmpv startup exit stage=$stage elapsedMs=${startupClock.elapsedMilliseconds} '
             'current=${current()} surfaceLost=$_lost closing=${_close != null} $lastCheck');
       }
     }
@@ -322,13 +370,16 @@ class MobileDolbyQuality {
     return RegExp(r'^[A-Za-z0-9_.+-]{1,24}$').hasMatch(value) ? value : '未报告';
   }
 
-  static bool acceptsProcessedFrame(
-    int? profile, String vo, String hwdec, String pixelFormat, String colorMatrix,
-    {bool localDolbyProcessing = false,
-      bool manualSoftware = false, bool directDecode = false}
-  ) => vo.trim() == 'libmpv' &&
-      (manualSoftware ? const {'', 'no'}.contains(hwdec.trim()) :
-        hwdec.trim() == (directDecode ? 'mediacodec' : 'mediacodec-copy')) &&
+  static bool acceptsProcessedFrame(int? profile, String vo, String hwdec,
+          String pixelFormat, String colorMatrix,
+          {bool localDolbyProcessing = false,
+          bool manualSoftware = false,
+          bool directDecode = false}) =>
+      vo.trim() == 'libmpv' &&
+      (manualSoftware
+          ? const {'', 'no'}.contains(hwdec.trim())
+          : hwdec.trim() ==
+              (directDecode ? 'mediacodec' : 'mediacodec-copy')) &&
       pixelFormat.trim().isNotEmpty &&
       (profile == null ||
           (colorMatrix.trim().toLowerCase() == 'dolbyvision' &&
@@ -339,7 +390,8 @@ class MobileDolbyQuality {
   static bool hasBaseTransfer(MobileHdrFormat base, String gamma) {
     final transfer = gamma.trim().toLowerCase();
     return switch (base) {
-      MobileHdrFormat.hdr10 => const {'pq', 'st2084', 'smpte2084'}.contains(transfer),
+      MobileHdrFormat.hdr10 =>
+        const {'pq', 'st2084', 'smpte2084'}.contains(transfer),
       MobileHdrFormat.hlg => const {'hlg', 'arib-std-b67'}.contains(transfer),
       _ => false,
     };
@@ -359,10 +411,16 @@ class MobileDolbyQuality {
           .hasMatch(pixelFormat.trim().toLowerCase());
 
   static bool acceptsFrame(
-    MobileHdrFormat base, String vo, String hwdec, String gamma, String pixelFormat,
+    MobileHdrFormat base,
+    String vo,
+    String hwdec,
+    String gamma,
+    String pixelFormat,
   ) {
-    return vo.trim() == 'libmpv' && hwdec.trim() == 'mediacodec-copy' &&
-        hasBaseTransfer(base, gamma) && is10Bit420(pixelFormat);
+    return vo.trim() == 'libmpv' &&
+        hwdec.trim() == 'mediacodec-copy' &&
+        hasBaseTransfer(base, gamma) &&
+        is10Bit420(pixelFormat);
   }
 
   Future<bool> close() => _close ??= _shutdown();
@@ -377,7 +435,8 @@ class MobileDolbyQuality {
     }
     try {
       if (_leaseRequested) {
-        await channel.invokeMethod<void>('releaseMpvPq')
+        await channel
+            .invokeMethod<void>('releaseMpvPq')
             .timeout(const Duration(seconds: 2));
       }
     } on Exception catch (error) {
@@ -388,7 +447,8 @@ class MobileDolbyQuality {
       try {
         await write(entry.key, entry.value);
       } on Exception catch (error) {
-        diagnostic?.call('libmpv option restore failed type=${error.runtimeType}');
+        diagnostic
+            ?.call('libmpv option restore failed type=${error.runtimeType}');
         ok = false;
       }
     }

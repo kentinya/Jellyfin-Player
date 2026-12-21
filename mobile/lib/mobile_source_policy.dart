@@ -164,8 +164,12 @@ class MobileVideoSource {
   Duration get engineStart => resume;
 
   MobileVideoSource withHdrRoute(MobileHdrRoute? route) => MobileVideoSource._(
-    plan: plan, url: url, resume: resume, sourceCount: sourceCount, hdrRoute: route,
-  );
+        plan: plan,
+        url: url,
+        resume: resume,
+        sourceCount: sourceCount,
+        hdrRoute: route,
+      );
 
   Duration reportPosition(Duration enginePosition) =>
       enginePosition < Duration.zero ? Duration.zero : enginePosition;
@@ -194,7 +198,8 @@ Future<MobileVideoSource> negotiateMobileOriginal(
     throw _noDirectAddress;
   }
 
-  final direct = plans.where((plan) => plan.supportsDirectPlay && plan.directUrl != null);
+  final direct =
+      plans.where((plan) => plan.supportsDirectPlay && plan.directUrl != null);
   if (direct.isEmpty) throw _noDirectAddress;
   final videos = direct.where((plan) => plan.videoTrack != null);
   if (videos.isEmpty) throw const JellyfinApiException('原片未报告视频轨。');

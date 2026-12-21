@@ -267,12 +267,11 @@ void main() {
     expect(engine.dolbyDecoderConfirmed, isFalse);
   });
 
-  test('an original SDR parse failure can switch engines', () async {
+  test('Media3 parser failure maps to the shared container failure', () async {
     await engine.dispose();
     calls.clear();
-    engine = MobileDolbyEngine(channel, strictSurface: true, originalSdr: true);
+    engine = MobileDolbyEngine(channel, strictSurface: true);
     await engine.open(Media('https://example.test/original.ogv'));
-    expect(calls.single.arguments['originalSdr'], isTrue);
     await event('failure', 'mediaFormat');
     expect(await engine.waitForStartup(), DolbyStartup.mediaFormat);
     expect(engine.videoDecoderFailed, isFalse);

@@ -122,10 +122,7 @@ class MobileDolbyEngine extends PlatformPlayer {
     this.strictSurface = false,
     this.sdrToHdr = false,
     this.pictureProcessing = false,
-    this.expectServerSdr = false,
-    this.serverAudioOnly = false,
     this.originalLocalTracks = false,
-    this.originalSdr = false,
     this.expectedTransfer,
     this.onTrackNotice,
   }) : super(configuration: const PlayerConfiguration()) {
@@ -136,13 +133,11 @@ class MobileDolbyEngine extends PlatformPlayer {
   final ValueChanged<bool>? onRecoveryChanged;
   final ValueChanged<String>? onTrackNotice;
   final bool originalLocalTracks;
-  final bool originalSdr;
   final String? expectedTransfer;
   final bool hdmiAudio,
       strictSurface,
       sdrToHdr,
-      pictureProcessing,
-      expectServerSdr, serverAudioOnly;
+      pictureProcessing;
   String? audioOutputMode;
   String? outputTransfer;
   MobileMedia3Diagnostics diagnostics = const MobileMedia3Diagnostics.empty();
@@ -370,10 +365,7 @@ class MobileDolbyEngine extends PlatformPlayer {
       'play': play,
       if (strictSurface) 'strictSurface': true,
       if (originalLocalTracks) 'originalLocalTracks': true,
-      if (originalSdr) 'originalSdr': true,
       if (expectedTransfer != null) 'expectedTransfer': expectedTransfer,
-      if (expectServerSdr) 'expectServerSdr': true,
-      if (serverAudioOnly) 'serverAudioOnly': true,
       if (sdrToHdr) 'sdrToHdr': true,
       if (sdrToHdr && pictureProcessing) 'pictureProcessing': true,
       'dvProfile': playable.extras?['dvProfile'],

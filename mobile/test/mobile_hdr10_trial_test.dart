@@ -183,7 +183,7 @@ void main() {
     expect(capabilities.checked, isEmpty);
   });
 
-  test('a trial cannot open server encode and the unprobed selector blocks HDR',
+  test('a trial cannot open server encode',
       () async {
     final requests = <(Uri, Map<String, dynamic>)>[];
     final api = _api([_plan('no-direct', direct: false)], requests);
@@ -192,11 +192,7 @@ void main() {
         negotiateMobileHdr10Trial(api, _item, capabilities: _Capabilities()),
         throwsA(isA<JellyfinApiException>()));
     expect(requests.single.$2['EnableTranscoding'], isFalse);
-    final normal = androidSourceProfile(MobileSourceMode.originalOnly,
-        hevcProfiles: {'main 10'});
-    final profiles = normal['CodecProfiles'] as List;
-    final hevc = profiles.singleWhere((value) => value['Codec'] == 'hevc');
-    expect(hevc['Conditions'].first['Value'], 'SDR');
+    expect(mobileOriginalProfile['TranscodingProfiles'], isEmpty);
   });
 
   test('native bridge probes the exact size, rate and bitrate when reported',

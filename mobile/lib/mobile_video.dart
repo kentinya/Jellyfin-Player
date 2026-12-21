@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
-import 'package:jellyfin_universal_player/video_delivery.dart';
 import 'package:jellyfin_universal_player/playback_reporter.dart';
 import 'package:jellyfin_universal_player/track_labels.dart';
 import 'package:jellyfin_universal_player/video_playback_reporting.dart';
@@ -36,7 +35,6 @@ import 'mobile_playback_visibility.dart';
 import 'mobile_playback_presentation.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
-import 'mobile_hdr_sdr.dart';
 import 'mobile_home.dart' show CinemaArtwork;
 import 'mobile_network_recovery.dart';
 import 'mobile_output_badge.dart';
@@ -67,8 +65,7 @@ import 'mobile_video_status.dart';
 import 'mobile_player_panel.dart';
 
 // Keep the conservative/default profile available to the Android baseline test.
-final mobileVideoProfile = androidSourceProfile(MobileSourceMode.originalOnly);
-const _vidzerRouting = bool.fromEnvironment('CINEMA_VIDZER_ROUTING');
+const mobileVideoProfile = mobileOriginalProfile;
 const _playbackDiagnostics = bool.fromEnvironment('CINEMA_PLAYBACK_DIAGNOSTICS');
 
 void _logPlayback(String message) => debugPrint('CinemaPlayback: $message');
@@ -78,7 +75,6 @@ class MobileVideoPage extends StatefulWidget {
     super.key,
     required this.api,
     required this.item,
-    this.sourceMode = MobileSourceMode.originalOnly,
     this.videoOutput,
     this.decoderChoice = MobileDecoderChoice.auto,
     this.decoderResume,
@@ -92,7 +88,6 @@ class MobileVideoPage extends StatefulWidget {
   });
   final JellyfinApi api;
   final JellyfinItem item;
-  final MobileSourceMode sourceMode;
   final MobileVideoOutputSettings? videoOutput;
   final MobileDecoderChoice decoderChoice;
   final Duration? decoderResume;
@@ -159,7 +154,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   bool _dolbyVisible = false, _dolbyReady = false;
   bool _media3SoftwareVideo = false;
   bool _media3VerifyHdr10Plus = false;
-  bool _sdrPending = false, _sdrVerified = false, _sdrNetworkFailure = false;
   int _dolbyViewGeneration = 0;
   final _visibility = MobilePlaybackVisibility();
 
@@ -176,8 +170,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       bool softwareVideo = false,
       bool sdrToHdr = false,
       bool pictureProcessing = false,
-      bool expectServerSdr = false,
-      bool serverAudioOnly = false,
       bool configuredOriginal = false}) async {
     final verifyHdr10Plus = source.hdrRoute?.output == MobileHdrFormat.hdr10Plus &&
         (configuredOriginal || source.hdrRoute?.baseLayer == true);
@@ -202,18 +194,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         strictSurface: strictSurface,
         sdrToHdr: sdrToHdr,
         pictureProcessing: pictureProcessing,
-        expectServerSdr: expectServerSdr,
-        serverAudioOnly: serverAudioOnly,
         expectedTransfer: configuredOriginal ? switch (source.hdrRoute?.output) {
           MobileHdrFormat.hdr10 => 'pq',
           MobileHdrFormat.hlg => 'hlg',
           MobileHdrFormat.sdrBase => 'sdr',
           _ => null,
         } : null,
-        originalLocalTracks: (configuredOriginal || _vidzerRouting) &&
-            !expectServerSdr && !serverAudioOnly,
-        originalSdr: source.delivery == VideoDelivery.directPlay &&
-            !source.plan.isHdr && !sdrToHdr && !expectServerSdr && !serverAudioOnly,
+        originalLocalTracks: true,
         onTrackNotice: (message) {
           if (mounted && !_leaving && identical(engine, _dolby)) {
             ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -240,7 +227,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           .timeout(const Duration(seconds: 3));
       final result = await engine.waitForStartup(
         timeout: Duration(
-            seconds: expectServerSdr || serverAudioOnly ? 20 : (verifyHdr10Plus ? 6 : 9)),
+            seconds: verifyHdr10Plus ? 6 : 9),
         reportFirstFrameTimeout: configuredOriginal,
       );
       if (result == DolbyStartup.network || result == DolbyStartup.sourceRejected) return result;
@@ -296,7 +283,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   MobileDolbyQuality? _dolbyQuality;
   MobileStartupIssue? _mpvStartupIssue;
   bool get _mpvPqReady => _mpvPqRequested && _nativeActive && !_nativeFailed;
-  bool _nativeFailed = false, _nativeNetworkFailure = false;
+  bool _nativeFailed = false;
   bool _videoFullscreen = false, _waitingToReplaceNative = false;
   bool _disposeStarted = false;
 
@@ -313,7 +300,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       setState(() {
         _nativeVisible = false;
         _nativeActive = false;
-        final preferSoftware = _source?.softwareDecode == true;
+        final preferSoftware = widget.decoderChoice == MobileDecoderChoice.software;
         _video = VideoController(
           _playback.primary,
           configuration: VideoControllerConfiguration(
@@ -324,114 +311,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       });
     }
     await _video!.platform.future.timeout(const Duration(seconds: 4));
-  }
-
-  bool get _allowSdrToneMap =>
-      !kIsWeb &&
-      defaultTargetPlatform == TargetPlatform.android &&
-      !widget.hdr10Trial;
-
-  Future<bool> _tryLocalSdr(MobileVideoSource source,
-      {bool manualSoftware = false, bool hardwareOnly = false}) async {
-    final native = _playback.native;
-    final route = source.hdrRoute;
-    final track = source.plan.videoTrack;
-    if (native == null || route == null || track == null) return false;
-    bool current() => mounted && !_leaving && identical(source, _source);
-    final revision = _visibility.revision;
-    _sdrNetworkFailure = false;
-    setState(() => _sdrPending = true);
-    Future<String> read(String key) async {
-      try {
-        return await native
-            .getProperty(key, waitForInitialization: false)
-            .timeout(const Duration(milliseconds: 450));
-      } catch (_) {
-        return '';
-      }
-    }
-
-    final profile = MobileHdrSdrSession(
-      read: read,
-      write: (key, value) => native
-          .setProperty(key, value, waitForInitialization: false)
-          .timeout(const Duration(milliseconds: 450)),
-    );
-    try {
-      await _prepareTexture();
-      if (!current() || !await _visibility.whenVisible() || !current()) {
-        return false;
-      }
-      if (!await profile.prepare(
-          current: current,
-          manualSoftware: manualSoftware,
-          hardwareOnly: hardwareOnly,
-        ) || !current()) {
-        return false;
-      }
-      _openingFile = _openCurrentFile(source, startPaused: true);
-      await _openingFile!.timeout(const Duration(seconds: 9));
-      final verification = Stopwatch()..start();
-      while (current() && verification.elapsed < const Duration(seconds: 7)) {
-        if (!await _visibility.whenVisible() ||
-            !current() ||
-            _sdrNetworkFailure) {
-          break;
-        }
-        final values = await Future.wait([
-          read('current-vo'),
-          read('video-out-params/gamma'),
-          read('video-out-params/pixelformat'),
-          read('hwdec-current'),
-          read('video-target-params/gamma'),
-          read('video-target-params/primaries'),
-          read('video-out-params/w'),
-        ]);
-        if (!current()) return false;
-        if ((int.tryParse(values[6].trim()) ?? 0) > 0 &&
-            MobileHdrSdrSession.validFrame(
-              base: route.output,
-              renderer: values[0],
-              gamma: values[1],
-              pixelFormat: values[2],
-              activeDecoder: values[3],
-              softAllowed: manualSoftware || !hardwareOnly,
-              requireSoftware: manualSoftware,
-              targetGamma: values[4],
-              targetPrimaries: values[5],
-            )) {
-          if (!_episodeTracks.empty) await _restoreEpisodeTracks();
-          if (!current()) return false;
-          setState(() {
-            _sdrVerified = true;
-            _hasShownInitialPicture = true;
-          });
-          if (!_background && revision == _visibility.revision) {
-            await _player.play();
-          }
-          return true;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 140));
-      }
-      return false;
-    } catch (_) {
-      if (_sdrVerified && current()) setState(() => _sdrVerified = false);
-      return false;
-    } finally {
-      if (current()) {
-        if (!_sdrVerified) {
-          try {
-            await _player.stop().timeout(const Duration(seconds: 2));
-          } catch (_) {
-            throw const JellyfinApiException('无法安全结束本机色调映射，请返回后重开。');
-          }
-          if (current() && !await profile.restore()) {
-            throw const JellyfinApiException('无法安全切回普通播放，请返回后重开。');
-          }
-        }
-        if (current()) setState(() => _sdrPending = false);
-      }
-    }
   }
 
   MobilePictureQuality? _picture;
@@ -595,7 +474,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       {bool pq = false, bool manualSoftware = false, bool applyFilters = true,
       MobileLanReadTrace? lanTrace}) async {
     _nativeFailed = false;
-    _nativeNetworkFailure = false;
     _nativeSurface = Completer<MethodChannel?>();
     setState(() {
       _nativeViewGeneration++;
@@ -627,8 +505,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     );
     _nativeHdr = session;
     final ready = await session.start(() async {
-      _openingFile = _openCurrentFile(source, startPaused: restoreTracks, lanTrace: lanTrace);
-      await _openingFile;
+      await _openCurrentFile(source, startPaused: restoreTracks, lanTrace: lanTrace);
       if (restoreTracks && _nativeCurrent) {
         await _restoreEpisodeTracks();
         if (_nativeCurrent && !_background) await _player.play();
@@ -791,7 +668,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   late StreamSubscription<VideoParams> _decodedFrames;
   final _playbackRecovery = MobilePlaybackRecovery();
   Timer? _retryDelay, _retryDeadline;
-  Future<void>? _openingFile;
   bool _retrying = false, _openingSoftware = false;
   bool _hardwareWasActive = false;
   bool _readingActualDecoder = false;
@@ -821,7 +697,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Future<TrickplayPreviewSource?>? _trickplay;
 
   // Only the direct file timeline can safely reuse original chapter/segment times.
-  bool get _originalTimeline => _source?.canUseOriginalTimelineFeatures == true;
+  bool get _originalTimeline => _source != null;
   String get _deliveryLabel => _source?.delivery.label ?? '未确认';
   Timer? _heartbeat;
   final _outputBadge = MobileOutputBadgeController(waitForPicture: true);
@@ -838,7 +714,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _opened &&
       _hasShownInitialPicture &&
       !_awaitingFirstFrame &&
-      !_sdrPending &&
       !_retrying &&
       !_waitingForConnection &&
       !_media3Recovering &&
@@ -869,10 +744,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           !identical(_pendingBadgePictureSource, source)) {
         unawaited(_armOutputBadgeAfterPicture(source));
       }
-      return;
-    }
-    if (_sdrVerified && _outputCanBeObserved) {
-      _outputBadge.observe(MobileOutputSignal.sdr);
       return;
     }
     if (!_outputCanBeObserved || _readingOutput) return;
@@ -914,8 +785,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (!_outputCanBeObserved ||
           !identical(source, _source) ||
           _dolbyReady ||
-          _sdrPending ||
-          _sdrVerified ||
           directSurface != (_nativeActive && !_nativeFailed)) {
         return;
       }
@@ -932,12 +801,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Timer? _initialPlaybackDeadline;
   static const _noFirstFrame = '播放器未收到视频画面。请返回后重试，或切换播放策略。';
 
-  bool get _audioOnly => _source?.audioOnly == true;
-
   bool get _awaitingFirstFrame =>
-      !_audioOnly && !_firstTextureFrame && !_nativeActive && !_dolbyReady && !_sdrVerified;
+      !_firstTextureFrame && !_nativeActive && !_dolbyReady;
 
-  bool get _startingPlayback => !_opened || _awaitingFirstFrame || _sdrPending;
+  bool get _startingPlayback => !_opened || _awaitingFirstFrame;
 
   String? _error;
   Future<void>? _exitReport;
@@ -971,12 +838,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       mobilePipCanEnter(
         path: _pipPath,
         ready: _canUseTools && !widget.hdr10Trial,
-        textureDecoded: _sdrVerified || _playbackRecovery.decoded,
+        textureDecoded: _playbackRecovery.decoded,
         nativeVerified: _nativeActive && !_nativeFailed,
         media3Verified: _dolbyReady && (_dolby?.dolbyDecoderConfirmed == true ||
             _dolby?.hdr10BaseConfirmed == true || _dolby?.hdr10PlusConfirmed == true),
         recovering: _retrying ||
-            _sdrPending ||
             _playbackRecovery.pending ||
             _media3Recovering ||
             _waitingForConnection,
@@ -1126,7 +992,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   bool get _canRecoverDecoderDuringPlayback =>
       _opened && !widget.hdr10Trial &&
       widget.decoderChoice != MobileDecoderChoice.hardware &&
-      _source?.softwareDecode != true && _originalTimeline &&
+      _originalTimeline &&
       _plan?.videoTrack?.isHdr == false;
 
   void _onDecoderLog(PlayerLog log) {
@@ -1155,11 +1021,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (!mounted || _leaving) return;
     // The configured startup owns Media3's terminal result and its one
     // handover. Do not expose a transient error from the first attempt.
-    if (widget.videoOutput != null && !_opened && _playback.usingAlternate) return;
-    if (_sdrPending) {
-      _sdrNetworkFailure |= MobilePlaybackRecovery.networkFailure(message);
-      return;
-    }
+    if (!_opened && _playback.usingAlternate) return;
     if (_dolbyReady && message == mobileDolbyAudioError) {
       // Keep playback controls usable so another embedded track can be selected.
       ScaffoldMessenger.maybeOf(context)
@@ -1167,22 +1029,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return;
     }
     if (_nativeVisible && !_nativeActive && _nativeOpening != null) {
-      if (widget.videoOutput != null && !widget.hdr10Trial) {
-        final issue = MobileDolbyQuality.confirmedPlayerFailure(message);
-        if (issue != null && _mpvStartupIssue?.kind != MobileStartupFailure.readError) {
-          _mpvStartupIssue = issue;
-          if (issue.kind == MobileStartupFailure.readError) _nativeFailed = true;
-        }
-        return;
-      }
-      final networkFailure = MobilePlaybackRecovery.networkFailure(message);
-      _nativeNetworkFailure |= networkFailure;
-      if (!_dolbyQualityAttempt ||
-          MobileDolbyQuality.abortOnPlayerError(networkFailure: networkFailure)) {
-        if (_playbackDiagnostics && !_nativeFailed && _dolbyQualityAttempt) {
-          _logPlayback('libmpv startup interrupted by player error network=$networkFailure');
-        }
-        _nativeFailed = true;
+      final issue = MobileDolbyQuality.confirmedPlayerFailure(message);
+      if (issue != null && _mpvStartupIssue?.kind != MobileStartupFailure.readError) {
+        _mpvStartupIssue = issue;
+        if (issue.kind == MobileStartupFailure.readError) _nativeFailed = true;
       }
       return;
     }
@@ -1591,14 +1441,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     bool current() => mounted && !_leaving;
     if (!current()) return;
     _source = original;
-    if (original.audioOnly) {
-      await _openAudioOnly(original);
-      return;
-    }
     final video = original.plan.videoTrack;
-    if (video == null) {
-      throw const JellyfinApiException('原片未报告视频轨。');
-    }
+    if (video == null) throw const JellyfinApiException('原片未报告视频轨。');
     const hdrCaps = AndroidHdrFormatCapabilities();
     const videoCaps = AndroidVideoCapabilities();
     final ordinarySdr = !video.isHdr && !video.isDolbyVision;
@@ -1700,6 +1544,19 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           message: '未取得 libmpv 播放器');
     }
     _mpvStartupIssue = null;
+    if (!_rangeReconnect && MobileNetworkRecovery.supports(
+        source.url, original: true, trial: false)) {
+      _rangeReconnect = await MobileNetworkRecovery.configure(
+        read: (key) => engine.getProperty(key, waitForInitialization: false),
+        write: (key, value) => engine.setProperty(
+          key, value, waitForInitialization: false,
+        ),
+        current: () => mounted && !_leaving && identical(source, _source),
+      );
+    }
+    if (!mounted || _leaving) {
+      return (kind: MobileStartupFailure.pageLeft, message: '已离开播放页');
+    }
     final trace = source.url.scheme == 'http' ? MobileLanReadTrace() : null;
     MobileStartupIssue? issue;
     bool detached;
@@ -1800,7 +1657,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
 
     _nativeFailed = false;
-    _nativeNetworkFailure = false;
     _nativeSurface = Completer<MethodChannel?>();
     setState(() {
       _nativeViewGeneration++;
@@ -1856,8 +1712,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           option.key.option: option.value,
     }, () async {
       final restore = !_episodeTracks.empty;
-      _openingFile = _openCurrentFile(source, startPaused: restore, lanTrace: lanTrace);
-      await _openingFile!.timeout(const Duration(seconds: 9));
+      await _openCurrentFile(source, startPaused: restore, lanTrace: lanTrace)
+          .timeout(const Duration(seconds: 9));
       if (restore && _nativeCurrent) {
         await _restoreEpisodeTracks();
         if (!_background && _nativeCurrent) await _player.play();
@@ -1898,29 +1754,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     return issue ?? (kind: MobileStartupFailure.surfaceUnavailable,
         message: '画质渲染窗口已丢失');
-  }
-
-  Future<void> _openAudioOnly(MobileVideoSource source) async {
-    final restore = !_episodeTracks.empty;
-    _openingFile = _openCurrentFile(source, startPaused: restore);
-    await _openingFile;
-    if (!mounted || _leaving) return;
-    bool hasAudio(Tracks tracks) => tracks.audio.any((t) => isRealTrack(t.id));
-    if (!hasAudio(_player.state.tracks)) {
-      try {
-        await _player.stream.tracks.firstWhere(hasAudio)
-            .timeout(const Duration(seconds: 9));
-      } on TimeoutException {
-        await _player.stop();
-        throw const JellyfinApiException('已打开原片，但播放器没有读到可用的音轨。');
-      }
-    }
-    if (!mounted || _leaving) return;
-    if (restore) {
-      await _restoreEpisodeTracks();
-      if (mounted && !_leaving && !_background) await _player.play();
-    }
-    await _finishOpening(source);
   }
 
   Future<void> _finishOpening(MobileVideoSource source) async {
@@ -2012,159 +1845,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         await _openHdr10Trial();
         return;
       }
-      final output = widget.videoOutput;
-      if (output != null) {
-        await _openConfiguredOutput(output);
-        return;
-      }
-      final (audio, software, media3TrueHd) = await (
-        MobileAudioCapabilities.probe(_playback.primary),
-        MobileSoftwareVideo.probe(_playback.primary),
-        MobileAudioCapabilities.media3HasTrueHd(),
-      ).wait;
-      if (!mounted || _leaving) return;
-      var source = await negotiateMobileSource(
-        widget.api,
-        widget.item,
-        mode: widget.sourceMode,
-        useFixedOriginalProfile: true,
-        audio: audio,
-        software: software,
-        allowLocalHdrToneMap: _allowSdrToneMap,
-        allowMedia3TrueHd: media3TrueHd,
-      );
-      if (!mounted || _leaving) return;
-      _source = source;
-      if (!widget.hdr10Trial && source.audioOnly) {
-        await _openAudioOnly(source);
-        return;
-      }
-      var dolbyPlaying = false;
-      if (source.hdrRoute?.usesMedia3 == true) {
-        if (!await _visibility.whenVisible() || !mounted || _leaving) return;
-        final revision = _visibility.revision;
-        _dolbyOpening = _tryMedia3(source);
-        var result = await _dolbyOpening!;
-        if (!mounted || _leaving) return;
-        if (result == DolbyStartup.unsupported &&
-            revision != _visibility.revision) {
-          // A hidden SurfaceView isn't a hardware-capability failure.
-          // Recreate this native surface once on the same original.
-          await _releaseMedia3();
-          if (!await _visibility.whenVisible() || !mounted || _leaving) return;
-          _dolbyOpening = _tryMedia3(source,
-              startPaused: source.hdrRoute?.media3Hdr10Base != true);
-          result = await _dolbyOpening!;
-          if (!mounted || _leaving) return;
-        }
-        dolbyPlaying = result == DolbyStartup.ready;
-        if (!dolbyPlaying) {
-          await _releaseMedia3();
-          if (!mounted || _leaving) return;
-          if (result == DolbyStartup.network ||
-              result == DolbyStartup.sourceRejected) {
-            throw const JellyfinApiException('无法读取杜比视界原片，请检查服务器连接或登录。');
-          }
-          if (!await _visibility.whenVisible() || !mounted || _leaving) return;
-          // Re-negotiate at most once without advertising a Dolby decoder.
-          // Strict originals can choose a compatible base or another original,
-          // never a server conversion; P5 has no base layer.
-          source = await negotiateMobileSource(
-            widget.api,
-            widget.item,
-            mode: widget.sourceMode,
-            useFixedOriginalProfile: true,
-            audio: audio,
-            software: software,
-            allowNativeDolby: false,
-            allowLocalHdrToneMap: _allowSdrToneMap,
-          );
-          if (!mounted || _leaving) return;
-          _source = source;
-        }
-      }
-      if (!dolbyPlaying && source.hdrRoute?.toneMapToSdr == true) {
-        final mapped = await _tryLocalSdr(source);
-        if (!mounted || _leaving) return;
-        if (!mapped) {
-          if (_sdrNetworkFailure) {
-            throw const JellyfinApiException('无法读取 HDR 原片，请检查服务器连接。');
-          }
-          if (widget.sourceMode.directPlayOnly) {
-            throw const JellyfinApiException(
-                '本机没能确认 HDR 转 SDR，强制原画未请求转码。可换 SDR 版本，或改用原画优先。');
-          }
-          source = await negotiateMobileSource(
-            widget.api,
-            widget.item,
-            mode: widget.sourceMode,
-            audio: audio,
-            software: software,
-            sdrCompatibilityOnly: true,
-          );
-          if (!mounted || _leaving) return;
-          _source = source;
-        }
-      }
-      final plan = source.plan;
-      final native = _playback.native;
-      await _prepareVideoCache(source);
-      if (!mounted || _leaving) return;
-      if (native != null &&
-          MobileNetworkRecovery.supports(
-            source.url,
-            original: source.canUseOriginalTimelineFeatures,
-            trial: widget.hdr10Trial,
-          )) {
-        _rangeReconnect = await MobileNetworkRecovery.configure(
-          read: (key) => native.getProperty(key, waitForInitialization: false),
-          write: (key, value) => native.setProperty(
-            key,
-            value,
-            waitForInitialization: false,
-          ),
-          current: () => mounted && !_leaving && identical(source, _source),
-        );
-      }
-      if (!mounted || _leaving) return;
-      final restoreEpisodeTracks = !widget.hdr10Trial && !_episodeTracks.empty;
-      var nativeReady = dolbyPlaying || _sdrVerified;
-      if (!nativeReady &&
-          !widget.hdr10Trial &&
-          !_background &&
-          !kIsWeb &&
-          defaultTargetPlatform == TargetPlatform.android &&
-          native != null &&
-          canTryNativeHdr(
-              delivery: source.delivery,
-              tracks: plan.tracks,
-              route: source.hdrRoute)) {
-        final opening = _tryNative(source, native, restoreEpisodeTracks);
-        _nativeOpening = opening;
-        nativeReady = await opening;
-        if (!mounted || _leaving) return;
-        if (!nativeReady) {
-          if (!await (_nativeHdr?.detach() ?? Future.value(true))) {
-            throw const JellyfinApiException('无法安全切换原生显示，请返回后重开。');
-          }
-          if (_nativeNetworkFailure) {
-            throw const JellyfinApiException('无法读取视频，请检查服务器连接或登录状态。');
-          }
-        }
-      }
-      if (!nativeReady) {
-        await _prepareTexture();
-        if (!mounted || _leaving || _error != null) return;
-        _watchTextureFirstFrame();
-        _openingFile =
-            _openCurrentFile(source, startPaused: restoreEpisodeTracks);
-        await _openingFile;
-        if (restoreEpisodeTracks && mounted && !_leaving) {
-          await _restoreEpisodeTracks();
-          if (mounted && !_leaving && !_background) await _player.play();
-        }
-      }
-      await _finishOpening(source);
+      await _openConfiguredOutput(widget.videoOutput ?? const MobileVideoOutputSettings());
     } on JellyfinApiException catch (e) {
       if (mounted && !_leaving) setState(() => _error = e.message);
     } on TimeoutException {
@@ -2349,13 +2030,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     return {
       '协商的送流方式': _deliveryLabel,
       if (_source?.hdrRoute case final hdrRoute?)
-        '当前 HDR 路径': _sdrVerified
-            ? '${hdrRoute.label} · 非屏幕回读'
-            : _nativeActive && !_nativeFailed
+        '当前 HDR 路径': _nativeActive && !_nativeFailed
                 ? '${hdrRoute.label} · 屏幕输出未回读'
                 : '${hdrRoute.label} · 已走通用渲染，不保证 HDR 输出',
-      if (_source case final source? when source.deliveryReasons.isNotEmpty)
-        '服务器请求的原因': source.deliveryReasons.join(' · '),
       '内核解码尺寸': w != null && w > 0 && h != null && h > 0 ? '$w × $h' : unknown,
       '视频编码': state.track.video.codec?.toUpperCase() ?? unknown,
       ...audioReadback.rows,
@@ -2396,8 +2073,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final w = video.w, h = video.h;
     return {
       '协商的送流方式': _deliveryLabel,
-      if (_source case final source? when source.deliveryReasons.isNotEmpty)
-        '服务器请求的原因': source.deliveryReasons.join(' · '),
       if (w != null && h != null && w > 0 && h > 0) '内核解码尺寸': '$w × $h',
       ...engine.diagnostics.values,
       if (engine.hdr10PlusConfirmed)
@@ -2449,9 +2124,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   }
 
   Future<void> _restoreEpisodeTracks() async {
-    bool loaded(Tracks tracks) => _audioOnly
-        ? tracks.audio.any((t) => isRealTrack(t.id))
-        : tracks.video.any((t) => isRealTrack(t.id));
+    bool loaded(Tracks tracks) => tracks.video.any((t) => isRealTrack(t.id));
     var tracks = _player.state.tracks;
     if (!loaded(tracks)) {
       try {
@@ -2498,7 +2171,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         healthy: _playbackRecovery.decoded,
         position: _position,
         duration:
-            _player.state.duration + (_source?.timelineOffset ?? Duration.zero),
+            _player.state.duration,
       );
 
   Future<void> _offerNextEpisode() async {
@@ -2754,7 +2427,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   Widget _playbackControls(BuildContext surface) {
     _playbackSurface = surface;
     Widget controls(bool compact) => Stack(fit: StackFit.expand, children: [
-          if (_sdrPending) const ColoredBox(color: Colors.black),
           if (!compact && !_hasShownInitialPicture)
             MobileStartupBackdrop(
               artwork: CinemaArtwork(
@@ -2768,9 +2440,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           MobileVideoChrome(
             player: _player,
             title: widget.item.name,
-            eyebrow: _audioOnly
-                ? '仅音频 · 原片'
-                : widget.hdr10Trial
+            eyebrow: widget.hdr10Trial
                 ? 'HDR10 原片试播 · 屏幕输出未验证'
                 : widget.item.type == 'Episode'
                     ? [widget.item.seriesName, widget.item.subtitle]
@@ -2780,7 +2450,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             ready: _canUseTools,
             fullscreen: _videoFullscreen,
             playbackStatus: _playbackStatus(),
-            decoderPicker: !compact && !_audioOnly && widget.videoOutput != null
+            decoderPicker: !compact && !widget.hdr10Trial
                 ? MobileDecoderPicker(
                     selected: widget.decoderChoice,
                     onSelected: (value) => unawaited(_changeDecoder(value)),
@@ -2811,7 +2481,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                     surface, MobilePlayerAnchor.capture(button))),
                 )),
               _trackButton(MobileTrackKind.audio),
-              if (!_audioOnly) _trackButton(MobileTrackKind.subtitle),
+              _trackButton(MobileTrackKind.subtitle),
               _optionsButton(),
             ],
           ),

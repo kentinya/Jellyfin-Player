@@ -8,8 +8,6 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'package:jellyfin_cinema_mobile/mobile_lan_http.dart';
-import 'package:jellyfin_cinema_mobile/mobile_device_audio.dart';
-import 'package:jellyfin_cinema_mobile/mobile_software_video.dart';
 import 'package:jellyfin_cinema_mobile/mobile_playback_session.dart';
 import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_audio_focus.dart';
@@ -63,13 +61,7 @@ class _ProbeState extends State<_Probe> {
       stage = 'PlaybackInfo';
       const item =
           JellyfinItem(id: 'movie', name: 'LAN fixture', type: 'Movie');
-      final source = await negotiateMobileSource(
-        _api,
-        item,
-        mode: MobileSourceMode.originalOnly,
-        audio: await MobileAudioCapabilities.probe(_session.primary),
-        software: await MobileSoftwareVideo.probe(_session.primary),
-      );
+      final source = await negotiateMobileOriginal(_api, item);
       debugPrint('CINEMA_LAN_STAGE: original source negotiated');
       stage = 'LAN media relay';
       final media = await MobileLanMedia.resolveVideo(_api, source.url);

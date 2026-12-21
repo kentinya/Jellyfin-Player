@@ -35,7 +35,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
@@ -107,10 +106,6 @@ private class DolbyMediaSurface(
     private var expectedProfile: Int? = null
     @Volatile private var strictSurface = false
     @Volatile private var processingSdr = false
-    private var expectServerSdr = false
-    private var expectServerAudioOnly = false
-    private var originalSdr = false
-    private var serverDeclaredSdr = false
     @Volatile private var pqBridge: SdrPqBridge? = null
     private var pqHolderCallback: SurfaceHolder.Callback? = null
     private var pqShown = false
@@ -452,10 +447,6 @@ private class DolbyMediaSurface(
                         ?.let { false }
                 }
                 videoFrameRate = format.frameRate.takeIf { it.isFinite() && it > 0f }
-                if (expectServerSdr) {
-                    serverDeclaredSdr = format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_SDR ||
-                        format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_GAMMA_2_2
-                }
                 if (processingSdr) {
                     val color = format.colorInfo
                     sdrInputExplicitlyTagged = color != null &&
@@ -624,16 +615,11 @@ private class DolbyMediaSurface(
                         val raw = call.argument<String>("uri") ?: error("No URI")
                         val url = Uri.parse(raw)
                         val relay = call.argument<Boolean>("lanRelay") == true
-                        val serverSdr = call.argument<Boolean>("expectServerSdr") == true
-                        val serverAudioOnly = call.argument<Boolean>("serverAudioOnly") == true
-                        val serverHls = serverSdr || serverAudioOnly
                         if (relay) {
                             require(url.scheme == "http" && url.host == "127.0.0.1" &&
                                 url.port in 1..65535 && url.userInfo == null &&
                                 url.encodedQuery == null && url.fragment == null &&
-                                (if (serverHls) Regex("^/media/[a-f0-9]{48}[.]m3u8$")
-                                 else Regex("^/media/[a-f0-9]{48}$"))
-                                    .matches(url.encodedPath.orEmpty()))
+                                Regex("^/media/[a-f0-9]{48}$").matches(url.encodedPath.orEmpty()))
                         } else {
                             require(url.scheme == "https" && !url.host.isNullOrEmpty() &&
                                 url.userInfo == null)
@@ -647,15 +633,9 @@ private class DolbyMediaSurface(
                             "sdr" -> MediaFormat.COLOR_TRANSFER_SDR_VIDEO
                             else -> null
                         }
-                        require(!serverHls || (strictSurface && !processingSdr))
-                        expectServerAudioOnly = serverAudioOnly
-                        originalSdr = call.argument<Boolean>("originalSdr") == true
-                        expectServerSdr = serverSdr
-                        preserveOriginalTracks = !serverHls &&
-                            call.argument<Boolean>("originalLocalTracks") == true
+                        preserveOriginalTracks = call.argument<Boolean>("originalLocalTracks") == true
                         subtitleRetried = false
                         videoUnsupportedSent = false
-                        serverDeclaredSdr = false
                         pqFailed = false
                         pqShown = false
                         sdrInputExplicitlyTagged = false
@@ -726,12 +706,9 @@ private class DolbyMediaSurface(
                         val start = call.argument<Number>("start")?.toLong() ?: 0L
                         val play = call.argument<Boolean>("play") == true
                         val startPlayer = {
-                            val mediaSource = if (expectServerSdr || expectServerAudioOnly) {
-                                HlsMediaSource.Factory(upstream).createMediaSource(media)
-                            } else {
+                            val mediaSource =
                                 ProgressiveMediaSource.Factory(upstream, AviRecordExtractorsFactory())
                                     .createMediaSource(media)
-                            }
                             player.setMediaSource(mediaSource, start)
                             player.prepare()
                             player.playWhenReady = play
@@ -1192,13 +1169,10 @@ private class DolbyMediaSurface(
         val shownHdr10Base = expectHdr10Base && firstFrame && nativeMain10Decoder &&
             (inputMime == MimeTypes.VIDEO_H265 || inputMime == MimeTypes.VIDEO_DOLBY_VISION) &&
             player.videoSize.width > 0 && player.videoSize.height > 0
-        val serverAacSelected = !expectServerAudioOnly ||
-            audio.any { it.group.isTrackSelected(it.index) &&
-                it.group.getTrackFormat(it.index).sampleMimeType == MimeTypes.AUDIO_AAC }
-        val audioReady = serverAacSelected &&
+        val audioReady =
             (player.playbackState == Player.STATE_READY ||
                 (player.playbackState == Player.STATE_ENDED && firstFrame &&
-                    !hasAudio && !expectServerAudioOnly)) &&
+                    !hasAudio)) &&
             !audioFailureSent &&
             (!hasAudio || manualAudioOff || audio.any { it.group.isTrackSelected(it.index) })
         val shownHdr10Plus = hdr10PlusMime != null && firstFrame && frameHdr10Plus &&
@@ -1228,9 +1202,6 @@ private class DolbyMediaSurface(
                 (!softwareVideo || videoDecoderHardware == false) &&
                 (if (processingSdr) pqShown else firstFrame) &&
                 (expectedTransfer == null || verifiedTransfer == expectedTransfer) &&
-                (!expectServerSdr || (inputMime == MimeTypes.VIDEO_H264 &&
-                    (frameOutputTransfer == MediaFormat.COLOR_TRANSFER_SDR_VIDEO ||
-                        (frameOutputTransfer == null && serverDeclaredSdr)))) &&
                 player.videoSize.width > 0 && player.videoSize.height > 0),
             "videoCodec" to inputMime,
             "videoDecoderName" to videoDecoderName,

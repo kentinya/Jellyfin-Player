@@ -21,7 +21,6 @@ import 'mobile_music_page.dart';
 import 'mobile_music_playback.dart';
 import 'mobile_playback_exit.dart';
 import 'mobile_playback_preferences.dart';
-import 'mobile_source_policy.dart';
 import 'mobile_search.dart';
 import 'mobile_playback_presentation.dart';
 import 'mobile_video.dart';
@@ -865,7 +864,6 @@ class _LibraryState extends State<_Library> {
                   MobileVideoPage(
                     api: widget.api,
                     item: playing,
-                    sourceMode: MobileSourceMode.originalOnly,
                     videoOutput: videoOutput,
                     decoderChoice: playingDecoder,
                     decoderResume: playingResume,

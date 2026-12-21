@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_playback_recovery.dart';
 import 'package:jellyfin_cinema_mobile/mobile_startup_plan.dart';
-import 'package:jellyfin_cinema_mobile/mobile_source_policy.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 void main() {
@@ -37,8 +36,8 @@ void main() {
       directUrl: Uri.parse(
           'https://example.test/Videos/media/stream?static=true&mediaSourceId=original-edi'),
     );
-    final source = selectMobileSource([plan],
-        mode: MobileSourceMode.originalOnly, resumeAt: resume);
+    final source = (url: plan.directUrl, engineStart: resume,
+        sourceId: plan.mediaSourceId);
     final calls = <String>[];
     final started = await MobilePlaybackRecovery.restartSameOriginal(
       source: source,
@@ -53,7 +52,7 @@ void main() {
         expect(identical(same, source), isTrue);
         expect(same.url, plan.directUrl);
         expect(same.engineStart, resume);
-        expect(same.serverPath, isFalse);
+        expect(same.sourceId, plan.mediaSourceId);
       },
     );
     expect(started, isTrue);

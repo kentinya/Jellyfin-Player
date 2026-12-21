@@ -880,6 +880,7 @@ class JellyfinApi {
       int? audioStreamIndex, int? subtitleStreamIndex,
       bool serverPathOnly = false, bool preferDirectWithEmbeddedPgs = false,
       bool preferLocalSubtitles = false,
+      bool retryOriginalNegotiation = true,
       void Function(List<PlaybackPlan>)? onSourceMetadata,
       Future<Map<String, Object?>?> Function(List<MediaTrackInfo>)? scopedOriginalProfile}) async {
     if ((audioStreamIndex != null || subtitleStreamIndex != null) &&
@@ -1016,7 +1017,8 @@ class JellyfinApi {
     }
     bool didExactRetry = false;
     Future<List<PlaybackPlan>?> retryExactOriginal(List<dynamic> sources) async {
-      if (didExactRetry ||
+      if (!retryOriginalNegotiation ||
+          didExactRetry ||
           !directPlayOnly ||
           forceVideoTranscode ||
           serverPathOnly ||
@@ -1186,7 +1188,8 @@ class JellyfinApi {
     // In an original-preferring Android profile, ask once for this exact
     // edition without server-side subtitles. Static still carries all
     // embedded tracks, including PGS, for local selection/composition.
-    if (!didExactRetry && (preferDirectWithEmbeddedPgs || scopedOriginalProfile != null) &&
+    if (retryOriginalNegotiation && !didExactRetry &&
+        (preferDirectWithEmbeddedPgs || scopedOriginalProfile != null) &&
         !forceVideoTranscode && !serverPathOnly &&
         !item.isAudio && audioStreamIndex == null && subtitleStreamIndex == null &&
         sources.length == 1 &&
@@ -1237,7 +1240,8 @@ class JellyfinApi {
       // even though the client can play the original. Ask once for the
       // same version without server-side subtitles. Never override a
       // requested track or invent a URL Jellyfin did not authorize.
-      if (!didExactRetry && !preferLocalSubtitles && !item.isAudio &&
+      if (retryOriginalNegotiation && !didExactRetry &&
+          !preferLocalSubtitles && !item.isAudio &&
           subtitleStreamIndex == null && audioStreamIndex == null && sources.length == 1) {
         final only = sources.single;
         final id = only['Id']?.toString();

@@ -80,7 +80,7 @@ test -s "$extensions/REVISIONS.txt" && test -s "$extensions/media3.tar.gz"
 cp -R "$extensions/." media3-extensions/
 cp "$root/../LICENSE" "$root/android/ANDROID_VIDZER_PREVIEW_NOTICES.md" .
 cp "$root/tool/"{build-vidzer-preview,prepare-vidzer-preview,stage-vidzer-preview-source}.sh .
-cp "$root/tool/patches/"{ffmpeg-8.1-dovi-split,mpv-compatible-dolby-base,mpv-opus-ambisonics-stereo}.patch .
+cp "$root/tool/patches/"{ffmpeg-8.1-dovi-split,mpv-compatible-dolby-base,mpv-opus-ambisonics-stereo,mpv-opensles-playhead-drain}.patch .
 cp "$root/android/ANDROID_VIDZER_PREVIEW_NOTICES.md" "$assets/Android-Native-Notices.md"
 cp "$root/../LICENSE" "$assets/Jellyfin-Cinema-GPL-3.0.txt"
 find . -type f ! -name SOURCE-SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SOURCE-SHA256SUMS.txt

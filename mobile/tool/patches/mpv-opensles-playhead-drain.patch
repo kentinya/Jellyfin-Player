@@ -1,0 +1,195 @@
+--- a/audio/out/ao.h
++++ b/audio/out/ao.h
+@@ -101,6 +101,7 @@
+ void ao_set_paused(struct ao *ao, bool paused, bool eof);
+ void ao_drain(struct ao *ao);
+ bool ao_is_playing(struct ao *ao);
++bool ao_drain_until_consumed(struct ao *ao);
+ struct mp_async_queue;
+ struct mp_async_queue *ao_get_queue(struct ao *ao);
+ int ao_query_and_reset_events(struct ao *ao, int events);
+--- a/audio/out/ao_opensles.c
++++ b/audio/out/ao_opensles.c
+@@ -41,6 +41,10 @@
+ 
+     int frames_per_enqueue;
+     int buffer_size_in_ms;
++    SLmillisecond tail_play_position;
++    int64_t tail_deadline;
++    uint64_t submitted_frames;
++    SLmillisecond start_position;
+ };
+ 
+ #define DESTROY(thing) \
+@@ -80,14 +84,36 @@
+ 
+     delay = p->frames_per_enqueue / (double)ao->samplerate;
+     delay += p->audio_latency;
+-    ao_read_data(ao, &p->buf, p->frames_per_enqueue,
+-        mp_time_ns() + MP_TIME_S_TO_NS(delay), NULL, true, true);
++    SLmillisecond position = 0;
++    SLresult position_result = (*p->play)->GetPosition(p->play, &position);
++    int64_t now = mp_time_ns();
++    if (!p->submitted_frames)
++        p->start_position = position;
++    bool device_pending = p->tail_deadline > now &&
++        (position_result != SL_RESULT_SUCCESS ||
++         (int32_t)(position - p->tail_play_position) < 0);
++    int frames = ao_read_data_with_pending_device(ao, &p->buf,
++        p->frames_per_enqueue, now + MP_TIME_S_TO_NS(delay), device_pending);
+ 
+     res = (*buffer_queue)->Enqueue(buffer_queue, p->buf, p->bytes_per_enqueue);
+-    if (res != SL_RESULT_SUCCESS)
++    if (res == SL_RESULT_SUCCESS) {
++        if (frames > 0) {
++            // Track the end of actual PCM. Silent callbacks leave the target
++            // alone, and a stalled playhead cannot keep EOF pending forever.
++            uint64_t end = p->submitted_frames + frames;
++            p->tail_play_position = p->start_position +
++                (end * 1000 + ao->samplerate - 1) / ao->samplerate;
++            p->tail_deadline = now + MP_TIME_S_TO_NS(delay + 0.25);
++        }
++        p->submitted_frames += p->frames_per_enqueue;
++    }
++    mp_mutex_unlock(&p->buffer_lock);
++
++    if (res != SL_RESULT_SUCCESS) {
+         MP_ERR(ao, "Failed to Enqueue: %d\n", res);
+-
+-    mp_mutex_unlock(&p->buffer_lock);
++        // A rejected buffer cannot trigger the next consumption callback.
++        ao_request_reload(ao);
++    }
+ }
+ 
+ #define CHK(stmt) \
+@@ -231,7 +257,11 @@
+ static void reset(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
++    mp_mutex_lock(&p->buffer_lock);
++    p->submitted_frames = 0;
++    p->tail_deadline = 0;
+     (*p->buffer_queue)->Clear(p->buffer_queue);
++    mp_mutex_unlock(&p->buffer_lock);
+ }
+ 
+ static void resume(struct ao *ao)
+@@ -249,6 +279,7 @@
+     .uninit    = uninit,
+     .reset     = reset,
+     .start     = resume,
++    .drain_partial_read = true,
+ 
+     .priv_size = sizeof(struct priv),
+     .priv_defaults = &(const struct priv) {
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -176,7 +176,8 @@
+ }
+ 
+ static int ao_read_data_locked(struct ao *ao, void **data, int samples,
+-                               int64_t out_time_ns, bool *eof, bool pad_silence)
++                               int64_t out_time_ns, bool *eof, bool pad_silence,
++                               bool device_pending)
+ {
+     struct buffer_state *p = ao->buffer_state;
+     mp_assert(!ao->driver->write);
+@@ -186,7 +187,11 @@
+     if (pos > 0)
+         p->end_time_ns = out_time_ns;
+ 
+-    if (pos < samples && p->playing && !p->paused) {
++    // A buffer-queue callback can still submit the partially filled buffer.
++    // Its next request confirms that the final submitted buffer was consumed.
++    bool drained = pos < samples &&
++        (!ao->driver->drain_partial_read || (!pos && !device_pending));
++    if (drained && p->playing && !p->paused) {
+         p->playing = false;
+         ao->wakeup_cb(ao->wakeup_ctx);
+         // For ao_drain().
+@@ -220,10 +225,24 @@
+         eof = &eof_buf;
+     }
+ 
+-    int pos = ao_read_data_locked(ao, data, samples, out_time_ns, eof, pad_silence);
++    int pos = ao_read_data_locked(ao, data, samples, out_time_ns, eof, pad_silence, false);
+ 
+     mp_mutex_unlock(&p->lock);
+ 
++    return pos;
++}
++
++// OpenSL ES recycles buffers before the device playback head advances.
++// Keep the AO logically playing while a submitted tail is still pending.
++int ao_read_data_with_pending_device(struct ao *ao, void **data, int samples,
++                                    int64_t out_time_ns, bool device_pending)
++{
++    struct buffer_state *p = ao->buffer_state;
++    bool eof;
++    mp_mutex_lock(&p->lock);
++    int pos = ao_read_data_locked(ao, data, samples, out_time_ns, &eof, true,
++                                  device_pending);
++    mp_mutex_unlock(&p->lock);
+     return pos;
+ }
+ 
+@@ -471,6 +490,11 @@
+     return playing;
+ }
+ 
++bool ao_drain_until_consumed(struct ao *ao)
++{
++    return ao->driver->drain_partial_read;
++}
++
+ // Block until the current audio buffer has played completely.
+ void ao_drain(struct ao *ao)
+ {
+--- a/audio/out/internal.h
++++ b/audio/out/internal.h
+@@ -137,6 +137,8 @@
+     // If true, write units of entire frames. The write() call is modified to
+     // use data==mp_aframe. Useful for encoding AO only.
+     bool write_frames;
++    // For queue callbacks, a partial read is still playing until consumed.
++    bool drain_partial_read;
+     // Init the device using ao->format/ao->channels/ao->samplerate. If the
+     // device doesn't accept these parameters, you can attempt to negotiate
+     // fallback parameters, and set the ao format fields accordingly.
+@@ -201,6 +203,8 @@
+ // These functions can be called by AOs.
+ 
+ int ao_read_data(struct ao *ao, void **data, int samples, int64_t out_time_ns, bool *eof, bool pad_silence, bool blocking);
++int ao_read_data_with_pending_device(struct ao *ao, void **data, int samples,
++                                    int64_t out_time_ns, bool device_pending);
+ 
+ bool ao_chmap_sel_adjust(struct ao *ao, const struct mp_chmap_sel *s,
+                          struct mp_chmap *map);
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -26,6 +26,7 @@
+ 
+ #include "common/msg.h"
+ #include "common/encode.h"
++#include "common/playlist.h"
+ #include "options/options.h"
+ #include "common/common.h"
+ #include "osdep/timer.h"
+@@ -1004,9 +1005,13 @@
+     }
+ 
+     if (mpctx->audio_status == STATUS_DRAINING) {
+-        // Wait until the AO has played all queued data. In the gapless case,
+-        // we trigger EOF immediately, and let it play asynchronously.
+-        if (!ao_c->ao || (!ao_is_playing(ao_c->ao) || opts->gapless_audio))
++        // A native playlist can transition gaplessly while the AO drains.
++        // On OpenSL ES with one source, EOF can cause the application to stop
++        // or open a new source. Keep reporting playback until consumption.
++        bool gapless = ao_c->ao && opts->gapless_audio &&
++            (!ao_drain_until_consumed(ao_c->ao) ||
++             playlist_get_next(mpctx->playlist, 1));
++        if (!ao_c->ao || !ao_is_playing(ao_c->ao) || gapless)
+         {
+             MP_VERBOSE(mpctx, "audio EOF reached\n");
+             mpctx->audio_status = STATUS_EOF;

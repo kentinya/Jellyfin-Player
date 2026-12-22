@@ -666,7 +666,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     while (_currentEntry(attempt) &&
         openingPlaybackError == null &&
         !player.state.tracks.video.any((track) => isRealTrack(track.id))) {
-      if (clock.elapsed >= const Duration(seconds: 45)) {
+      if (clock.elapsed >= const Duration(seconds: 75)) {
         throw const JellyfinApiException('原片读取超时，未取得视频轨。');
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));

@@ -659,6 +659,20 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _currentEntry(int attempt) => mounted && !_returning && !disposed &&
       !stopReported && !_host.isClosing && attempt == _entryAttempt;
 
+  Future<void> _waitForHttpsVideoTracks(int attempt) async {
+    // AVI/MXF indexes and MP4 metadata at the end can require many HTTPS range
+    // requests before libmpv publishes any tracks. Keep the entry cover up.
+    final clock = Stopwatch()..start();
+    while (_currentEntry(attempt) &&
+        openingPlaybackError == null &&
+        !player.state.tracks.video.any((track) => isRealTrack(track.id))) {
+      if (clock.elapsed >= const Duration(seconds: 45)) {
+        throw const JellyfinApiException('原片读取超时，未取得视频轨。');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
   Future<bool> _shouldRetryMissingHevcFrame(int attempt) async {
     final engine = player.platform;
     if (!Platform.isWindows || !_canRetrySoftware ||
@@ -746,6 +760,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final entryAttempt = ++_entryAttempt;
     final selection = attempt.plan;
     final target = attempt.target;
+    final windowsVideo = Platform.isWindows && !activeItem.isAudio;
+    final httpsVideo = windowsVideo && target.scheme == 'https';
     final seekTo = attempt.resume;
     final engineStart = attempt.engineStart;
     // Prime the first frame without playing audio or skipping the opening
@@ -763,7 +779,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       }
       // Native/texture output initialization may change the decoder option.
       await _applyDecoderChoice();
-      if (disposed || stopReported || _host.isClosing) return;
+      if (windowsVideo) {
+        await _setEngineProperty('network-timeout', httpsVideo ? '25' : '5');
+        await _setEngineProperty('cache-on-disk', httpsVideo ? 'no' : 'yes');
+      }
+      if (!_currentEntry(entryAttempt)) return;
       // Let mpv apply its start position during opening, not an early seek
       // that can be discarded while the media is still loading.
       await player.open(Media(target.toString(), httpHeaders: widget.api.mediaHeaders,
@@ -774,9 +794,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       });
       if (disposed || stopReported || _host.isClosing) return;
       if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
+      if (httpsVideo) {
+        await _waitForHttpsVideoTracks(entryAttempt);
+        if (!_currentEntry(entryAttempt)) return;
+        if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
+      }
       if (nativeSurface && hdrController != null && !activeItem.isAudio) {
         // Wait until the demuxer has exposed a video track before probing the VO.
-        if (!player.state.tracks.video.any((track) => isRealTrack(track.id))) {
+        if (!httpsVideo && !player.state.tracks.video.any((track) => isRealTrack(track.id))) {
           try { await player.stream.tracks.firstWhere((tracks) => tracks.video.any((track) => isRealTrack(track.id)))
             .timeout(const Duration(seconds: 8)); } on TimeoutException { /* Probe the actual output below. */ }
         }

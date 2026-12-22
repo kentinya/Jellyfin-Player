@@ -10,6 +10,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'mobile_media3_diagnostics.dart';
 import 'mobile_startup_failure.dart';
+import 'mobile_startup_timing.dart';
 
 const mobileDolbyAudioError = '当前音轨无法解码或输出，可尝试切换音轨。';
 
@@ -70,6 +71,8 @@ enum DolbyStartup {
   audioUnsupported,
   hdrProcessingUnavailable,
 }
+
+enum _StartupPhase { input, decode, output }
 
 MobileStartupIssue? media3StartupIssue(DolbyStartup status) => switch (status) {
       DolbyStartup.ready => null,
@@ -148,6 +151,8 @@ class MobileDolbyEngine extends PlatformPlayer {
   String? outputTransfer;
   MobileMedia3Diagnostics diagnostics = const MobileMedia3Diagnostics.empty();
   final _startup = Completer<DolbyStartup>();
+  int? _startupBufferedUntil;
+  VoidCallback? _updateStartupDeadline;
   bool _closed = false;
   bool dolbyDecoderConfirmed = false;
   bool hdr10BaseConfirmed = false;
@@ -172,34 +177,69 @@ class MobileDolbyEngine extends PlatformPlayer {
   Set<String> secondarySubtitleIds = const {};
   String secondarySubtitleId = 'no';
   Future<DolbyStartup> waitForStartup({
-    Duration timeout = const Duration(seconds: 9),
+    Duration timeout = MobileStartupTiming.frameLimit,
+    Duration inputTimeout = MobileStartupTiming.inputIdleLimit,
     bool reportFirstFrameTimeout = false,
-  }) =>
-      _startup.future.timeout(
-        timeout,
-        onTimeout: () {
-          if (!reportFirstFrameTimeout) return DolbyStartup.unsupported;
-          if (_observation.surfaceAvailable == false) {
-            return DolbyStartup.surfaceUnavailable;
-          }
-          if (_observation.firstFrame) {
-            if (_expectHdr10Plus && !hdr10PlusConfirmed) {
-              return DolbyStartup.outputUnavailable;
-            }
-            if (sdrToHdr && _observation.pqSubmitted == false) {
-              return DolbyStartup.notPresented;
-            }
-            if (expectedTransfer != null &&
-                outputTransfer != expectedTransfer) {
-              return DolbyStartup.outputUnavailable;
-            }
-            return DolbyStartup.unsupported;
-          }
-          return _observation.inputFormat
-              ? DolbyStartup.firstFrameTimeout
-              : DolbyStartup.noVideoFormat;
-        },
-      );
+  }) async {
+    if (_startup.isCompleted) return _startup.future;
+    final expired = Completer<DolbyStartup>();
+    Timer? timer;
+    _StartupPhase? previousStage;
+    int? furthestBuffered;
+    void updateDeadline() {
+      if (_startup.isCompleted || expired.isCompleted) return;
+      final stage = _observation.firstFrame
+          ? _StartupPhase.output
+          : _observation.inputFormat
+              ? _StartupPhase.decode
+              : _StartupPhase.input;
+      final buffered = _startupBufferedUntil;
+      final readProgress = stage == _StartupPhase.input &&
+          buffered != null &&
+          (furthestBuffered == null || buffered > furthestBuffered!);
+      if (stage == previousStage && !readProgress) return;
+      if (readProgress) furthestBuffered = buffered;
+      previousStage = stage;
+      timer?.cancel();
+      timer = Timer(stage == _StartupPhase.input ? inputTimeout : timeout, () {
+        expired.complete(reportFirstFrameTimeout
+            ? _startupTimeoutResult()
+            : DolbyStartup.unsupported);
+      });
+    }
+
+    _updateStartupDeadline = updateDeadline;
+    updateDeadline();
+    try {
+      return await Future.any([_startup.future, expired.future]);
+    } finally {
+      timer?.cancel();
+      if (_updateStartupDeadline == updateDeadline) {
+        _updateStartupDeadline = null;
+      }
+    }
+  }
+
+  DolbyStartup _startupTimeoutResult() {
+    if (_observation.surfaceAvailable == false) {
+      return DolbyStartup.surfaceUnavailable;
+    }
+    if (_observation.firstFrame) {
+      if (_expectHdr10Plus && !hdr10PlusConfirmed) {
+        return DolbyStartup.outputUnavailable;
+      }
+      if (sdrToHdr && _observation.pqSubmitted == false) {
+        return DolbyStartup.notPresented;
+      }
+      if (expectedTransfer != null && outputTransfer != expectedTransfer) {
+        return DolbyStartup.outputUnavailable;
+      }
+      return DolbyStartup.unsupported;
+    }
+    return _observation.inputFormat
+        ? DolbyStartup.firstFrameTimeout
+        : DolbyStartup.noVideoFormat;
+  }
 
   void abortStartup() => _settle(DolbyStartup.pageLeft);
 
@@ -245,6 +285,9 @@ class MobileDolbyEngine extends PlatformPlayer {
     }
     if (call.method != 'state' || call.arguments is! Map) return;
     final data = call.arguments as Map;
+    if (data['bufferedMs'] case final int buffered when !_startup.isCompleted) {
+      _startupBufferedUntil = (data['position'] as int? ?? 0) + buffered;
+    }
     _observation = (
       inputFormat: _observation.inputFormat || data['videoCodec'] is String,
       firstFrame: _observation.firstFrame || data['renderedFirstFrame'] == true,
@@ -366,6 +409,7 @@ class MobileDolbyEngine extends PlatformPlayer {
         !recovering) {
       _settle(DolbyStartup.ready);
     }
+    _updateStartupDeadline?.call();
   }
 
   void _setRecovering(bool value) {

@@ -12,6 +12,7 @@ import 'mobile_hdr10_trial.dart';
 import 'mobile_hdr_format.dart';
 import 'mobile_hdr_surface_options.dart';
 import 'mobile_startup_failure.dart';
+import 'mobile_startup_timing.dart';
 
 const nativeHdrSurfaceType = 'app.jellyfincinema/hdr_native_surface';
 
@@ -103,9 +104,11 @@ class MobileNativeHdrSession {
     this.pq = false,
     this.manualSoftware = false,
     this.pictureOptions = const [],
-    this.acquireLimit = const Duration(milliseconds: 2200),
-    this.verifyLimit = const Duration(seconds: 6),
-    this.poll = const Duration(milliseconds: 90),
+    this.receivedBytes,
+    this.acquireLimit = MobileStartupTiming.surfaceLimit,
+    this.inputLimit = MobileStartupTiming.inputIdleLimit,
+    this.verifyLimit = MobileStartupTiming.frameLimit,
+    this.poll = MobileStartupTiming.poll,
   });
 
   MobileStartupIssue startupIssue = (
@@ -118,12 +121,13 @@ class MobileNativeHdrSession {
   final Future<void> Function(String, String) write;
   final Future<void> Function() stop;
   final bool Function() current, decodedFrame;
+  final int? Function()? receivedBytes;
   final VoidCallback onLost;
   final String codec;
   final bool pq, manualSoftware;
   final List<(String, String)> pictureOptions;
   String? _savedVideoTrack;
-  final Duration acquireLimit, verifyLimit, poll;
+  final Duration acquireLimit, inputLimit, verifyLimit, poll;
 
   bool _leased = false, _lost = false, _closing = false, _ready = false;
   (int, int)? _pendingSize, _lastSize;
@@ -216,10 +220,24 @@ class MobileNativeHdrSession {
       if (!_live || (await read('mute')).trim() != 'yes') return false;
       startupIssue = (
         kind: MobileStartupFailure.decoderOrNoFrame,
-        message: '未取得可验证的原生显示首帧',
+        message: '未收到视频输入格式',
       );
       await open();
+      final inputReady = await MobileStartupTiming.waitForMpvVideo(
+        read: read,
+        current: () => _live,
+        decoded: decodedFrame,
+        receivedBytes: receivedBytes,
+        idleLimit: inputLimit,
+        poll: poll,
+      );
+      if (!_live || !inputReady) return false;
+      startupIssue = (
+        kind: MobileStartupFailure.decoderOrNoFrame,
+        message: '未取得可验证的原生显示首帧',
+      );
       final verifying = Stopwatch()..start();
+      var frameSeen = false;
       while (_live && verifying.elapsed < verifyLimit) {
         final vo = await read('current-vo');
         final hwdec = await read('hwdec-current');
@@ -236,6 +254,10 @@ class MobileNativeHdrSession {
         final decoded = pq
             ? (await read('video-params/pixelformat')).trim().isNotEmpty
             : decodedFrame();
+        if (decoded && !frameSeen) {
+          frameSeen = true;
+          verifying.reset();
+        }
         if (decoded && ready) {
           if (!_live) return false;
           await write('mute', 'no');

@@ -32,6 +32,7 @@ internal class MpvPqRenderer(
     private var gl = EGL14.EGL_NO_CONTEXT
     private var window = EGL14.EGL_NO_SURFACE
     private var render = 0L
+    private var events = 0L
     private var first = true
     @Volatile var submittedFrames = 0
         private set
@@ -41,6 +42,9 @@ internal class MpvPqRenderer(
     private external fun createRender(player: Long, gpuNext: Boolean): Long
     private external fun drawRender(render: Long, width: Int, height: Int, bitDepth: Int): Int
     private external fun freeRender(render: Long)
+    private external fun createEventClient(player: Long): Long
+    private external fun logPlaybackEvents(handle: Long)
+    private external fun freeEventClient(handle: Long)
 
     init {
         worker.post {
@@ -71,6 +75,10 @@ internal class MpvPqRenderer(
         check(SdrPqSurface.verifyBound(egl, gl, target))
         render = createRender(player, gpuNext)
         check(render != 0L)
+        if (diagnostic) {
+            events = createEventClient(player)
+            if (events == 0L) Log.w("CinemaMpvSurface", "libmpv event client unavailable")
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -86,6 +94,7 @@ internal class MpvPqRenderer(
     private val size = IntArray(2)
     private fun tick() {
         if (closing.get()) return
+        if (events != 0L) logPlaybackEvents(events)
         var stage = "surface-validity"
         val ok = runCatching {
             check(output.isValid && displaySupports(transfer))
@@ -124,6 +133,11 @@ internal class MpvPqRenderer(
         if (!closing.compareAndSet(false, true)) return
         worker.post {
             val result = runCatching {
+                if (events != 0L) {
+                    logPlaybackEvents(events)
+                    freeEventClient(events)
+                    events = 0L
+                }
                 if (render != 0L) freeRender(render)
                 if (egl != EGL14.EGL_NO_DISPLAY) {
                     val detached = EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE,

@@ -8,6 +8,32 @@ import 'package:jellyfin_cinema_mobile/mobile_lan_http.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 void main() {
+  test('HTTPS playback diagnostic relay preserves byte ranges and body', () async {
+    final origin = Uri.parse('https://jellyfin.test/Videos/id/stream');
+    final transport = MobileLanHttp(secure: MockClient((request) async {
+      expect(request.url, origin);
+      expect(request.headers['range'], 'bytes=4-6');
+      expect(request.headers['accept-encoding'], 'identity');
+      expect(request.headers['authorization'], 'test-origin');
+      return http.Response.bytes([4, 5, 6], 206, headers: {
+        'content-type': 'video/mp4',
+        'content-range': 'bytes 4-6/7',
+        'accept-ranges': 'bytes',
+      });
+    }));
+    addTearDown(transport.close);
+    final trace = MobileLanReadTrace();
+    final source = await transport.relayHttpsVideo(
+        origin, const {'authorization': 'test-origin'}, trace: trace);
+    expect(source.url.host, '127.0.0.1');
+    expect(source.headers, isEmpty);
+    final response = await http.get(source.url, headers: {'Range': 'bytes=4-6'});
+    expect(response.statusCode, 206);
+    expect(response.headers['content-range'], 'bytes 4-6/7');
+    expect(response.bodyBytes, [4, 5, 6]);
+    expect(trace.bytes, 3);
+  });
+
   test('LAN playback works with an absent optional Lua downloader option', () async {
     final options = {
       'options/access-references': 'yes',
@@ -133,7 +159,8 @@ void main() {
       try {
         if (local) await policy.authorize(base);
         final media = await MobileLanMedia.resolveVideo(api,
-            base.replace(path: '/jellyfin/Videos/id/stream.mkv'));
+            base.replace(path: '/jellyfin/Videos/id/stream.mkv'),
+            relayHttpsOriginal: !local);
         if (!local) {
           expect(media.url.toString(), signed);
           expect(media.headers, isEmpty);

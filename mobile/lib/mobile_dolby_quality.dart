@@ -5,10 +5,13 @@ import 'package:flutter/services.dart';
 import 'mobile_hdr_format.dart';
 import 'mobile_network_recovery.dart';
 import 'mobile_startup_failure.dart';
+import 'mobile_startup_timing.dart';
 
 /// mpv owns decode and filters; Android owns the HDR window. Scoped to a
 /// single attempt, and restores the original output before falling back.
 class MobileDolbyQuality {
+  static const compatibleBaseLimit = Duration(seconds: 4);
+
   MobileDolbyQuality({
     required this.channel,
     required this.handle,
@@ -18,6 +21,10 @@ class MobileDolbyQuality {
     required this.current,
     required this.onLost,
     this.diagnostic,
+    this.receivedBytes,
+    this.inputLimit = MobileStartupTiming.inputIdleLimit,
+    this.verifyLimit = MobileStartupTiming.frameLimit,
+    this.poll = MobileStartupTiming.poll,
   });
 
   final MethodChannel channel;
@@ -28,6 +35,8 @@ class MobileDolbyQuality {
   final bool Function() current;
   final void Function() onLost;
   final void Function(String)? diagnostic;
+  final int? Function()? receivedBytes;
+  final Duration inputLimit, verifyLimit, poll;
   final _saved = <String, String>{};
   bool _lost = false, _leaseRequested = false, _opened = false;
   Future<bool>? _close;
@@ -128,7 +137,7 @@ class MobileDolbyQuality {
     });
     try {
       final deadline = Stopwatch()..start();
-      while (_live && deadline.elapsed < const Duration(seconds: 2)) {
+      while (_live && deadline.elapsed < MobileStartupTiming.surfaceLimit) {
         _leaseRequested = true;
         final acquired = await channel.invokeMethod<Object?>('acquireMpvPq', {
           'handle': handle,
@@ -187,18 +196,36 @@ class MobileDolbyQuality {
           failure = '未能打开原片';
           await open();
           diagnostic?.call('libmpv open-command-complete software=$software');
+          failure = '未收到视频输入格式';
+          stage = 'video-input-check';
+          final inputDeadline = Stopwatch()..start();
+          final inputReady = await MobileStartupTiming.waitForMpvVideo(
+            read: read,
+            current: () => _live,
+            receivedBytes: receivedBytes,
+            idleLimit: inputLimit,
+            poll: poll,
+          );
+          if (!_live) return failed();
+          if (!inputReady) {
+            stage = 'input-format-deadline';
+            diagnostic?.call('libmpv input-format timeout '
+                'elapsedMs=${inputDeadline.elapsedMilliseconds}');
+            return failed();
+          }
+          diagnostic?.call('libmpv input-format-ready '
+              'elapsedMs=${inputDeadline.elapsedMilliseconds}');
           failure = '未收到解码状态';
           stage = 'first-frame-check';
           final frames = Stopwatch()..start();
-          const dolbyDeadline = Duration(seconds: 6);
-          const baseDeadline = Duration(seconds: 2);
           int? framesBeforeBase;
           int? framesBeforePqRepair;
           MobileStartupIssue? dolbyFailure;
           var reportedOutput = false;
           var reportedSubmission = false;
+          var outputSeen = false;
           while (_live) {
-            if (frames.elapsed >= dolbyDeadline && framesBeforeBase == null) {
+            if (frames.elapsed >= verifyLimit && framesBeforeBase == null) {
               if (compatibleDolbyBase == null) break;
               stage = 'compatible-base-switch';
               if (kind == MobileStartupFailure.noDolbyMetadata) {
@@ -215,7 +242,8 @@ class MobileDolbyQuality {
               stage = 'compatible-base-check';
               diagnostic?.call('libmpv requesting compatible Dolby base');
             }
-            if (framesBeforeBase != null && frames.elapsed >= baseDeadline) {
+            if (framesBeforeBase != null &&
+                frames.elapsed >= compatibleBaseLimit) {
               break;
             }
             final state = await Future.wait([
@@ -230,10 +258,15 @@ class MobileDolbyQuality {
               if (framesBeforeBase != null || framesBeforePqRepair != null)
                 readSurface<int>('mpvFrameCount', polling: true),
             ]);
+            final pixel = '${state[3]}'.trim();
+            if (!outputSeen && pixel.isNotEmpty) {
+              outputSeen = true;
+              if (framesBeforeBase == null) frames.reset();
+            }
             if (state[5] == null) {
               // The Android UI thread can answer late under decoder load.
               // A missed poll is neither a closed window nor a failed frame.
-              await Future<void>.delayed(const Duration(milliseconds: 90));
+              await Future<void>.delayed(poll);
               continue;
             }
             final baseSignal =
@@ -282,7 +315,6 @@ class MobileDolbyQuality {
             final decoderMatches = software
                 ? const {'', 'no'}.contains(decoder)
                 : decoder == expected;
-            final pixel = '${state[3]}'.trim();
             if (diagnostic != null) {
               if (!reportedOutput && pixel.isNotEmpty) {
                 reportedOutput = true;
@@ -372,7 +404,7 @@ class MobileDolbyQuality {
               ready = _live;
               return ready ? null : failed();
             }
-            await Future<void>.delayed(const Duration(milliseconds: 90));
+            await Future<void>.delayed(poll);
           }
           if (_live && stage != 'compatible-base-switch') {
             stage = 'first-frame-deadline';

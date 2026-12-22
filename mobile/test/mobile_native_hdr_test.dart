@@ -95,6 +95,7 @@ void main() {
         decodedFrame: () => decoded,
         onLost: () => lost = true,
         acquireLimit: const Duration(milliseconds: 12),
+        inputLimit: const Duration(milliseconds: 12),
         verifyLimit: const Duration(milliseconds: 12),
         poll: const Duration(milliseconds: 1),
       );

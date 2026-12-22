@@ -153,6 +153,7 @@ class MobilePlaybackSession extends PlatformPlayer {
     String? hdr10PlusCodec,
     bool diagnoseVideo = false,
     bool lanRelay = false,
+    bool singleHttpsOriginal = false,
   }) =>
       open(
         Media(url.toString(),
@@ -164,6 +165,7 @@ class MobilePlaybackSession extends PlatformPlayer {
               if (hdr10PlusCodec != null) 'hdr10PlusCodec': hdr10PlusCodec,
               if (diagnoseVideo) 'diagnoseVideo': true,
               if (lanRelay) 'lanRelay': true,
+              if (singleHttpsOriginal) 'singleHttpsOriginal': true,
             },
             httpHeaders: headers),
         play: play,
@@ -197,6 +199,15 @@ class MobilePlaybackSession extends PlatformPlayer {
             playable is Media &&
             playable.extras?['lanRelay'] == true) {
           await openLanMpvMedia(
+            engine,
+            playable,
+            sameSource: sameSource,
+            shouldPlay: () => shouldPlay && _requestedPlaying,
+          );
+        } else if (engine is NativePlayer &&
+            playable is Media &&
+            playable.extras?['singleHttpsOriginal'] == true) {
+          await openSingleMpvMedia(
             engine,
             playable,
             sameSource: sameSource,

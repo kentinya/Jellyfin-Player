@@ -48,6 +48,7 @@ import 'mobile_playback_smoothness.dart';
 import 'mobile_source_policy.dart';
 import 'mobile_startup_failure.dart';
 import 'mobile_startup_plan.dart' hide MobileDecoderChoice;
+import 'mobile_startup_timing.dart';
 import 'mobile_playback_recovery.dart';
 import 'mobile_startup_backdrop.dart';
 import 'mobile_secondary_subtitle.dart';
@@ -172,7 +173,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _dolbyVisible = true;
     });
     final channel = await _dolbySurface!.future.timeout(
-      const Duration(seconds: 2),
+      MobileStartupTiming.surfaceLimit,
       onTimeout: () => null,
     );
     if (!mounted || _leaving) return DolbyStartup.pageLeft;
@@ -218,9 +219,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       await _openCurrentFile(source,
               stillOpening: () =>
                   identical(_dolby, engine) && _playback.usingAlternate)
-          .timeout(const Duration(seconds: 3));
+          .timeout(MobileStartupTiming.openLimit);
       final result = await engine.waitForStartup(
-        timeout: Duration(seconds: verifyHdr10Plus ? 6 : 9),
         reportFirstFrameTimeout: true,
       );
       if (_playbackDiagnostics) {
@@ -475,7 +475,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _nativeVisible = true;
     });
     final channel = await _nativeSurface!.future.timeout(
-      const Duration(seconds: 2),
+      MobileStartupTiming.surfaceLimit,
       onTimeout: () => null,
     );
     if (channel == null || !_nativeCurrent || _background) return false;
@@ -498,6 +498,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       stop: _player.stop,
       current: () => _nativeCurrent,
       decodedFrame: () => (_player.state.videoParams.w ?? 0) > 0,
+      receivedBytes: () => lanTrace?.activeReadBytes,
       onLost: _nativeLost,
     );
     _nativeHdr = session;
@@ -1015,20 +1016,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           ?.group(1);
       if (decoder != null) {
         _logPlayback('libmpv decoder-selected driver=$decoder');
-      } else if ((log.level == 'error' || log.level == 'fatal') &&
-          (prefix == 'vd' ||
-              prefix.startsWith('vd.') ||
-              prefix.startsWith('ffmpeg.video') ||
-              prefix.startsWith('vo.'))) {
-        final operation = log.text.toLowerCase();
-        final stage = operation.contains('initializ')
-            ? 'initialize'
-            : operation.contains('decod')
-                ? 'decode'
-                : operation.contains('format')
-                    ? 'format'
-                    : 'unknown';
-        _logPlayback('libmpv error component=$prefix stage=$stage');
+      } else if (log.level == 'error' || log.level == 'fatal') {
+        _logPlayback('libmpv log prefix=$prefix level=${log.level} '
+            'positionMs=${_player.state.position.inMilliseconds} '
+            'message=${_mpvDiagnosticText(log.text)}');
       }
     }
     if (MobileNetworkRecovery.engineRetry(log.prefix, log.text)) {
@@ -1038,6 +1029,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   void _onPlayerError(String message) {
     if (!mounted || _leaving) return;
+    if (_playback.native case final engine? when _playbackDiagnostics) {
+      _logPlayback('libmpv player-error '
+          'positionMs=${_player.state.position.inMilliseconds} '
+          'completed=${_player.state.completed} '
+          'message=${_mpvDiagnosticText(message)}');
+      unawaited(_logMpvErrorState(engine));
+    }
     // The configured startup owns Media3's terminal result and its one
     // handover. Do not expose a transient error from the first attempt.
     if (!_opened && _playback.usingAlternate) return;
@@ -1090,6 +1088,38 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           MobilePlaybackRecovery.looksLikeHardwareFailure(message);
       _error = network ? '无法读取视频，请检查服务器连接或登录状态。' : '无法播放当前片源，请尝试其他影片或播放策略。';
     });
+  }
+
+  Future<void> _logMpvErrorState(NativePlayer engine) async {
+    final fields = ['time-pos', 'eof-reached', 'cache-speed', 'core-idle'];
+    final values = await Future.wait([
+      for (final field in fields)
+        _readMpvStartupProperty(engine, field)
+            .then(MobileDolbyQuality.startupStateValue),
+    ]);
+    if (!mounted || _leaving || !identical(engine, _playback.native)) return;
+    final state = [
+      for (var i = 0; i < fields.length; i++) '${fields[i]}=${values[i]}',
+    ].join(' ');
+    _logPlayback('libmpv player-error state $state');
+  }
+
+  static String _mpvDiagnosticText(String message) {
+    if (RegExp(
+      r'authorization|x-(?:emby|mediabrowser)-token|api[_-]?key|password|cookie|bearer',
+      caseSensitive: false,
+    ).hasMatch(message)) {
+      return '[已隐藏认证信息]';
+    }
+    final redacted = message
+        .replaceAll(
+            RegExp(r'''\b[a-z][a-z0-9+.-]*://[^\s'"<>]+''',
+                caseSensitive: false),
+            '[地址]')
+        .replaceAll(RegExp(r'''(?:^|\s)/[^\s'"<>]+'''), ' [路径]')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return redacted.length <= 400 ? redacted : redacted.substring(0, 400);
   }
 
   void _recordMpvStartupIssue(String message) {
@@ -1302,7 +1332,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           'codec=$codec container=$container delivery=${source.delivery.name}');
     }
     final media = await MobileLanMedia.resolveVideo(widget.api, source.url,
-        trace: lanTrace);
+        trace: lanTrace,
+        relayHttpsOriginal: !widget.hdr10Trial && _playback.native != null);
     if (!mounted ||
         _leaving ||
         !identical(source, _source) ||
@@ -1339,6 +1370,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       diagnoseVideo: _playbackDiagnostics ||
           source.plan.videoTrack?.codec?.trim().toLowerCase() == 'vc1',
       lanRelay: media.relay,
+      singleHttpsOriginal: !widget.hdr10Trial &&
+          media.url.scheme == 'https' &&
+          !isLanManifest(media.url),
       play: !_background && !startPaused,
     );
   }
@@ -1628,7 +1662,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (!mounted || _leaving) {
       return (kind: MobileStartupFailure.pageLeft, message: '已离开播放页');
     }
-    final trace = source.url.scheme == 'http' ? MobileLanReadTrace() : null;
+    final trace = MobileLanReadTrace();
     MobileStartupIssue? issue;
     try {
       if (sdrToHdr) {
@@ -1697,7 +1731,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
               startPaused: startPaused,
               lanTrace: trace,
               stillOpening: () => _nativeCurrent)
-          .timeout(const Duration(seconds: 9));
+          .timeout(MobileStartupTiming.openLimit);
     } on JellyfinApiException catch (error) {
       if (_confirmedReadFailure(error)) {
         _mpvStartupIssue =
@@ -1725,6 +1759,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         'demuxer-cache-time',
         'video-params/pixelformat',
         'video-out-params/pixelformat',
+        'cache-speed',
+        'eof-reached',
       ])
         _readMpvStartupProperty(engine, key)
             .then(MobileDolbyQuality.startupStateValue),
@@ -1732,7 +1768,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (_mpvStartupIssue case final issue?
         when issue.kind == MobileStartupFailure.readError) {
       fallback = issue;
-    } else if (trace?.upstreamStatus case final status? when status >= 400) {
+    } else if (trace?.upstreamReadFailed == true) {
       fallback = (kind: MobileStartupFailure.readError, message: '无法读取当前原片');
     } else if (_mpvStartupIssue case final issue?) {
       fallback = issue;
@@ -1742,9 +1778,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       message: [
         fallback.message,
         'hwdec-current=${details[0]} · core-idle=${details[1]} '
-            '· paused-for-cache=${details[2]} · demuxer-cache-time=${details[3]}',
+            '· paused-for-cache=${details[2]} · demuxer-cache-time=${details[3]} '
+            '· cache-speed=${details[6]} · eof-reached=${details[7]}',
         '解码像素 ${details[4]} · 输出像素 ${details[5]}',
-        if (trace != null) trace.summary,
+        if (trace != null && trace.requests > 0) trace.summary,
       ].join('\n')
     );
   }
@@ -1808,7 +1845,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _dolbyQualityAttempt = true;
     });
     final channel = await _nativeSurface!.future
-        .timeout(const Duration(seconds: 2), onTimeout: () => null);
+        .timeout(MobileStartupTiming.surfaceLimit, onTimeout: () => null);
     if (!mounted || _leaving) return left;
     if (channel == null) {
       return (
@@ -1827,6 +1864,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       current: () => _nativeCurrent,
       onLost: _nativeLost,
       diagnostic: _playbackDiagnostics ? _logPlayback : null,
+      receivedBytes: () => lanTrace?.activeReadBytes,
     );
     _dolbyQuality = quality;
     _source = source;

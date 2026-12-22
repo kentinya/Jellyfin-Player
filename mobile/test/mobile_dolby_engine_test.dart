@@ -33,6 +33,7 @@ void main() {
       () async {
     Future<DolbyStartup> startup() => engine.waitForStartup(
           timeout: Duration.zero,
+          inputTimeout: Duration.zero,
           reportFirstFrameTimeout: true,
         );
     expect(await startup(), DolbyStartup.noVideoFormat);
@@ -49,6 +50,7 @@ void main() {
       () async {
     Future<DolbyStartup> startup() => engine.waitForStartup(
           timeout: Duration.zero,
+          inputTimeout: Duration.zero,
           reportFirstFrameTimeout: true,
         );
     await engine.dispose();
@@ -66,6 +68,32 @@ void main() {
     expect(await startup(), DolbyStartup.outputUnavailable);
     await event('state', {'surfaceAvailable': false});
     expect(await startup(), DolbyStartup.surfaceUnavailable);
+  });
+
+  test('Media3 gives input, first frame and output separate time budgets',
+      () async {
+    const step = Duration(milliseconds: 300);
+    DolbyStartup? result;
+    final startup = engine
+        .waitForStartup(
+          inputTimeout: const Duration(milliseconds: 500),
+          timeout: const Duration(milliseconds: 500),
+          reportFirstFrameTimeout: true,
+        )
+        .then((value) => result = value);
+
+    await Future<void>.delayed(step);
+    await event('state', {'bufferedMs': 200});
+    await Future<void>.delayed(step);
+    await event('state', {'videoCodec': 'video/hevc'});
+    await Future<void>.delayed(step);
+    expect(result, isNull);
+
+    await event('state', {'renderedFirstFrame': true});
+    await Future<void>.delayed(step);
+    expect(result, isNull);
+    await event('state', {'dolby': true, 'audioReady': true});
+    expect(await startup, DolbyStartup.ready);
   });
 
   test('normal playback carries position and never unmutes unverified Dolby',

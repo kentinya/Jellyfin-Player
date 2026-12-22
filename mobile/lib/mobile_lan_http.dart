@@ -66,11 +66,20 @@ class MobileLanReadTrace {
   int? upstreamStatus;
   int? relayStatus;
 
+  int? get activeReadBytes => requests > 0 ? bytes : null;
+
+  bool get upstreamReadFailed {
+    final status = upstreamStatus;
+    return status != null &&
+        status >= HttpStatus.badRequest &&
+        status != HttpStatus.requestedRangeNotSatisfiable;
+  }
+
   String get summary {
-    if (requests == 0) return '局域网原画：手机中转未收到内核读取请求';
+    if (requests == 0) return '原片中转：未收到内核读取请求';
     final upstream = upstreamStatus?.toString() ?? '未收到响应';
     final relay = relayStatus?.toString() ?? '处理中';
-    return '局域网原画：上游 $upstream · 手机中转 $relay · 中转读取 $bytes 字节';
+    return '原片中转：上游 $upstream · 手机中转 $relay · 中转读取 $bytes 字节';
   }
 
   Stream<List<int>> count(Stream<List<int>> input) => input.map((chunk) {
@@ -86,10 +95,10 @@ class MobileLanMedia {
   final Map<String, String> headers;
   final bool relay, hls;
 
-  /// Keep native HTTPS streaming on its original URI unless the server
-  /// actually redirects a progressive video to another HTTPS origin.
+  /// A direct, same-origin HTTPS original can use the phone's range relay.
+  /// Redirect targets keep their own direct connection and header policy.
   static Future<MobileLanMedia> resolveVideo(JellyfinApi api, Uri uri,
-      {MobileLanReadTrace? trace}) async {
+      {MobileLanReadTrace? trace, bool relayHttpsOriginal = false}) async {
     if (uri.scheme != 'https') return resolve(api, uri, image: false, trace: trace);
     final base = Uri.parse(api.baseUrl);
     if (!_sameMediaOrigin(base, uri)) return MobileLanMedia(uri, const {});
@@ -99,6 +108,9 @@ class MobileLanMedia {
       if (redirected != null) {
         return MobileLanMedia(redirected,
             _sameMediaOrigin(base, redirected) ? api.mediaHeaders : const {});
+      }
+      if (relayHttpsOriginal) {
+        return transport.relayHttpsVideo(uri, api.mediaHeaders, trace: trace);
       }
     }
     return resolve(api, uri, image: false);
@@ -380,6 +392,36 @@ class MobileLanHttp extends http.BaseClient {
     return _ticket(uri, headers, image: image, suffix: hls ? '.m3u8' : '', trace: hls || image ? null : trace);
   }
 
+  Future<MobileLanMedia> relayHttpsVideo(Uri uri, Map<String, String> headers,
+      {MobileLanReadTrace? trace}) async {
+    if (_closed ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasFragment ||
+        isLanManifest(uri)) {
+      throw const FormatException('无效的 HTTPS 原片中转地址');
+    }
+    if (_bridge == null) {
+      final revision = _revision;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      if (_closed || revision != _revision) {
+        await server.close(force: true);
+        throw StateError('此连接已关闭');
+      }
+      if (_bridge == null) {
+        _bridge = server;
+        server.listen((request) => unawaited(_serve(request)));
+      } else {
+        await server.close(force: true);
+      }
+    }
+    return MobileLanMedia(
+        _ticket(uri, headers, image: false, suffix: '', trace: trace),
+        const {},
+        relay: true);
+  }
+
   Future<Uri?> httpsVideoRedirect(Uri origin, Map<String, String> headers) async {
     final revision = _revision;
     var uri = origin;
@@ -507,6 +549,16 @@ class MobileLanHttp extends http.BaseClient {
     final reply = request.response;
     reply.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
     MobileLanReadTrace? trace;
+    int? httpsRead;
+    Stopwatch? elapsed;
+    var bytes = 0;
+    var lastProgress = 0;
+    void logHttpsRead(String message) {
+      if (httpsRead != null) {
+        debugPrint('CinemaPlayback: https-relay request=$httpsRead '
+            'elapsedMs=${elapsed!.elapsedMilliseconds} $message');
+      }
+    }
     try {
       final match = RegExp(r'^/media/([a-f0-9]{48})(\.[a-z0-9]+)?$')
           .firstMatch(request.uri.path);
@@ -535,9 +587,26 @@ class MobileLanHttp extends http.BaseClient {
         reply.statusCode = HttpStatus.badRequest;
         return;
       }
+      if (const bool.fromEnvironment('CINEMA_PLAYBACK_DIAGNOSTICS') &&
+          uri.scheme == 'https' && trace != null) {
+        httpsRead = trace.requests;
+        elapsed = Stopwatch()..start();
+        logHttpsRead('start range=${range ?? "none"}');
+      }
       final response = await _readMedia(uri, request.method, headers,
           redirects: !image && suffix.isEmpty, range: hls ? null : range);
       if (trace != null) trace.upstreamStatus = response.statusCode;
+      if (httpsRead != null) {
+        final raw = response.headers[HttpHeaders.contentRangeHeader];
+        final contentRange = raw == null
+            ? 'none'
+            : RegExp(r'^bytes (?:[0-9]+-[0-9]+|\*)/(?:[0-9]+|\*)$')
+                    .hasMatch(raw)
+                ? raw
+                : 'invalid';
+        logHttpsRead('headers status=${response.statusCode} '
+            'contentRange=$contentRange length=${response.contentLength}');
+      }
       if (response.statusCode != 200 && response.statusCode != 206) {
         await response.stream.listen((_) {}).cancel();
         if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
@@ -620,10 +689,25 @@ class MobileLanHttp extends http.BaseClient {
           (suffix.isEmpty || request.method == 'HEAD')) {
         reply.contentLength = response.contentLength!;
       }
-      await reply.addStream(suffix.isEmpty || request.method == 'HEAD'
+      var body = suffix.isEmpty || request.method == 'HEAD'
           ? (trace?.count(response.stream) ?? response.stream)
-          : _checkedSegment(response.stream, suffix));
-    } catch (_) {
+          : _checkedSegment(response.stream, suffix);
+      if (httpsRead != null) {
+        body = body.map((chunk) {
+          final now = elapsed!.elapsedMilliseconds;
+          final first = bytes == 0;
+          bytes += chunk.length;
+          if (first || now - lastProgress >= 2000) {
+            lastProgress = now;
+            logHttpsRead('${first ? "first-byte" : "progress"} bytes=$bytes');
+          }
+          return chunk;
+        });
+      }
+      await reply.addStream(body);
+      logHttpsRead('body-done bytes=$bytes');
+    } catch (error) {
+      logHttpsRead('error type=${error.runtimeType} bytes=$bytes');
       try {
         reply.statusCode = HttpStatus.badGateway;
       } catch (_) {
@@ -631,6 +715,7 @@ class MobileLanHttp extends http.BaseClient {
       }
     } finally {
       if (trace != null) trace.relayStatus = reply.statusCode;
+      logHttpsRead('end status=${reply.statusCode} bytes=$bytes');
       try {
         await reply.close();
       } catch (_) {}
@@ -785,10 +870,20 @@ Future<void> openLanMpvMedia(
       (media.httpHeaders?.isNotEmpty ?? false)) {
     throw StateError('Invalid protected loopback media');
   }
+  await openSingleMpvMedia(engine, media,
+      sameSource: sameSource, shouldPlay: shouldPlay, protectedLoopback: true);
+}
+
+Future<void> openSingleMpvMedia(
+  NativePlayer engine,
+  Media media, {
+  required bool Function() sameSource,
+  required bool Function() shouldPlay,
+  bool protectedLoopback = false,
+}) async {
   // NativePlayer.open writes a temporary playlist and invokes loadlist,
-  // which conflicts with mpv's protected reference policy. add uses
-  // loadfile for the one approved URL, preserving Media (resume/headers)
-  // for media_kit's on-load hooks. Never relax the demuxer's guards.
+  // which conflicts with mpv's protected reference policy for the relay.
+  // add uses loadfile and retains resume position and media headers for on_load.
   await NativePlayer.lock.synchronized(() async {
     if (!sameSource()) return;
     await engine.stop(synchronized: false);
@@ -797,11 +892,22 @@ Future<void> openLanMpvMedia(
     engine.current = <Media>[];
     await engine.add(media, synchronized: false);
     if (!sameSource()) return;
-    if (await engine.getProperty('playlist-count') != '1') {
+    final count = await engine.getProperty('playlist-count');
+    if (protectedLoopback && count != '1') {
       throw StateError('Native player rejected the loopback media');
     }
     if (!sameSource()) return;
+    if (count != '1') {
+      throw const FormatException('libmpv 未接受单片加载命令');
+    }
     await engine.setProperty('playlist-pos', '0');
+    if (!protectedLoopback && sameSource()) {
+      final position = await engine.getProperty('playlist-pos');
+      if (!sameSource()) return;
+      if (position != '0') {
+        throw const FormatException('libmpv 未选中原片');
+      }
+    }
     if (sameSource() && shouldPlay()) {
       await engine.play(synchronized: false);
     }

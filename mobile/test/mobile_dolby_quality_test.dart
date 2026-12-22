@@ -137,6 +137,7 @@ void main() {
       stop: () async {},
       current: () => true,
       onLost: () {},
+      verifyLimit: const Duration(milliseconds: 200),
     );
     var opens = 0;
     var completed = false;
@@ -205,6 +206,7 @@ void main() {
     expect(diagnostics, [
       'libmpv renderer-acquired gpuNext=true output=pq',
       'libmpv open-command-complete software=true',
+      startsWith('libmpv input-format-ready elapsedMs='),
       'libmpv video-output pixel=yuv422p10le transfer=pq',
       'libmpv GPU first-frame submitted',
       'libmpv startup verified',
@@ -242,7 +244,9 @@ void main() {
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final properties = <String, String>{};
+    final properties = <String, String>{
+      'current-tracks/video/decoder': 'hevc',
+    };
     final logs = <String>[];
     final quality = MobileDolbyQuality(
       channel: channel,
@@ -266,6 +270,50 @@ void main() {
             'libmpv surface-check failed method=pqShown type=PlatformException')));
     expect(logs,
         contains(startsWith('libmpv startup exit stage=first-frame-check')));
+    expect(await quality.close(), isTrue);
+  });
+
+  test('libmpv keeps reading when cache advances before the video decoder',
+      () async {
+    const channel = MethodChannel('libmpv-slow-startup-input');
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'acquireMpvPq') return 'sdr';
+      if (call.method == 'pqShown') return true;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final values = {'current-vo': 'libmpv', 'hwdec-current': 'no'};
+    var cacheUpdates = 0;
+    final quality = MobileDolbyQuality(
+      channel: channel,
+      handle: 1,
+      read: (key) async {
+        if (key == 'demuxer-cache-time') {
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+          if (++cacheUpdates == 5) {
+            values['current-tracks/video/decoder'] = 'mpeg2video';
+            values['video-out-params/pixelformat'] = 'yuv420p';
+          }
+          return '$cacheUpdates';
+        }
+        return values[key] ?? '';
+      },
+      write: (key, value) async => values[key] = value,
+      stop: () async {},
+      current: () => true,
+      onLost: () {},
+      inputLimit: const Duration(milliseconds: 100),
+      verifyLimit: const Duration(milliseconds: 100),
+      poll: const Duration(milliseconds: 5),
+    );
+    expect(
+      await quality.start(MobileHdrFormat.sdrBase, const {}, () async {},
+          gpuNext: true, displayModes: const ['sdr'], software: true),
+      isNull,
+    );
+    expect(cacheUpdates, 6);
     expect(await quality.close(), isTrue);
   });
 

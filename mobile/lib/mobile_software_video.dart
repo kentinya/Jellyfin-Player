@@ -22,11 +22,17 @@ class MobileSoftwareVideo {
   /// Use both inventories when negotiating an original that can be retried
   /// on a second local software engine; this does not select that engine.
   MobileSoftwareVideo withFallback(MobileSoftwareVideo fallback) =>
-      MobileSoftwareVideo._manual(Set.unmodifiable({...codecs, ...fallback.codecs}));
+      MobileSoftwareVideo._manual(
+          Set.unmodifiable({...codecs, ...fallback.codecs}));
 
   final Set<String> codecs;
   static const mpvSoftwareFallbackCodecs = {
-    'prores', 'vc1', 'wmv2', 'mpeg1video', 'theora', 'rv20',
+    'prores',
+    'vc1',
+    'wmv2',
+    'mpeg1video',
+    'theora',
+    'rv20',
   };
   static const _channel = MethodChannel(
     'app.jellyfincinema/android_video_capabilities',
@@ -40,10 +46,14 @@ class MobileSoftwareVideo {
     'mpeg1video': {'mpeg1video'},
     'mpeg2video': {'mpeg2video'},
     'mpeg4': {'mpeg4'},
+    'flv1': {'flv', 'flv1'},
+    'msmpeg4v3': {'msmpeg4', 'msmpeg4v3'},
+    'vvc': {'vvc'},
     'prores': {'prores'},
     'vc1': {'vc1'},
     'wmv2': {'wmv2'},
     'theora': {'theora'},
+    'rv10': {'rv10'},
     'rv20': {'rv20'},
   };
 
@@ -78,7 +88,8 @@ class MobileSoftwareVideo {
           ),
         );
       }
-      final list = await native.getProperty('decoder-list')
+      final list = await native
+          .getProperty('decoder-list')
           .timeout(const Duration(milliseconds: 850));
       return MobileSoftwareVideo._manual(_parse(list));
     } catch (_) {
@@ -88,12 +99,12 @@ class MobileSoftwareVideo {
 
   static Future<MobileSoftwareVideo> probeMedia3() async {
     try {
-      final values = await _channel.invokeListMethod<String>(
-          'media3SoftwareVideoInventory')
+      final values = await _channel
+          .invokeListMethod<String>('media3SoftwareVideoInventory')
           .timeout(const Duration(milliseconds: 900));
       return MobileSoftwareVideo._manual(
-        Set.unmodifiable((values ?? const <String>[])
-            .where(_softwareNames.containsKey)),
+        Set.unmodifiable(
+            (values ?? const <String>[]).where(_softwareNames.containsKey)),
       );
     } catch (_) {
       return const MobileSoftwareVideo.disabled();
@@ -105,6 +116,7 @@ class MobileSoftwareVideo {
     final value = track.codec?.trim().toLowerCase();
     return switch (value) {
       'h265' || 'h.265' => 'hevc',
+      'h266' || 'h.266' => 'vvc',
       'avc' || 'avc1' => 'h264',
       'vp08' => 'vp8',
       'vp09' => 'vp9',
@@ -114,9 +126,8 @@ class MobileSoftwareVideo {
   }
 
   static bool ordinarySdr(MediaTrackInfo track) {
-    final range = (track.videoRangeType ?? track.videoRange)
-        ?.trim()
-        .toLowerCase();
+    final range =
+        (track.videoRangeType ?? track.videoRange)?.trim().toLowerCase();
     return range == 'sdr' &&
         !track.isHdr &&
         (track.rpuPresentFlag ?? 0) <= 0 &&
@@ -127,10 +138,10 @@ class MobileSoftwareVideo {
   Set<String> get hevcProfiles =>
       codecs.contains('hevc') ? const {'main', 'main 10'} : const {};
   Set<String> get extraModes => {
-    if (codecs.contains('vp8')) 'vp8',
-    if (codecs.contains('vp9')) ...['vp9-8', 'vp9-10'],
-    if (codecs.contains('av1')) ...['av1-8', 'av1-10'],
-  };
+        if (codecs.contains('vp8')) 'vp8',
+        if (codecs.contains('vp9')) ...['vp9-8', 'vp9-10'],
+        if (codecs.contains('av1')) ...['av1-8', 'av1-10'],
+      };
   Set<String> get legacy => codecs.intersection(const {'mpeg2video', 'mpeg4'});
 
   // Codec presence permits a local attempt; it does not predict performance.

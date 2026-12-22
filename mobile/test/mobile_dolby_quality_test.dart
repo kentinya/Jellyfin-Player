@@ -269,6 +269,154 @@ void main() {
     expect(await quality.close(), isTrue);
   });
 
+  test('libmpv waits for the next presentation poll after a timeout', () async {
+    const channel = MethodChannel('libmpv-surface-check-timeout');
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    var polls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'acquireMpvPq') return 'sdr';
+      if (call.method == 'pqShown') {
+        if (++polls == 1) return Completer<bool>().future;
+        return true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final properties = {
+      'current-vo': 'libmpv',
+      'hwdec-current': 'no',
+      'video-out-params/pixelformat': 'yuv420p',
+    };
+    final quality = MobileDolbyQuality(
+      channel: channel,
+      handle: 1,
+      read: (key) async => properties[key] ?? '',
+      write: (key, value) async => properties[key] = value,
+      stop: () async {},
+      current: () => true,
+      onLost: () {},
+    );
+    expect(
+        await quality.start(MobileHdrFormat.sdrBase, const {}, () async {},
+            gpuNext: true, displayModes: const ['sdr'], software: true),
+        isNull);
+    expect(polls, 2);
+    expect(await quality.close(), isTrue);
+  });
+
+  test('only a proven loss at hardware decode makes HDR retryable', () async {
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    const channel = MethodChannel('hdr-hardware-input-transfer');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'acquireMpvPq') return 'pq';
+      if (call.method == 'pqShown') return true;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    for (final (pixel, expected) in [
+      ('nv12', MobileStartupFailure.decoderOrNoFrame),
+      ('p010', MobileStartupFailure.outputChainUnavailable),
+    ]) {
+      var inspected = false;
+      final values = {
+        'current-vo': 'libmpv',
+        'hwdec-current': 'mediacodec-copy',
+        'video-out-params/gamma': 'bt.1886',
+        'video-out-params/pixelformat': pixel,
+      };
+      final quality = MobileDolbyQuality(
+        channel: channel,
+        handle: 1,
+        read: (key) async {
+          if (key == 'video-params/pixelformat') {
+            inspected = true;
+            return pixel;
+          }
+          return values[key] ?? '';
+        },
+        write: (name, value) async => values[name] = value,
+        stop: () async {},
+        current: () => !inspected,
+        onLost: () {},
+      );
+      final issue = await quality.start(
+        MobileHdrFormat.hdr10,
+        const {},
+        () async {},
+        gpuNext: true,
+        verifyInputTransfer: true,
+      );
+      expect(issue?.kind, expected);
+      expect(await quality.close(), isTrue);
+    }
+  });
+
+  test('declared PQ repairs an untagged 10-bit frame and verifies a new swap',
+      () async {
+    const channel = MethodChannel('hdr-declared-pq');
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    var frames = 1;
+    final staleFrameChecked = Completer<void>();
+    var reads = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'acquireMpvPq') return 'pq';
+      if (call.method == 'pqShown') return true;
+      if (call.method == 'mpvFrameCount') {
+        if (++reads == 2) staleFrameChecked.complete();
+        return frames;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final values = {
+      'current-vo': 'libmpv',
+      'hwdec-current': 'no',
+      'video-dec-params/gamma': 'auto',
+      'video-out-params/gamma': 'bt.1886',
+      'video-out-params/pixelformat': 'yuv420p10',
+      'options/vf': 'format=colorlevels=limited',
+    };
+    final quality = MobileDolbyQuality(
+      channel: channel,
+      handle: 1,
+      read: (key) async => values[key] ?? '',
+      write: (key, value) async {
+        values[key] = value;
+        if (key == 'options/vf') values['video-out-params/gamma'] = 'pq';
+      },
+      stop: () async {},
+      current: () => true,
+      onLost: () {},
+    );
+    var completed = false;
+    final opened = quality
+        .start(
+      MobileHdrFormat.hdr10,
+      const {},
+      () async {},
+      gpuNext: true,
+      software: true,
+      verifyInputTransfer: true,
+      declaredBt2020Pq: true,
+    )
+        .then((result) {
+      completed = true;
+      return result;
+    });
+    await staleFrameChecked.future.timeout(const Duration(seconds: 3));
+    expect(completed, isFalse);
+    expect(values['options/vf'],
+        'format=gamma=pq:primaries=bt.2020:colormatrix=bt.2020-ncl,format=colorlevels=limited');
+    frames++;
+    expect(await opened, isNull);
+    expect(await quality.close(), isTrue);
+    expect(values['options/vf'], 'format=colorlevels=limited');
+  });
+
   test('SDR quality accepts copy frames without Dolby metadata', () {
     expect(
         MobileDolbyQuality.acceptsProcessedFrame(

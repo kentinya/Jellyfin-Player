@@ -1775,6 +1775,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         (route == null ? null : mobileSdrToneMapBase(route.source)) ??
         MobileHdrFormat.sdrBase;
     final dolbyProfile = mobileLocalDolbyProfile(route?.source);
+    final video = source.plan.videoTrack;
+    final declaredBt2020Pq = dolbyProfile == null &&
+        base == MobileHdrFormat.hdr10 &&
+        video?.bitDepth == 10 &&
+        const {'bt2020', 'bt.2020'}
+            .contains(video?.colorPrimaries?.trim().toLowerCase()) &&
+        MobileDolbyQuality.hasBaseTransfer(base, video?.colorTransfer ?? '');
     final displayModes = dolbyProfile != null
         ? mobileLocalDolbyDisplayModes(route!.source, displays)
         : [
@@ -1875,6 +1882,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             route?.localProcessed == true && dolbyProfile != null,
         software: software,
         compatibleDolbyBase: compatibleBase,
+        declaredBt2020Pq: declaredBt2020Pq,
         verifyInputTransfer: dolbyProfile == null &&
             const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}
                 .contains(base)).whenComplete(() async {

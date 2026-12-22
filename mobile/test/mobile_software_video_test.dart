@@ -11,13 +11,17 @@ const _inventory = r'''[
   {"codec":"mpeg1video","driver":"mpeg1video"},
   {"codec":"mpeg2video","driver":"mpeg2video"},
   {"codec":"mpeg4","driver":"mpeg4"},
+  {"codec":"flv1","driver":"flv"},
+  {"codec":"msmpeg4v3","driver":"msmpeg4"},
   {"codec":"prores","driver":"prores"},
   {"codec":"vc1","driver":"vc1"},
   {"codec":"wmv2","driver":"wmv2"},
   {"codec":"theora","driver":"theora"},
+  {"codec":"rv10","driver":"rv10"},
   {"codec":"rv20","driver":"rv20"},
   {"codec":"prores_raw","driver":"prores_raw"},
   {"codec":"vp8","driver":"vp8_mediacodec"},
+  {"codec":"indeo5","driver":"indeo5"},
   {"codec":"vvc","driver":"vvc"}
 ]''';
 MobileSoftwareVideo software({bool lowRam = false, int cores = 6}) =>
@@ -53,8 +57,22 @@ void main() {
       () {
     final caps = software();
     expect(caps.codecs, {
-      'av1', 'hevc', 'h264', 'vp9', 'mpeg1video', 'mpeg2video', 'mpeg4',
-      'prores', 'vc1', 'wmv2', 'theora', 'rv20',
+      'av1',
+      'hevc',
+      'h264',
+      'vp9',
+      'mpeg1video',
+      'mpeg2video',
+      'mpeg4',
+      'flv1',
+      'msmpeg4v3',
+      'prores',
+      'vc1',
+      'wmv2',
+      'theora',
+      'rv10',
+      'rv20',
+      'vvc',
     });
     expect(software(lowRam: true).codecs, caps.codecs);
     expect(software(cores: 2).codecs, caps.codecs);
@@ -62,12 +80,21 @@ void main() {
 
   test('software decoder inventory does not veto high resolution or fps', () {
     final caps = software(lowRam: true, cores: 2);
-    expect(caps.allows(MediaTrackInfo.fromJson(
-      stream(codec: 'av1', profile: 'main', width: 3840, height: 2160,
-          fps: 60, range: 'Unknown'),
-    )), isTrue);
+    expect(
+        caps.allows(MediaTrackInfo.fromJson(
+          stream(
+              codec: 'av1',
+              profile: 'main',
+              width: 3840,
+              height: 2160,
+              fps: 60,
+              range: 'Unknown'),
+        )),
+        isTrue);
     expect(caps.allows(MediaTrackInfo.fromJson(stream(range: 'HLG'))), isTrue);
-    expect(caps.allows(MediaTrackInfo.fromJson(stream(codec: 'vvc'))), isFalse);
+    expect(caps.allows(MediaTrackInfo.fromJson(stream(codec: 'h266'))), isTrue);
+    expect(
+        caps.allows(MediaTrackInfo.fromJson(stream(codec: 'indeo5'))), isFalse);
   });
 
   test(

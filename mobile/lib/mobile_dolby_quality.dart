@@ -81,6 +81,7 @@ class MobileDolbyQuality {
     bool dolbyBaseOnly = false,
     MobileHdrFormat? compatibleDolbyBase,
     bool verifyInputTransfer = false,
+    bool declaredBt2020Pq = false,
   }) async {
     if (!gpuNext &&
         !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
@@ -100,11 +101,16 @@ class MobileDolbyQuality {
     var stage = 'acquire-window';
     var lastCheck = 'no-state';
     var ready = false;
-    Future<T?> readSurface<T>(String method) async {
+    Future<T?> readSurface<T>(String method, {bool polling = false}) async {
       try {
         return await channel
             .invokeMethod<T>(method)
             .timeout(const Duration(milliseconds: 450));
+      } on TimeoutException {
+        diagnostic?.call('libmpv surface-check failed method=$method '
+            'type=TimeoutException elapsedMs=${startupClock.elapsedMilliseconds}');
+        if (polling) return null;
+        rethrow;
       } catch (error) {
         diagnostic?.call('libmpv surface-check failed method=$method '
             'type=${error.runtimeType} elapsedMs=${startupClock.elapsedMilliseconds}');
@@ -187,6 +193,7 @@ class MobileDolbyQuality {
           const dolbyDeadline = Duration(seconds: 6);
           const baseDeadline = Duration(seconds: 2);
           int? framesBeforeBase;
+          int? framesBeforePqRepair;
           MobileStartupIssue? dolbyFailure;
           var reportedOutput = false;
           var reportedSubmission = false;
@@ -219,11 +226,49 @@ class MobileDolbyQuality {
               // The stream Profile is selected separately. Per-frame RPU
               // presence is exposed by the Dolby color system, not a Profile property.
               read('video-out-params/colormatrix'),
-              readSurface<bool>('pqShown'),
-              if (framesBeforeBase != null) readSurface<int>('mpvFrameCount'),
+              readSurface<bool>('pqShown', polling: true),
+              if (framesBeforeBase != null || framesBeforePqRepair != null)
+                readSurface<int>('mpvFrameCount', polling: true),
             ]);
+            if (state[5] == null) {
+              // The Android UI thread can answer late under decoder load.
+              // A missed poll is neither a closed window nor a failed frame.
+              await Future<void>.delayed(const Duration(milliseconds: 90));
+              continue;
+            }
             final baseSignal =
                 !verifyInputTransfer || hasBaseTransfer(input, '${state[2]}');
+            if (declaredBt2020Pq &&
+                !baseSignal &&
+                framesBeforePqRepair == null &&
+                is10Bit420('${state[3]}') &&
+                (await read('video-dec-params/gamma')).trim() == 'auto') {
+              // The decoder has no transfer flag, while original metadata
+              // explicitly declares PQ. Label the existing samples before
+              // gpu-next processes them, then verify a newly submitted frame.
+              final count =
+                  await readSurface<int>('mpvFrameCount', polling: true);
+              if (count != null && _live) {
+                final filters = await read('options/vf');
+                _saved.putIfAbsent('options/vf', () => filters);
+                await write(
+                    'options/vf',
+                    [
+                      'format=gamma=pq:primaries=bt.2020:colormatrix=bt.2020-ncl',
+                      if (filters.isNotEmpty) filters,
+                    ].join(','));
+                framesBeforePqRepair = count;
+                diagnostic?.call(
+                    'libmpv applying declared BT.2020 PQ to an untagged 10-bit decoded frame');
+                continue;
+              }
+            }
+            // An HDR window can be valid even when the copy decoder returned
+            // an 8-bit frame and lost the input transfer function.
+            final lostHdrAtDecode = verifyInputTransfer &&
+                !baseSignal &&
+                !software &&
+                isEightBitYuv(await read('video-params/pixelformat'));
             final processed = gpuNext
                 ? baseSignal &&
                     acceptsProcessedFrame(dolbyProfile, '${state[0]}',
@@ -261,7 +306,11 @@ class MobileDolbyQuality {
                     software: software);
             final firstFrame = state[5] == true &&
                 (framesBeforeBase == null ||
-                    (state[6] is int && (state[6] as int) > framesBeforeBase));
+                    (state[6] is int &&
+                        (state[6] as int) > framesBeforeBase)) &&
+                (framesBeforePqRepair == null ||
+                    (state[6] is int &&
+                        (state[6] as int) > framesBeforePqRepair));
             if (diagnostic != null) {
               lastCheck = 'vo=${startupStateValue("${state[0]}")} '
                   'hwdec=${startupStateValue(decoder)} pixel=${startupStateValue(pixel)} '
@@ -295,6 +344,10 @@ class MobileDolbyQuality {
                 (
                   MobileStartupFailure.noDolbyMetadata,
                   '已提交画面，但视频帧未报告杜比色彩数据（$safeMatrix）',
+                ),
+              (_, _, true) when lostHdrAtDecode => (
+                  MobileStartupFailure.decoderOrNoFrame,
+                  '硬解返回 8-bit 视频帧，未保留原片 HDR 传递函数',
                 ),
               (_, _, true) when !baseSignal => (
                   MobileStartupFailure.outputChainUnavailable,
@@ -393,6 +446,14 @@ class MobileDolbyQuality {
   static bool is10Bit420(String pixelFormat) =>
       RegExp(r'^(?:p010(?:le|be)?|p016(?:le|be)?|yuv420p10(?:le|be)?)$')
           .hasMatch(pixelFormat.trim().toLowerCase());
+
+  static bool isEightBitYuv(String pixelFormat) => const {
+        'nv12',
+        'nv21',
+        'yuv420p',
+        'yuv422p',
+        'yuv444p'
+      }.contains(pixelFormat.trim().toLowerCase());
 
   static bool acceptsFrame(
     MobileHdrFormat base,

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -136,6 +137,7 @@ void main() {
 
   Widget screen(
     int tab, {
+    List<JellyfinLibrary> videoLibraries = libraries,
     List<JellyfinItem> resumed = const [resume],
     List<JellyfinItem> upNext = const [duplicate, next],
     ValueChanged<JellyfinItem>? onOpen,
@@ -145,8 +147,8 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: ScreenLibraryView(
-            libraries: libraries,
-            selectedLibrary: tab == 0 ? null : libraries[tab - 1],
+            libraries: videoLibraries,
+            selectedLibrary: tab == 0 ? null : videoLibraries[tab - 1],
             api: api,
             refreshRevision: 0,
             resume: resumed,
@@ -214,6 +216,116 @@ void main() {
       expect(find.text('Series A'), findsOneWidget);
       expect(find.text('新入库 · 第 1 季 · 第 8 集'), findsOneWidget);
       expect(find.text('新入库 · 第 1 季 · 第 7 集'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'loading a home shelf keeps the following shelf in place',
+    (tester) async {
+      final movies = Completer<http.Response>();
+      final defaultResponse = respond;
+      respond = (request) =>
+          request.url.queryParameters['ParentId'] == libraries.first.id
+              ? movies.future
+              : defaultResponse(request);
+      await tester.binding.setSurfaceSize(const Size(1000, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(screen(0));
+      await tester.pumpAndSettle();
+
+      final shows = find.text('最近入库 · 日剧');
+      expect(shows, findsOneWidget);
+      final before = tester.getTopLeft(shows);
+      movies.complete(page([older, newer]));
+      await tester.pumpAndSettle();
+      expect(find.text('Newer entry'), findsWidgets);
+      expect(tester.getTopLeft(shows), before);
+    },
+  );
+
+  testWidgets(
+    'fast home scrolling stops at the viewport edges on the first frame',
+    (tester) async {
+      await tester.pumpWidget(
+        screen(0, videoLibraries: [
+          libraries.first,
+          for (var i = 0; i < 9; i++)
+            JellyfinLibrary(
+                id: 'shows-$i', name: 'Series $i', collectionType: 'tvshows'),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      final position =
+          tester.state<ScrollableState>(find.byType(Scrollable).first).position;
+      Future<void> wheel(double delta) => tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: const Offset(400, 300),
+              scrollDelta: Offset(0, delta),
+            ),
+          );
+
+      await wheel(10000);
+      await tester.pump();
+      expect(position.pixels, closeTo(position.maxScrollExtent, .01));
+      final bottom = position.pixels;
+      await tester.pumpAndSettle();
+      expect(position.pixels, bottom);
+
+      await wheel(-10000);
+      await tester.pump();
+      expect(position.pixels, position.minScrollExtent);
+      await tester.pumpAndSettle();
+      expect(position.pixels, position.minScrollExtent);
+    },
+  );
+
+  testWidgets(
+    'home wheel ticks interpolate and reverse immediately',
+    (tester) async {
+      addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await tester.pumpWidget(screen(0));
+      await tester.pumpAndSettle();
+
+      final position =
+          tester.state<ScrollableState>(find.byType(Scrollable).first).position;
+      Future<void> wheel(double delta) => tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: const Offset(400, 300),
+              scrollDelta: Offset(0, delta),
+            ),
+          );
+      Future<void> tick() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      await wheel(80);
+      await tick();
+      expect(position.pixels, inExclusiveRange(0, 80));
+      await wheel(80);
+      await tester.pumpAndSettle();
+      expect(position.pixels, 160);
+
+      await wheel(80);
+      await tick();
+      final reversalPoint = position.pixels;
+      await wheel(-80);
+      await tick();
+      expect(position.pixels, lessThan(reversalPoint));
+      await tester.pumpAndSettle();
+      expect(position.pixels, closeTo(reversalPoint - 80, .01));
+
+      final beforePrecise = position.pixels;
+      await wheel(4);
+      expect(position.pixels, closeTo(beforePrecise + 4, .01));
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      await tester.pumpAndSettle();
+      final beforeReducedMotion = position.pixels;
+      await wheel(80);
+      expect(position.pixels, closeTo(beforeReducedMotion + 80, .01));
     },
   );
 

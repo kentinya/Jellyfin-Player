@@ -2,6 +2,7 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 
 import 'cinema_palette.dart';
 import 'jellyfin_api.dart';
@@ -62,6 +63,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   VideoLibraryOrder order = VideoLibraryOrder.added;
   static const _left = 24.0;
   static const _pageSize = 48;
+  final _homeScrollController = _HomeScrollController();
   String? genre;
   List<JellyfinItem> genres = [];
   bool genreFailed = false;
@@ -84,6 +86,12 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   void initState() {
     super.initState();
     _loadTab();
+  }
+
+  @override
+  void dispose() {
+    _homeScrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -233,6 +241,8 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
     final library = widget.selectedLibrary;
     final videoLibraries = _videoLibraries;
     return CustomScrollView(
+      controller: library == null ? _homeScrollController : null,
+      physics: library == null ? const _HomeScrollPhysics() : null,
       key: PageStorageKey(
         library == null ? 'screen-home' : 'screen-library-${library.id}',
       ),
@@ -317,12 +327,14 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
               }
               return Padding(
                 padding: const EdgeInsets.only(bottom: 18),
-                child: HomeFeaturedBanner(
-                  api: widget.api,
-                  items: items,
-                  quickPlayId: resume?.id,
-                  onOpen: widget.onOpen,
-                  onPlay: widget.onPlay,
+                child: RepaintBoundary(
+                  child: HomeFeaturedBanner(
+                    api: widget.api,
+                    items: items,
+                    quickPlayId: resume?.id,
+                    onOpen: widget.onOpen,
+                    onPlay: widget.onPlay,
+                  ),
                 ),
               );
             },
@@ -464,12 +476,12 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
     return FutureBuilder<List<JellyfinItem>>(
       future: _recent(library),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.done &&
-            !snapshot.hasError &&
-            (snapshot.data?.isNotEmpty ?? false)) {
+        final loading = snapshot.connectionState != ConnectionState.done;
+        if (loading ||
+            (!snapshot.hasError && snapshot.data?.isNotEmpty == true)) {
           return _shelf(
             title,
-            snapshot.data!,
+            loading ? null : snapshot.data,
             onAll: open,
             wide: library.isSeries,
             newEpisodes: library.isSeries,
@@ -488,10 +500,8 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                   icon: const Icon(Icons.refresh),
                   label: const Text('加载失败，重试'),
                 )
-              else if (snapshot.connectionState == ConnectionState.done)
-                const _Empty('暂无最近入库内容')
               else
-                const LinearProgressIndicator(minHeight: 2),
+                const _Empty('暂无最近入库内容'),
             ],
           ),
         );
@@ -511,7 +521,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
 
   Widget _shelf(
     String title,
-    List<JellyfinItem> items, {
+    List<JellyfinItem>? items, {
     bool wide = false,
     bool canPlay = false,
     VoidCallback? onAll,
@@ -532,8 +542,25 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                             widget.selectedLibrary == null ? 218.0 : 288.0)
                         .toDouble()
                     : 122.0;
+                final pixelRatio = MediaQuery.devicePixelRatioOf(context);
+                // Reuse nearby thumbnail sizes when the window is resized.
+                final imageWidth = (width * pixelRatio / 64).ceil() * 64;
+                final height = width / (wide ? 16 / 9 : 2 / 3) + 50;
+                if (items == null) {
+                  return SizedBox(
+                    height: height,
+                    child: const Align(
+                      alignment: Alignment.topCenter,
+                      child: LinearProgressIndicator(
+                        value: 0,
+                        minHeight: 2,
+                        semanticsLabel: '正在加载最近入库',
+                      ),
+                    ),
+                  );
+                }
                 return SizedBox(
-                  height: width / (wide ? 16 / 9 : 2 / 3) + 50,
+                  height: height,
                   child: ListView.separated(
                     key: PageStorageKey(
                         'shelf-${widget.selectedLibrary?.id ?? 'home'}-$title'),
@@ -545,6 +572,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                       child: _tile(
                         items[index],
                         wide: wide,
+                        imageWidth: imageWidth,
                         canPlay: canPlay,
                         newEpisode: newEpisodes,
                       ),
@@ -585,6 +613,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   Widget _tile(
     JellyfinItem item, {
     required bool wide,
+    int? imageWidth,
     bool canPlay = false,
     bool newEpisode = false,
   }) =>
@@ -593,10 +622,92 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
         item: item,
         api: widget.api,
         wide: wide,
+        imageWidth: imageWidth,
         newEpisode: newEpisode,
         onOpen: () => widget.onOpen(item),
         onPlay: canPlay ? () => widget.onPlay(item) : null,
       );
+}
+
+class _HomeScrollController extends ScrollController {
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) =>
+      _HomeScrollPosition(
+        physics: physics,
+        context: context,
+        oldPosition: oldPosition,
+      );
+}
+
+class _HomeScrollPosition extends ScrollPositionWithSingleContext {
+  _HomeScrollPosition({
+    required super.physics,
+    required super.context,
+    super.oldPosition,
+  });
+
+  ScrollActivity? _wheelActivity;
+  double _wheelTarget = 0;
+
+  @override
+  void pointerScroll(double delta) {
+    final media =
+        context.storageContext.getInheritedWidgetOfExactType<MediaQuery>();
+    // Leave precise input, large jumps and reduced-motion scrolling immediate.
+    if (delta.abs() < 40 ||
+        delta.abs() >= 240 ||
+        media?.data.disableAnimations == true) {
+      super.pointerScroll(delta);
+      return;
+    }
+
+    final queued =
+        identical(activity, _wheelActivity) ? _wheelTarget - pixels : 0;
+    final base = queued * delta > 0 ? _wheelTarget : pixels;
+    final target = (base + delta).clamp(minScrollExtent, maxScrollExtent);
+    if (queued != 0 && target == _wheelTarget) return;
+    if (target == pixels) {
+      goIdle();
+      return;
+    }
+    updateUserScrollDirection(
+      target < pixels ? ScrollDirection.forward : ScrollDirection.reverse,
+    );
+    unawaited(animateTo(
+      target,
+      duration: const Duration(milliseconds: 72),
+      curve: Curves.easeOutQuad,
+    ));
+    _wheelTarget = target;
+    _wheelActivity = activity;
+  }
+}
+
+class _HomeScrollPhysics extends ClampingScrollPhysics {
+  const _HomeScrollPhysics({super.parent});
+
+  @override
+  _HomeScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _HomeScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  double adjustPositionForNewDimensions({
+    required ScrollMetrics oldPosition,
+    required ScrollMetrics newPosition,
+    required bool isScrolling,
+    required double velocity,
+  }) {
+    // A fast scroll can reach an estimated extent before the lazy shelves
+    // have been laid out. Correct the offset before painting the new bounds.
+    return newPosition.pixels.clamp(
+      newPosition.minScrollExtent,
+      newPosition.maxScrollExtent,
+    );
+  }
 }
 
 class _ShelfTitle extends StatelessWidget {
@@ -642,12 +753,14 @@ class _ShelfTile extends StatelessWidget {
     required this.api,
     required this.wide,
     required this.onOpen,
+    this.imageWidth,
     this.newEpisode = false,
     this.onPlay,
   });
   final JellyfinItem item;
   final JellyfinApi api;
   final bool wide;
+  final int? imageWidth;
   final bool newEpisode;
   final VoidCallback onOpen;
   final VoidCallback? onPlay;
@@ -672,6 +785,7 @@ class _ShelfTile extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onOpen,
+        hoverDuration: imageWidth == null ? null : Duration.zero,
         hoverColor: CinemaPalette.libraryAccent.withValues(alpha: .10),
         focusColor: CinemaPalette.libraryAccent.withValues(alpha: .18),
         child: Column(
@@ -685,12 +799,14 @@ class _ShelfTile extends StatelessWidget {
                   children: [
                     if (wide)
                       _image(
-                        api.backdropUrl(item.seriesId ?? item.id, width: 640),
-                        fallback: () =>
-                            _image(api.imageUrl(item.id), fallback: _missing),
+                        api.backdropUrl(
+                          item.seriesId ?? item.id,
+                          width: imageWidth ?? 640,
+                        ),
+                        fallback: _poster,
                       )
                     else
-                      _image(api.imageUrl(item.id), fallback: _missing),
+                      _poster(),
                     if (onPlay != null)
                       Positioned(
                         right: 8,
@@ -744,10 +860,16 @@ class _ShelfTile extends StatelessWidget {
     );
   }
 
+  Widget _poster() => _image(api.imageUrl(item.id, width: imageWidth ?? 450),
+      fallback: _missing);
+
   Widget _image(Uri url, {required Widget Function() fallback}) =>
       Image.network(
         url.toString(),
         headers: api.mediaHeaders,
+        cacheWidth: imageWidth,
+        filterQuality:
+            imageWidth == null ? FilterQuality.medium : FilterQuality.low,
         fit: BoxFit.cover,
         excludeFromSemantics: true,
         errorBuilder: (_, __, ___) => fallback(),

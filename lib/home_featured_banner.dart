@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
@@ -188,42 +190,22 @@ class _FeaturedSlide extends StatelessWidget {
         item.seriesName?.isNotEmpty == true ? item.seriesName! : item.name;
     final detail =
         item.type == 'Episode' ? episodeShelfDetail(item) : item.subtitle;
+    final artworkId = item.seriesId ?? item.id;
+    final backdrop = NetworkImage(
+      api.backdropUrl(artworkId).toString(),
+      headers: api.mediaHeaders,
+    );
+    final poster = NetworkImage(
+      api.imageUrl(artworkId, width: 850).toString(),
+      headers: api.mediaHeaders,
+    );
     return Stack(
       fit: StackFit.expand,
       children: [
-        const ColoredBox(color: CinemaPalette.librarySidebar),
-        Image.network(
-          api.backdropUrl(item.seriesId ?? item.id).toString(),
-          headers: api.mediaHeaders,
-          fit: BoxFit.cover,
-          alignment: Alignment.centerRight,
-          excludeFromSemantics: true,
-          errorBuilder: (_, __, ___) => Image.network(
-            api.imageUrl(item.seriesId ?? item.id, width: 850).toString(),
-            headers: api.mediaHeaders,
-            fit: BoxFit.cover,
-            alignment: Alignment.topCenter,
-            excludeFromSemantics: true,
-            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-          ),
-        ),
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xF1111317), Color(0x99111317), Color(0x08111317)],
-              stops: [0, .50, 1],
-            ),
-          ),
-        ),
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Colors.transparent, CinemaPalette.libraryCanvas],
-              stops: [.30, 1],
-            ),
-          ),
+        _FeaturedArtwork(
+          key: ValueKey((backdrop, poster)),
+          backdrop: backdrop,
+          poster: poster,
         ),
         Positioned(
           top: 14,
@@ -299,5 +281,124 @@ class _FeaturedSlide extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+class _FeaturedArtwork extends StatefulWidget {
+  const _FeaturedArtwork({
+    required super.key,
+    required this.backdrop,
+    required this.poster,
+  });
+
+  final ImageProvider backdrop, poster;
+
+  @override
+  State<_FeaturedArtwork> createState() => _FeaturedArtworkState();
+}
+
+class _FeaturedArtworkState extends State<_FeaturedArtwork> {
+  ImageStream? _stream;
+  ImageInfo? _artwork;
+  ui.Image? _composited;
+  bool _usingPoster = false;
+
+  late final _listener = ImageStreamListener(
+    (artwork, _) {
+      setState(() {
+        _artwork?.dispose();
+        _artwork = artwork;
+        _composited?.dispose();
+        _composited = null;
+      });
+    },
+    reportErrors: false,
+    onError: (_, __) {
+      if (_usingPoster || !mounted) return;
+      _usingPoster = true;
+      _resolveArtwork();
+    },
+  );
+
+  void _resolveArtwork() {
+    final provider = _usingPoster ? widget.poster : widget.backdrop;
+    final stream = provider.resolve(createLocalImageConfiguration(context));
+    if (_stream?.key == stream.key) return;
+    _stream?.removeListener(_listener);
+    _stream = stream;
+    stream.addListener(_listener);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _resolveArtwork();
+  }
+
+  @override
+  void dispose() {
+    _stream?.removeListener(_listener);
+    _artwork?.dispose();
+    _composited?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pixelRatio = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(builder: (context, constraints) {
+      final width = (constraints.maxWidth * pixelRatio).ceil();
+      final height = (constraints.maxHeight * pixelRatio).ceil();
+      if (width == 0 || height == 0) return const SizedBox.shrink();
+      // Combine the artwork and both full-width gradients so scrolling can
+      // reuse a single opaque image.
+      if (_composited?.width != width || _composited?.height != height) {
+        _composited?.dispose();
+        _composited =
+            _renderBackdrop(width, height, _artwork?.image, _usingPoster);
+      }
+      return RawImage(
+          image: _composited,
+          fit: BoxFit.fill,
+          filterQuality: FilterQuality.low);
+    });
+  }
+}
+
+ui.Image _renderBackdrop(
+    int width, int height, ui.Image? artwork, bool usingPoster) {
+  final size = Size(width.toDouble(), height.toDouble());
+  final bounds = Offset.zero & size;
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.drawColor(CinemaPalette.librarySidebar, BlendMode.src);
+  if (artwork != null) {
+    final sourceSize =
+        Size(artwork.width.toDouble(), artwork.height.toDouble());
+    final cropSize = applyBoxFit(BoxFit.cover, sourceSize, size).source;
+    final alignment = usingPoster ? Alignment.topCenter : Alignment.centerRight;
+    final crop = alignment.inscribe(cropSize, Offset.zero & sourceSize);
+    canvas.drawImageRect(
+        artwork, crop, bounds, Paint()..filterQuality = FilterQuality.low);
+  }
+  for (final gradient in const [
+    LinearGradient(
+      colors: [Color(0xF1111317), Color(0x99111317), Color(0x08111317)],
+      stops: [0, .50, 1],
+    ),
+    LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [Colors.transparent, CinemaPalette.libraryCanvas],
+      stops: [.30, 1],
+    ),
+  ]) {
+    canvas.drawRect(bounds, Paint()..shader = gradient.createShader(bounds));
+  }
+  final picture = recorder.endRecording();
+  try {
+    return picture.toImageSync(width, height);
+  } finally {
+    picture.dispose();
   }
 }

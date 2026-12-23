@@ -675,8 +675,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<bool> _shouldRetryMissingHevcFrame(int attempt) async {
     final engine = player.platform;
-    if (!Platform.isWindows || !_canRetrySoftware ||
-        plan?.videoTrack?.codec?.toLowerCase() != 'hevc' ||
+    final isWindows = Platform.isWindows;
+    final canRetry = _canRetrySoftware;
+    final codec = plan?.videoTrack?.codec;
+    if (!canProbeMissingHevcFrame(
+          isWindows: isWindows, canRetrySoftware: canRetry, codec: codec) ||
         engine is! NativePlayer || !_currentEntry(attempt)) {
       return false;
     }
@@ -686,8 +689,16 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       final idle = await engine.getProperty('idle-active');
       final eof = await engine.getProperty('eof-reached');
       final width = await engine.getProperty('video-out-params/w');
-      return _currentEntry(attempt) && openingPlaybackError == null &&
-          (idle == 'yes' || eof == 'yes') && (int.tryParse(width) ?? 0) <= 0;
+      return shouldRetryMissingHevcFrame(
+        isWindows: isWindows,
+        canRetrySoftware: canRetry,
+        codec: codec,
+        idleActive: idle == 'yes',
+        eofReached: eof == 'yes',
+        videoWidth: width,
+        openingError: openingPlaybackError,
+        isCurrentEntry: _currentEntry(attempt),
+      );
     } catch (_) {
       return false;
     }

@@ -6,7 +6,7 @@
 
 | 你要下载的版本 | 去哪里 |
 | :--- | :--- |
-| **正式版** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases/latest) · 当前正式版 1.1.0 的 Assets 提供 Windows x64 安装包、便携包和已签名的 Android ARM64 APK。 |
+| **正式版** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases/latest) · 在最新正式版的 Assets 下载 Windows x64 安装包、便携包和已签名的 Android ARM64 APK。 |
 | **Android 开发预览** | [ARM64 预览构建](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml) · 打开带预览产物的成功运行，在 Artifacts 下载（需登录 GitHub）。 |
 
 预览包和正式 APK 可并装。正式版第一次打开需登录自己的服务器，之后同签名版本可覆盖升级；不同调试签名的预览包不一定能相互覆盖。不要为试用先卸载已有预览。

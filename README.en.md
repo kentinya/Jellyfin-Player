@@ -6,7 +6,7 @@
 
 | Channel | Download |
 | :--- | :--- |
-| **Stable** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases/latest). The current 1.1.0 release includes the Windows x64 installer and portable ZIP plus a signed Android ARM64 APK. |
+| **Stable** | [GitHub Releases](https://github.com/kentinya/Jellyfin-Player/releases/latest). The latest stable release includes the Windows x64 installer and portable ZIP plus a signed Android ARM64 APK. |
 | **Android development preview** | [ARM64 preview builds](https://github.com/kentinya/Jellyfin-Player/actions/workflows/android-preview.yml). Open a successful run with a preview artifact and download it under Artifacts (sign-in required). |
 
 The production Android app can coexist with the preview. It needs a first sign-in and upgrades with the same production certificate. Previews signed by different debug keys cannot necessarily overwrite each other; don't uninstall a working build just to test one.

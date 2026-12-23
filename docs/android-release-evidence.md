@@ -1,7 +1,7 @@
 # Android stable distribution evidence
 
-Target release: v1.1.0
-Signing certificate SHA-256: pending
+Target release: v1.1.1
+Signing certificate SHA-256: c9546fc605012dd7d12d7e7f4e32e0689f61aa92c5f7991f47f18d65575aab0c
 
 Record exact APK/source digests, the candidate build link, devices/OS and
 the reviewer. Do not copy evidence from a debug build into the signed

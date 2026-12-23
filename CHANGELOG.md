@@ -1,5 +1,15 @@
 # Jellyfin Cinema changelog
 
+## [1.1.1](docs/releases/v1.1.1.md)
+
+- Android verifies 10-bit output again after the first EGL swap on drivers that initially report an 8-bit buffer.
+- Android keeps remote originals loading while data arrives, improves fallback for legacy codecs and drains short audio tracks at playback end.
+- Windows scrolls the home screen more smoothly and allows more time to open large HTTPS streams.
+
+## [1.1.0](docs/releases/v1.1.0.md)
+
+- Released Windows x64 and Android ARM64 packages together, with improved session restoration and music playback.
+
 ## 1.0.2
 
 - Redesign video playback controls as a floating bar with centered playback and seek buttons, volume on the left, and episodes, audio tracks, subtitles and fullscreen on the right.

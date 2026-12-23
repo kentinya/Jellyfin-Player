@@ -48,7 +48,29 @@ Future<List<PlaybackPlan>> negotiateDesktopOriginal(
       preferLocalSubtitles: true,
       startAt: startAt,
     );
-  } on JellyfinNoPlaybackPath {
-    throw const JellyfinNoPlaybackPath('Jellyfin 没有返回可直放的原片。');
+  } on JellyfinPlaybackInfoException catch (error) {
+    // PlaybackErrorCode does not distinguish bandwidth from concurrency limits.
+    switch (error.errorCode) {
+      case 'NotAllowed':
+        throw const JellyfinPlaybackInfoException(
+          'Jellyfin 不允许本次播放（NotAllowed）。请检查当前账号的播放权限。',
+          errorCode: 'NotAllowed',
+        );
+      case 'RateLimitExceeded':
+        throw const JellyfinPlaybackInfoException(
+          '本次播放请求超过了 Jellyfin 的速率限制（RateLimitExceeded）。请稍后重试。',
+          errorCode: 'RateLimitExceeded',
+        );
+      case 'NoCompatibleStream':
+        throw const JellyfinNoPlaybackPath(
+          'Jellyfin 未找到与本次直放请求兼容的媒体流（NoCompatibleStream）。',
+          errorCode: 'NoCompatibleStream',
+        );
+      default:
+        if (error is JellyfinNoPlaybackPath) {
+          throw const JellyfinNoPlaybackPath('Jellyfin 没有返回可直放的原片。');
+        }
+        rethrow;
+    }
   }
 }

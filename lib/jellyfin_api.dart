@@ -134,9 +134,15 @@ class JellyfinApiException implements Exception {
   String toString() => message;
 }
 
-/// PlaybackInfo returned media metadata but no authorized delivery URL.
-class JellyfinNoPlaybackPath extends JellyfinApiException {
-  const JellyfinNoPlaybackPath(super.message);
+/// Preserve the optional server code independently of the client-facing text.
+class JellyfinPlaybackInfoException extends JellyfinApiException {
+  const JellyfinPlaybackInfoException(super.message, {this.errorCode});
+  final String? errorCode;
+}
+
+/// PlaybackInfo returned no authorized delivery URL.
+class JellyfinNoPlaybackPath extends JellyfinPlaybackInfoException {
+  const JellyfinNoPlaybackPath(super.message, {super.errorCode});
 }
 
 class JellyfinApi {
@@ -1048,6 +1054,7 @@ class JellyfinApi {
       ]);
     }
     bool didExactRetry = false;
+    String? retryErrorCode;
     Future<List<PlaybackPlan>?> retryExactOriginal(List<dynamic> sources) async {
       if (!retryOriginalNegotiation ||
           didExactRetry ||
@@ -1087,7 +1094,8 @@ class JellyfinApi {
           preferLocalSubtitles: localSubtitles);
         return retry.any((plan) => plan.supportsDirectPlay && plan.mediaSourceId == id)
             ? retry : null;
-      } on JellyfinNoPlaybackPath {
+      } on JellyfinNoPlaybackPath catch (error) {
+        retryErrorCode = error.errorCode;
         return null;
       }
     }
@@ -1097,7 +1105,7 @@ class JellyfinApi {
         final retry = await retryExactOriginal(
           result['MediaSources'] as List<dynamic>? ?? const []);
         if (retry != null) return retry;
-        throw const JellyfinNoPlaybackPath(noDirectSource);
+        throw JellyfinNoPlaybackPath(noDirectSource, errorCode: errorCode);
       }
       final message = switch (errorCode) {
         'NoCompatibleStream' when noSmoothSource != null => noSmoothSource,
@@ -1107,7 +1115,7 @@ class JellyfinApi {
         'RateLimitExceeded' => 'Jellyfin 已达到播放或转码并发限制（RateLimitExceeded）',
         _ => 'Jellyfin 播放请求失败：$errorCode',
       };
-      throw JellyfinApiException(message);
+      throw JellyfinPlaybackInfoException(message, errorCode: errorCode);
     }
     final sources = (result['MediaSources'] as List<dynamic>? ?? [])
         .whereType<Map<String, dynamic>>().toList();
@@ -1261,7 +1269,8 @@ class JellyfinApi {
           } on JellyfinNoPlaybackPath catch (error) {
             if (results.isEmpty) {
               if (directDetail.isEmpty || error.message.contains('Jellyfin 原因：')) rethrow;
-              throw JellyfinNoPlaybackPath('${error.message}$directDetail');
+              throw JellyfinNoPlaybackPath('${error.message}$directDetail',
+                  errorCode: error.errorCode);
             }
             // Keep the previously authorized stream; never construct an
             // original URL for a server-rejected edition.
@@ -1293,12 +1302,14 @@ class JellyfinApi {
                 serverPathOnly: serverPathOnly);
           } on JellyfinNoPlaybackPath catch (error) {
             if (directDetail.isEmpty || error.message.contains('Jellyfin 原因：')) rethrow;
-            throw JellyfinNoPlaybackPath('${error.message}$directDetail');
+            throw JellyfinNoPlaybackPath('${error.message}$directDetail',
+                errorCode: error.errorCode);
           }
         }
       }
       if (directPlayOnly) {
-        throw JellyfinNoPlaybackPath('$noDirectSource$directDetail');
+        throw JellyfinNoPlaybackPath('$noDirectSource$directDetail',
+            errorCode: retryErrorCode);
       }
       if (noSmoothSource != null) throw JellyfinApiException(noSmoothSource);
       throw JellyfinNoPlaybackPath(

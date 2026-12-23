@@ -159,8 +159,9 @@ class MusicPlaybackSession {
         var transcode = plan.transcodeFirst;
         final configure = configureDecoder;
         try {
-          if (configure != null)
+          if (configure != null) {
             await configure(transcode ? const [] : plan.tracks);
+          }
           await engine.open(
             plan.preferredUrl,
             headers: headers,

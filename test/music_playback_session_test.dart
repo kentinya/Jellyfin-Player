@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/audio_session.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/music_playback_session.dart';
 import 'package:jellyfin_universal_player/queue_controller.dart';
@@ -13,6 +14,7 @@ const b = JellyfinItem(id: 'b', name: 'B', type: 'Audio');
 const c = JellyfinItem(id: 'c', name: 'C', type: 'Audio');
 
 class FakeEngine implements MusicPlaybackEngine {
+  final originalTracks = <List<MediaTrackInfo>>[];
   final opens = <({Uri uri, Duration? start})>[];
   Future<void> Function(Uri)? onOpen;
   int stops = 0;
@@ -77,7 +79,11 @@ class Harness {
         savedUserId: 'u',
         savedUsername: 'test');
     session = heartbeat == null
-        ? MusicPlaybackSession(engine: engine, onChange: () {})
+        ? MusicPlaybackSession(
+            engine: engine,
+            configureDecoder: (tracks) async =>
+                engine.originalTracks.add(tracks),
+            onChange: () {})
         : MusicPlaybackSession(
             engine: engine,
             onChange: () {},
@@ -121,6 +127,9 @@ class Harness {
               {
                 'Id': id,
                 'SupportsDirectPlay': !transcodeFirst,
+                'MediaStreams': [
+                  {'Type': 'Audio', 'Codec': id == 'a' ? 'opus' : 'flac'}
+                ],
                 if (transcodeFirst || fallback)
                   'TranscodingUrl': '/Audio/$id/transcode.mp3',
               }
@@ -143,6 +152,34 @@ class Harness {
 }
 
 void main() {
+  for (final codec in ['opus', ' OpUs ', 'flac', 'mp3', 'aac', null, '']) {
+    test('Windows decoder preference for codec $codec', () {
+      expect(
+        shouldPreferLibopus(isWindows: true, tracks: [
+          MediaTrackInfo(type: 'Audio', codec: codec),
+        ]),
+        codec == 'opus' || codec == ' OpUs ',
+      );
+    });
+  }
+
+  test('other platforms and ambiguous sources keep automatic selection', () {
+    const opus = MediaTrackInfo(type: 'Audio', codec: 'opus');
+    const flac = MediaTrackInfo(type: 'Audio', codec: 'flac');
+    expect(shouldPreferLibopus(isWindows: false, tracks: [opus]), isFalse);
+    expect(shouldPreferLibopus(isWindows: true, tracks: []), isFalse);
+    expect(shouldPreferLibopus(isWindows: true, tracks: [opus, flac]), isFalse);
+    expect(shouldPreferLibopus(isWindows: true, tracks: [opus, opus]), isTrue);
+  });
+
+  test('each music open uses the new source metadata', () async {
+    final h = Harness();
+    await h.session.start(h.api, a, [a, b]);
+    await h.session.next();
+    expect(h.engine.originalTracks.map((tracks) => tracks.single.codec),
+        ['opus', 'flac']);
+  });
+
   test('opening and changing tracks does not hold the UI for Playing reports',
       () async {
     final h = Harness();
@@ -254,6 +291,7 @@ void main() {
       () async {
     final h = Harness(transcodeFirst: true);
     await h.session.start(h.api, a, [a]);
+    expect(h.engine.originalTracks.single, isEmpty);
     expect(h.engine.opens.single.start, isNull);
     expect(h.engine.opens.single.uri.path, endsWith('/a/transcode.mp3'));
     expect(h.reports.first.data, containsPair('PlayMethod', 'Transcode'));
@@ -273,6 +311,8 @@ void main() {
     await h.session.start(h.api, a, [a]);
     expect(h.engine.opens.map((o) => o.start),
         [const Duration(seconds: 30), null]);
+    expect(h.engine.originalTracks.first.single.codec, 'opus');
+    expect(h.engine.originalTracks.last, isEmpty);
     expect(h.reports.single.data['PlayMethod'], 'Transcode');
     expect(h.session.position, const Duration(seconds: 30));
   });

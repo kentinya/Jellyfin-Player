@@ -21,6 +21,7 @@ abstract interface class MusicPlaybackEngine {
 class MusicPlaybackSession {
   MusicPlaybackSession({
     required this.engine,
+    this.configureDecoder,
     required void Function() onChange,
     Future<List<PlaybackPlan>> Function(JellyfinApi, JellyfinItem, Duration)?
         negotiate,
@@ -31,6 +32,8 @@ class MusicPlaybackSession {
         _scheduleHeartbeat = scheduleHeartbeat;
 
   final MusicPlaybackEngine engine;
+  final Future<void> Function(List<MediaTrackInfo> originalTracks)?
+      configureDecoder;
   final void Function() _onChange;
   final Future<List<PlaybackPlan>> Function(JellyfinApi, JellyfinItem, Duration)
       _negotiate;
@@ -40,7 +43,8 @@ class MusicPlaybackSession {
     JellyfinApi api,
     JellyfinItem item,
     Duration startAt,
-  ) => api.negotiateSources(item, startAt: startAt);
+  ) =>
+      api.negotiateSources(item, startAt: startAt);
   JellyfinApi? _api;
   JellyfinApi? _currentApi;
   _MusicStream? _stream;
@@ -153,7 +157,10 @@ class MusicPlaybackSession {
         // old stream active but unreported; an explicit stop still fences it.
         if (_disposed || generation <= _lastStop) return;
         var transcode = plan.transcodeFirst;
+        final configure = configureDecoder;
         try {
+          if (configure != null)
+            await configure(transcode ? const [] : plan.tracks);
           await engine.open(
             plan.preferredUrl,
             headers: headers,
@@ -163,6 +170,7 @@ class MusicPlaybackSession {
           if (!_isCurrent(generation)) return;
           if (!plan.canFallback || plan.transcodeUrl == null) rethrow;
           transcode = true;
+          if (configure != null) await configure(const []);
           await engine.open(plan.transcodeUrl!, headers: headers);
         }
         // Let an already-started native open settle before touching the engine

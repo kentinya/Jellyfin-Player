@@ -15,8 +15,10 @@ class AudioSession extends ChangeNotifier implements MusicControls {
   final Player player = Player(
     configuration: const PlayerConfiguration(vo: 'null'),
   );
+  late final _engine = _MediaKitMusicEngine(player);
   late final _session = MusicPlaybackSession(
-    engine: _MediaKitMusicEngine(player),
+    engine: _engine,
+    configureDecoder: _engine.configureDecoder,
     negotiate: (api, item, startAt) =>
         negotiateDesktopOriginal(api, item, startAt: startAt),
     onChange: _notifyUi,
@@ -137,9 +139,22 @@ class AudioSession extends ChangeNotifier implements MusicControls {
   }
 }
 
+bool shouldPreferLibopus({
+  required bool isWindows,
+  required List<MediaTrackInfo> tracks,
+}) {
+  // mpv selects the audio track locally. A server default alone cannot
+  // identify the codec it will choose from a mixed-codec source.
+  final audio = tracks.where((track) => track.type == 'Audio');
+  return isWindows &&
+      audio.isNotEmpty &&
+      audio.every((track) => track.codec?.trim().toLowerCase() == 'opus');
+}
+
 class _MediaKitMusicEngine implements MusicPlaybackEngine {
-  const _MediaKitMusicEngine(this._player);
+  _MediaKitMusicEngine(this._player);
   final Player _player;
+  String? _previousAd;
 
   @override
   Duration get position => _player.state.position;
@@ -152,10 +167,23 @@ class _MediaKitMusicEngine implements MusicPlaybackEngine {
     if (native is NativePlayer) {
       await native.setProperty('vid', 'no');
       await native.setProperty('audio-channels', 'auto');
-      if (defaultTargetPlatform == TargetPlatform.windows) {
-        // The bundled FFmpeg Opus decoder can return an Ambisonics layout
-        // that mpv cannot represent. Prefer libopus for Windows music playback.
+    }
+  }
+
+  Future<void> configureDecoder(List<MediaTrackInfo> originalTracks) async {
+    final native = _player.platform;
+    if (native is NativePlayer) {
+      final preferLibopus = shouldPreferLibopus(
+        isWindows: defaultTargetPlatform == TargetPlatform.windows,
+        tracks: originalTracks,
+      );
+      if (preferLibopus && _previousAd == null) {
+        // Avoid the native Opus decoder's unsupported Ambisonics layout.
+        _previousAd = await native.getProperty('ad');
         await native.setProperty('ad', 'libopus');
+      } else if (!preferLibopus && _previousAd != null) {
+        await native.setProperty('ad', _previousAd!);
+        _previousAd = null;
       }
     }
   }

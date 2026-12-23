@@ -71,9 +71,19 @@ internal object SdrPqSurface {
             EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW) != target.surface) return false
         val value = IntArray(1)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        return listOf(GLES30.GL_RED_BITS, GLES30.GL_GREEN_BITS, GLES30.GL_BLUE_BITS).all {
-            GLES30.glGetIntegerv(it, value, 0)
-            GLES30.glGetError() == GLES30.GL_NO_ERROR && value[0] == target.bits
+        val channels = intArrayOf(GLES30.GL_RED_BITS, GLES30.GL_GREEN_BITS, GLES30.GL_BLUE_BITS)
+        fun hasDepth(bits: Int): Boolean = channels.all { channel ->
+            GLES30.glGetIntegerv(channel, value, 0)
+            GLES30.glGetError() == GLES30.GL_NO_ERROR && value[0] == bits
         }
+        if (hasDepth(target.bits)) return true
+        // Some Mali drivers expose an 8-bit buffer until the first swap on
+        // a 10-bit EGL window. Prime it before the video renderer is attached
+        // so this black buffer cannot count as a submitted video frame.
+        if (target.bits != 10 || !hasDepth(8)) return false
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        return GLES30.glGetError() == GLES30.GL_NO_ERROR &&
+            EGL14.eglSwapBuffers(display, target.surface) && hasDepth(target.bits)
     }
 }

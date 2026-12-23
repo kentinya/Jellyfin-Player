@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 import 'package:jellyfin_universal_player/video_trickplay.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 
 import 'mobile_video_options.dart';
 import 'mobile_video_gestures.dart';
@@ -15,6 +14,18 @@ const _ink = Color(0xFFF3F5FA);
 const _muted = Color(0xFFB8C2D3);
 const _accent = Color(0xFFA8CDFF);
 const _panel = Color(0xDC111925);
+
+const _captionStyle = TextStyle(
+  color: Colors.white,
+  height: 1.25,
+  fontWeight: FontWeight.w500,
+  shadows: [
+    Shadow(color: Colors.black, offset: Offset(-1, -1), blurRadius: 1.5),
+    Shadow(color: Colors.black, offset: Offset(-1, 1), blurRadius: 1.5),
+    Shadow(color: Colors.black, offset: Offset(1, -1), blurRadius: 1.5),
+    Shadow(color: Colors.black, offset: Offset(1, 1), blurRadius: 1.5),
+  ],
+);
 
 class MobileVideoChrome extends StatefulWidget {
   const MobileVideoChrome({
@@ -237,9 +248,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                             textAlign: TextAlign.center,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Colors.white,
-                              backgroundColor: Colors.black54,
+                            style: _captionStyle.copyWith(
                               fontSize: (width / 27).clamp(7, 13).toDouble(),
                             ),
                           ),
@@ -273,6 +282,14 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                     player: widget.player,
                     textScale: math
                         .sqrt((width * height / (1920 * 1080)).clamp(0.0, 1.0)),
+                    padding: EdgeInsets.fromLTRB(
+                        16,
+                        0,
+                        16,
+                        math.max(
+                          padding.bottom + 8,
+                          frameTop - math.min(frameTop * .8, imageHeight * .10),
+                        )),
                   ),
                 ),
               ),
@@ -288,28 +305,15 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                       builder: (_, text, __) => text.isEmpty
                           ? const SizedBox.shrink()
                           : Center(
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: const Color(0xB0000000),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 3),
-                                  child: Text(
-                                    text,
-                                    key: const ValueKey('mobile-secondary-cue'),
-                                    textAlign: TextAlign.center,
-                                    maxLines: 5,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: (width * .038)
-                                          .clamp(15, 23)
-                                          .toDouble(),
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
+                              child: Text(
+                                text,
+                                key: const ValueKey('mobile-secondary-cue'),
+                                textAlign: TextAlign.center,
+                                maxLines: 5,
+                                overflow: TextOverflow.ellipsis,
+                                style: _captionStyle.copyWith(
+                                  fontSize:
+                                      (width * .038).clamp(15, 23).toDouble(),
                                 ),
                               ),
                             ),
@@ -390,8 +394,8 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
               if (widget.playbackStatus case final status?)
                 Positioned(
                   top: math.min(top + 54, height * .35),
-                  bottom: math.min(bottom + (widget.ready ? 88 : 8),
-                      height * .40),
+                  bottom:
+                      math.min(bottom + (widget.ready ? 88 : 8), height * .40),
                   left: l,
                   right: r,
                   child: status,
@@ -679,7 +683,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
       );
 }
 
-/// Keep the default primary subtitle appearance, but only draw slot zero.
+/// Draw slot zero independently from the secondary caption.
 /// MediaKit's default SubtitleView would also append the second slot below.
 class _PrimaryCaption extends StatelessWidget {
   const _PrimaryCaption(
@@ -687,7 +691,6 @@ class _PrimaryCaption extends StatelessWidget {
   final EdgeInsets? padding;
   final Player player;
   final double textScale;
-  static const _defaults = SubtitleViewConfiguration();
 
   @override
   Widget build(BuildContext context) => StreamBuilder<List<String>>(
@@ -699,12 +702,12 @@ class _PrimaryCaption extends StatelessWidget {
           return Align(
             alignment: Alignment.bottomCenter,
             child: Padding(
-              padding: padding ?? _defaults.padding,
+              padding: padding ?? const EdgeInsets.fromLTRB(16, 0, 16, 24),
               child: Text(
                 main,
                 key: const ValueKey('mobile-primary-cue'),
-                style: _defaults.style,
-                textAlign: _defaults.textAlign,
+                style: _captionStyle.copyWith(fontSize: 32),
+                textAlign: TextAlign.center,
                 textScaler: TextScaler.linear(textScale),
               ),
             ),

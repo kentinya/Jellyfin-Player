@@ -1,5 +1,12 @@
 # Jellyfin Cinema changelog
 
+## [1.1.2](docs/releases/v1.1.2.md)
+
+- Android avoids speaker spatialization on Xiaomi jinghu to keep audio and video in sync after seeking. System audio decoders remain the first choice.
+- Android updates Media3 to 1.12.0-rc02 and lets selected hardware video tracks with advisory level warnings pass through the existing first-frame checks.
+- Android uses outlined text with a transparent background by default and moves dialogue toward the lower letterbox bar when available.
+- Windows improves HTTPS startup, HEVC recovery and explanations of direct-play failures.
+
 ## [1.1.1](docs/releases/v1.1.1.md)
 
 - Android verifies 10-bit output again after the first EGL swap on drivers that initially report an 8-bit buffer.

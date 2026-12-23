@@ -36,7 +36,7 @@ cmake_jni() {
   cp "$work/$target/lib$target.so" "$lib/"
 }
 media="$work/src/media3"
-clone_pinned "$media" androidx/media 1.12.0-rc01 96802c557266dd026e0fb36e0dc4e8b169b13b36
+clone_pinned "$media" androidx/media 1.12.0-rc02 73b646cf545b31a92bfd90ec697906f319fe5410
 copy_notices "$media" AndroidX
 for extension in av1 vp9 flac opus midi iamf; do
   cp -R "$media/libraries/decoder_$extension/src/main/java/androidx/media3/decoder/$extension" "$java/"

@@ -1,6 +1,9 @@
 package app.jellyfincinema.jellyfin_cinema_mobile
 
 import android.content.Context
+import android.graphics.Color
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaCodec
 import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaFormat
@@ -10,9 +13,11 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Display
+import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.accessibility.CaptioningManager
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -26,6 +31,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.DataSourceException
@@ -49,6 +55,7 @@ import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import io.flutter.plugin.common.BinaryMessenger
@@ -131,12 +138,23 @@ private class DolbyMediaSurface(
     private var pcmRetried = false
     private val textSelector = Media3DualTextSelector(context)
     private val captionWorker = Executors.newSingleThreadExecutor()
-    private val externalPrimaryView = SubtitleView(context).apply {
-        setUserDefaultStyle()
+    private fun SubtitleView.useCaptionStyle() {
+        if (context.getSystemService(CaptioningManager::class.java)?.isEnabled == true) {
+            setUserDefaultStyle()
+        } else {
+            setStyle(CaptionStyleCompat(
+                Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null,
+            ))
+        }
+    }
+    private val primaryTextView = SubtitleView(context).apply {
+        useCaptionStyle()
         setUserDefaultTextSize()
+        setBottomPaddingFraction(.04f)
     }
     private val secondaryView = SubtitleView(context).apply {
-        setUserDefaultStyle()
+        useCaptionStyle()
         setFractionalTextSize(.047f)
     }
     private var primaryCaption: Media3ExternalCaption? = null
@@ -331,14 +349,31 @@ private class DolbyMediaSurface(
             )
         }
         player = this@DolbyMediaSurface.player
+        subtitleView?.useCaptionStyle()
     }
     private val frame = FrameLayout(context).apply {
         val fill = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
         )
         addView(view, fill)
-        addView(externalPrimaryView, FrameLayout.LayoutParams(fill))
+        addView(primaryTextView, FrameLayout.LayoutParams(fill).apply { gravity = Gravity.CENTER })
         addView(secondaryView, FrameLayout.LayoutParams(fill))
+        // Match the fitted video for text scaling. Move ordinary dialogue
+        // into the lower bar, but keep it near the picture in portrait.
+        val fit = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val videoHeight = view.videoSurfaceView?.height ?: 0
+            if (videoHeight > 0 && height > 0) {
+                val params = primaryTextView.layoutParams
+                if (params.height != videoHeight) {
+                    params.height = videoHeight
+                    primaryTextView.layoutParams = params
+                }
+                val gap = ((height - videoHeight) / 2f).coerceAtLeast(0f)
+                primaryTextView.translationY = minOf(gap, gap / 2 + .075f * videoHeight, .16f * videoHeight)
+            }
+        }
+        addOnLayoutChangeListener(fit)
+        view.videoSurfaceView?.addOnLayoutChangeListener(fit)
     }
     private var prepared = false
     private var disposed = false
@@ -405,8 +440,26 @@ private class DolbyMediaSurface(
         }
     }
 
+    private fun playbackAudioAttributes(context: Context): AudioAttributes {
+        val defaults = AudioAttributes.DEFAULT
+        if (Build.VERSION.SDK_INT < 33 || Build.DEVICE != "jinghu" ||
+            !Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) return defaults
+
+        // On jinghu the speaker spatializer can invalidate a prefilled AudioTrack
+        // twice during seek. Keep the decoded channels and opt out on this route.
+        val route = runCatching {
+            context.getSystemService(AudioManager::class.java)
+                ?.getAudioDevicesForAttributes(defaults.platformAudioAttributes)
+                ?.singleOrNull()?.type
+        }.getOrNull()
+        return when (route) {
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE ->
+                defaults.buildUpon().setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_NEVER).build()
+            else -> defaults
+        }
+    }
+
     init {
-        player.setAudioAttributes(AudioAttributes.DEFAULT, true)
         player.setHandleAudioBecomingNoisy(true)
         player.setVideoFrameMetadataListener { _, _, _, output ->
             // Use the actual MediaCodec frame format, not the Media3 input
@@ -465,6 +518,13 @@ private class DolbyMediaSurface(
                 publish()
             }
 
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime, decoderName: String,
+                initializedTimestampMs: Long, initializationDurationMs: Long,
+            ) {
+                if (diagnoseVideo) Log.i(videoLogTag, "audio decoder=$decoderName")
+            }
+
             override fun onVideoDecoderInitialized(
                 eventTime: AnalyticsListener.EventTime,
                 decoderName: String,
@@ -512,6 +572,17 @@ private class DolbyMediaSurface(
             }
         })
         player.addListener(object : Player.Listener {
+            override fun onCues(cueGroup: CueGroup) {
+                if (primaryCaption != null) return
+                val cues = cueGroup.cues
+                // Leave bitmap and explicitly positioned cues in PlayerView's
+                // video coordinates, including mixed groups.
+                val dialogue = cues.isNotEmpty() && cues.all {
+                    it.text != null && it.line == Cue.DIMEN_UNSET && it.position == Cue.DIMEN_UNSET
+                }
+                view.subtitleView?.visibility = if (dialogue) View.INVISIBLE else View.VISIBLE
+                primaryTextView.setCues(if (dialogue) cues else emptyList())
+            }
             override fun onEvents(player: Player, events: Player.Events) {
                 renderExternal()
                 publish()
@@ -536,7 +607,15 @@ private class DolbyMediaSurface(
                     Log.i(videoLogTag, "video tracks=$formats")
                 }
                 if (strictSurface && !videoUnsupportedSent) {
-                    if (videoGroups.isNotEmpty() && videoGroups.none { it.isSupported }) {
+                    // FORMAT_EXCEEDS_CAPABILITIES is advisory. A selected hardware
+                    // track can still render (e.g. HEVC Main10 tagged L183).
+                    // Keep the normal first-frame, output and timeout checks.
+                    val playable = videoGroups.any { group ->
+                        group.isSupported || (!softwareVideo && (0 until group.length).any { index ->
+                            group.isTrackSelected(index) && group.isTrackSupported(index, true)
+                        })
+                    }
+                    if (videoGroups.isNotEmpty() && !playable) {
                         videoUnsupportedSent = true
                         channel.invokeMethod("failure", "videoDecoder")
                     }
@@ -644,7 +723,10 @@ private class DolbyMediaSurface(
                         pqShown = false
                         sdrInputExplicitlyTagged = false
                         diagnoseVideo = call.argument<Boolean>("diagnoseVideo") == true
-                        if (diagnoseVideo) Log.i(videoLogTag, "open softwareVideo=$softwareVideo")
+                        val audioAttributes = playbackAudioAttributes(context)
+                        player.setAudioAttributes(audioAttributes, true)
+                        if (diagnoseVideo) Log.i(videoLogTag, "open softwareVideo=$softwareVideo" +
+                            " spatializationBehavior=${audioAttributes.spatializationBehavior}")
                         expectHdr10Base = call.argument<Boolean>("hdr10Base") == true
                         hdr10PlusMime = when (call.argument<String>("hdr10PlusCodec")) {
                             "hevc" -> MimeTypes.VIDEO_H265
@@ -796,7 +878,7 @@ private class DolbyMediaSurface(
                         primaryCaption = null
                         view.subtitleView?.visibility = View.VISIBLE
                         shownPrimary = emptyList()
-                        externalPrimaryView.setCues(emptyList())
+                        primaryTextView.setCues(emptyList())
                         val chosen = text.firstOrNull { it.id == target }?.group?.mediaTrackGroup?.id
                         if (chosen != null && chosen == embeddedSecondaryGroup) {
                             setEmbeddedSecondary(null)
@@ -989,7 +1071,7 @@ private class DolbyMediaSurface(
             val cues = it.at(position)
             if (cues != shownPrimary) {
                 shownPrimary = cues
-                externalPrimaryView.setCues(cues)
+                primaryTextView.setCues(cues)
             }
         }
         secondaryCaption?.let {
@@ -1019,7 +1101,7 @@ private class DolbyMediaSurface(
         shownPrimary = emptyList()
         shownSecondary = emptyList()
         view.subtitleView?.visibility = View.VISIBLE
-        externalPrimaryView.setCues(emptyList())
+        primaryTextView.setCues(emptyList())
         secondaryView.setCues(emptyList())
         main.removeCallbacks(captionClock)
     }
@@ -1053,7 +1135,7 @@ private class DolbyMediaSurface(
                     primaryCaption = captions
                     view.subtitleView?.visibility = View.INVISIBLE
                     shownPrimary = emptyList()
-                    externalPrimaryView.setCues(emptyList())
+                    primaryTextView.setCues(emptyList())
                 }
                 renderExternal()
                 main.removeCallbacks(captionClock)

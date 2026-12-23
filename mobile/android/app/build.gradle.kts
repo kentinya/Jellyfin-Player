@@ -5,7 +5,7 @@ plugins {
 }
 
 val surfacePreview = System.getenv("CINEMA_SURFACE_PREVIEW") == "true"
-val media3ReleaseCandidate = System.getenv("CINEMA_MEDIA3_RC") == "true"
+val media3ReleaseCandidate = System.getenv("CINEMA_MEDIA3_RC") != "false"
 
 val releaseSigning = listOf(
     "ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD",
@@ -99,7 +99,7 @@ kotlin {
 }
 
 dependencies {
-    val media3Version = if (media3ReleaseCandidate) "1.12.0-rc01" else "1.11.1"
+    val media3Version = if (media3ReleaseCandidate) "1.12.0-rc02" else "1.11.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-decoder:$media3Version")
     implementation("androidx.media3:media3-extractor:$media3Version")

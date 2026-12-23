@@ -1,6 +1,6 @@
 # Android stable distribution evidence
 
-Target release: v1.1.1
+Target release: v1.1.2
 Signing certificate SHA-256: c9546fc605012dd7d12d7e7f4e32e0689f61aa92c5f7991f47f18d65575aab0c
 
 Record exact APK/source digests, the candidate build link, devices/OS and
@@ -11,7 +11,8 @@ production record. Inline evidence uses ` — Evidence: ...`.
 
 [`android-preview.yml`](../.github/workflows/android-preview.yml) is the ARM64
 Vidzer build for previews and [paired releases](../.github/workflows/paired-release.yml).
-It uses Android API 37 and Media3 1.12.0-rc01 with the bundled decoder extensions.
+The v1.1.1 APK uses Android API 37 and Media3 1.12.0-rc01. New builds use
+Media3 1.12.0-rc02 with the bundled decoder extensions.
 For a signed candidate, set `release_tag` to the version matching
 `mobile/pubspec.yaml`. The APK name, version code and source archive name are
 derived from that tag. The Android artifact contains the APK, its matching
@@ -24,6 +25,13 @@ libraries with the build's ARM64 JAR and verifies that the embedded FFmpeg
 configuration contains `--enable-decoders` and omits `--disable-decoders`.
 
 ## Device retest
+
+The development test on Xiaomi 25032RP42C (jinghu, Android API 37) used a
+separate application ID and test key. With spatialization disabled on the
+player, two Dolby Vision P5 seeks used the system E-AC-3 decoder and XRing
+Dolby Vision decoder without AudioTrack invalidation. The tester reported
+synchronized playback. The release code limits this workaround to the
+built-in speaker route at open. Production APK retesting remains pending.
 
 Retest of the consolidated workflow's APK is pending. On the Samsung
 SM-F721N, use the exact candidate APK and record its SHA-256, Android

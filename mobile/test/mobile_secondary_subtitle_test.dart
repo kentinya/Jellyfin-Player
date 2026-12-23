@@ -138,8 +138,15 @@ void main() {
     ));
     final line = find.byKey(const ValueKey('mobile-secondary-cue'));
     expect(line, findsOneWidget);
+    final caption = t.widget<Text>(line);
+    expect(caption.style?.backgroundColor, isNull);
+    expect(caption.style?.shadows, isNotEmpty);
     expect(find.text('First line'), findsOneWidget);
-    expect(find.text('Second line'), findsOneWidget);
+    final primary = t.widget<Text>(
+      find.byKey(const ValueKey('mobile-primary-cue')),
+    );
+    expect(primary.style?.backgroundColor, isNull);
+    expect(primary.style?.shadows, isNotEmpty);
     expect(t.getCenter(line).dy, lessThan(150));
     await t.pump(const Duration(seconds: 5));
     await t.pump(const Duration(milliseconds: 220));

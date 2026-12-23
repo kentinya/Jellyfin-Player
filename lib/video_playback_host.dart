@@ -8,10 +8,11 @@ class VideoPlaybackHost {
   final Future<void> Function() stopMusic;
   final _nativeVideoVisible = ValueNotifier<bool>(false);
   Future<void> Function()? _flushVideoProgress;
-  bool _isClosing = false;
+  final _closing = ValueNotifier<bool>(false);
 
   ValueListenable<bool> get nativeVideoVisible => _nativeVideoVisible;
-  bool get isClosing => _isClosing;
+  bool get isClosing => _closing.value;
+  Listenable get closing => _closing;
 
   void setNativeVideoVisible(bool visible) =>
       _nativeVideoVisible.value = visible;
@@ -21,9 +22,12 @@ class VideoPlaybackHost {
 
   /// Mark the app as closing before the route starts its final save.
   Future<void> Function()? beginClose() {
-    _isClosing = true;
+    _closing.value = true;
     return _flushVideoProgress;
   }
 
-  void dispose() => _nativeVideoVisible.dispose();
+  void dispose() {
+    _closing.dispose();
+    _nativeVideoVisible.dispose();
+  }
 }

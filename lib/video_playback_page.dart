@@ -12,6 +12,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'cinema_palette.dart';
 import 'desktop_original_playback.dart';
 import 'fullscreen_controller.dart';
+import 'https_video_track_wait.dart';
 import 'jellyfin_api.dart';
 import 'playback_controls.dart';
 import 'playback_info.dart';
@@ -122,6 +123,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _returning = false;
   bool _exitCover = false;
   int _entryAttempt = 0;
+  HttpsVideoTrackWait? _trackWait;
   int? _segmentEntry, _trickplayEntry;
   TrickplayPreviewSource? _trickplay;
   List<VideoSegment> _segments = const [];
@@ -483,6 +485,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           // Never expose URLs, server tokens or signed CDN query strings.
           openingPlaybackError = '已取得片源，但播放内核未能读取视频流。';
         }
+        if (openingPlaybackError != null) _trackWait?.cancel();
         return;
       }
       if (_canRetrySoftware &&
@@ -662,14 +665,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _waitForHttpsVideoTracks(int attempt) async {
     // AVI/MXF indexes and MP4 metadata at the end can require many HTTPS range
     // requests before libmpv publishes any tracks. Keep the entry cover up.
-    final clock = Stopwatch()..start();
-    while (_currentEntry(attempt) &&
-        openingPlaybackError == null &&
-        !player.state.tracks.video.any((track) => isRealTrack(track.id))) {
-      if (clock.elapsed >= const Duration(seconds: 75)) {
-        throw const JellyfinApiException('原片读取超时，未取得视频轨。');
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+    if (!_currentEntry(attempt) || openingPlaybackError != null) return;
+    final wait = _trackWait = HttpsVideoTrackWait();
+    _host.closing.addListener(wait.cancel);
+    try {
+      await wait.wait(player.state.tracks, player.stream.tracks);
+    } finally {
+      _host.closing.removeListener(wait.cancel);
+      if (identical(_trackWait, wait)) _trackWait = null;
     }
   }
 
@@ -768,6 +771,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final attempt = _session.beginOpen(
       forceTranscode: false, resumeOverride: resumeOverride);
     if (attempt == null) return;
+    _trackWait?.cancel();
     final entryAttempt = ++_entryAttempt;
     final selection = attempt.plan;
     final target = attempt.target;
@@ -805,7 +809,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       });
       if (disposed || stopReported || _host.isClosing) return;
       if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
-      if (httpsVideo) {
+      if (httpsVideo && shouldWaitForVideoTracks(selection)) {
         await _waitForHttpsVideoTracks(entryAttempt);
         if (!_currentEntry(entryAttempt)) return;
         if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
@@ -909,6 +913,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Duration _reportPosition() => _session.position();
 
   Future<void> _stopAndSave() => _session.close(() async {
+    _trackWait?.cancel();
     if (_host.isClosing) unawaited(player.pause().catchError((Object _) {}));
     heartbeat?.cancel();
     heartbeat = null;

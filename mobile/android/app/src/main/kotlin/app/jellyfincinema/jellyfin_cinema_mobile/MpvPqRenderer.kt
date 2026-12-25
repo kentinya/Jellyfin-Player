@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
 import android.view.Display
@@ -42,10 +43,42 @@ internal class MpvPqRenderer(
     private val size = IntArray(2)
     // Use the EGL worker's Looper so a slow swap cannot queue up more ticks.
     private var choreographer: Choreographer? = null
+    private var lastVsyncAtMs = 0L
+    private var usingWatchdog = false
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
+            lastVsyncAtMs = SystemClock.uptimeMillis()
+            if (usingWatchdog) {
+                usingWatchdog = false
+                if (diagnostic) Log.i("CinemaMpvSurface", "vsync-resumed")
+            }
             if (tick() && !closing.get()) choreographer?.postFrameCallback(this)
+            else stopFrameScheduling()
         }
+    }
+    private val frameWatchdog = object : Runnable {
+        override fun run() {
+            if (closing.get()) return
+            val silenceMs = SystemClock.uptimeMillis() - lastVsyncAtMs
+            if (silenceMs >= FRAME_WATCHDOG_INTERVAL_MS) {
+                if (!usingWatchdog) {
+                    usingWatchdog = true
+                    if (diagnostic) Log.w("CinemaMpvSurface", "vsync-stalled elapsed=${silenceMs}ms")
+                }
+                // Leave the pending frame callback in place so normal pacing can resume.
+                if (!tick()) {
+                    stopFrameScheduling()
+                    return
+                }
+            }
+            if (!closing.get()) worker.postDelayed(this, FRAME_WATCHDOG_INTERVAL_MS)
+        }
+    }
+
+    private fun stopFrameScheduling() {
+        worker.removeCallbacks(frameWatchdog)
+        choreographer?.removeFrameCallback(frameCallback)
+        choreographer = null
     }
 
     private external fun createRender(player: Long, gpuNext: Boolean): Long
@@ -66,7 +99,9 @@ internal class MpvPqRenderer(
             if (started && !closing.get()) {
                 val scheduler = Choreographer.getInstance()
                 choreographer = scheduler
+                lastVsyncAtMs = SystemClock.uptimeMillis()
                 scheduler.postFrameCallback(frameCallback)
+                worker.postDelayed(frameWatchdog, FRAME_WATCHDOG_INTERVAL_MS)
             }
         }
     }
@@ -149,8 +184,7 @@ internal class MpvPqRenderer(
         if (!closing.compareAndSet(false, true)) return
         worker.post {
             val result = runCatching {
-                choreographer?.removeFrameCallback(frameCallback)
-                choreographer = null
+                stopFrameScheduling()
                 if (events != 0L) {
                     logPlaybackEvents(events)
                     freeEventClient(events)
@@ -175,6 +209,7 @@ internal class MpvPqRenderer(
     }
 
     private companion object {
+        const val FRAME_WATCHDOG_INTERVAL_MS = 500L
         val libraryAvailable by lazy {
             runCatching { System.loadLibrary("cinema_mpv_pq") }.isSuccess
         }

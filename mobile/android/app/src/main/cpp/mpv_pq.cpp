@@ -17,7 +17,8 @@ struct GlInit { void* (*get_proc_address)(void*, const char*); void* context; };
 struct GlFbo { int fbo, w, h, internal_format; };
 
 namespace {
-constexpr int kEnd = 0, kApiType = 1, kGlInit = 2, kGlFbo = 3, kFlipY = 4, kRenderer = 23;
+constexpr int kEnd = 0, kApiType = 1, kGlInit = 2, kGlFbo = 3, kFlipY = 4;
+constexpr int kBlockForTargetTime = 12, kRenderer = 23;
 constexpr uint64_t kNewFrame = 1;
 constexpr int kNoEvent = 0, kStartFile = 6, kEndFile = 7, kFileLoaded = 8;
 struct Api {
@@ -64,7 +65,10 @@ extern "C" JNIEXPORT jint JNICALL BIND(drawRender)(JNIEnv*, jobject, jlong rende
     if (!(api().update(context) & kNewFrame)) return 0;
     GlFbo output{0, width, height, bitDepth == 10 ? GL_RGB10_A2 : GL_RGBA8};
     int flip = 1;
-    RenderParam args[]{{kGlFbo, &output}, {kFlipY, &flip}, {kEnd, nullptr}};
+    // Choreographer paces the render loop; don't spend its frame budget waiting for mpv's target time.
+    int blockForTargetTime = 0;
+    RenderParam args[]{{kGlFbo, &output}, {kFlipY, &flip},
+                       {kBlockForTargetTime, &blockForTargetTime}, {kEnd, nullptr}};
     return api().render(context, args) < 0 ? -1 : 1;
 }
 extern "C" JNIEXPORT void JNICALL BIND(reportSwap)(JNIEnv*, jobject, jlong render) {

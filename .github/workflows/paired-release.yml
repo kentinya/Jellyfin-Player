@@ -34,6 +34,9 @@ jobs:
 
   windows:
     needs: validate
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/windows-build.yml
     with:
       paired_release_tag: ${{ inputs.version_tag }}

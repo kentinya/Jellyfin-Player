@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
+import android.view.Choreographer
 import android.view.Display
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,9 +39,18 @@ internal class MpvPqRenderer(
         private set
     private var transfer = "sdr"
     private var bitDepth = 8
+    private val size = IntArray(2)
+    // Use the EGL worker's Looper so a slow swap cannot queue up more ticks.
+    private var choreographer: Choreographer? = null
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (tick() && !closing.get()) choreographer?.postFrameCallback(this)
+        }
+    }
 
     private external fun createRender(player: Long, gpuNext: Boolean): Long
     private external fun drawRender(render: Long, width: Int, height: Int, bitDepth: Int): Int
+    private external fun reportSwap(render: Long)
     private external fun freeRender(render: Long)
     private external fun createEventClient(player: Long): Long
     private external fun logPlaybackEvents(handle: Long)
@@ -53,7 +63,11 @@ internal class MpvPqRenderer(
                     "renderer-init-failed type=${it.javaClass.simpleName} eglError=${EGL14.eglGetError()}")
             }.isSuccess
             main.post { if (!closing.get()) ready(if (started) transfer else null) }
-            if (started) tick()
+            if (started && !closing.get()) {
+                val scheduler = Choreographer.getInstance()
+                choreographer = scheduler
+                scheduler.postFrameCallback(frameCallback)
+            }
         }
     }
 
@@ -91,9 +105,8 @@ internal class MpvPqRenderer(
         return display.hdrCapabilities?.supportedHdrTypes?.contains(type) == true
     }
 
-    private val size = IntArray(2)
-    private fun tick() {
-        if (closing.get()) return
+    private fun tick(): Boolean {
+        if (closing.get()) return false
         if (events != 0L) logPlaybackEvents(events)
         var stage = "surface-validity"
         val ok = runCatching {
@@ -108,6 +121,9 @@ internal class MpvPqRenderer(
                 if (draw == 1) {
                     stage = "eglSwapBuffers"
                     check(EGL14.eglSwapBuffers(egl, window))
+                    // Acknowledge submission to mpv; this does not report a presentation timestamp.
+                    stage = "mpv-report-swap"
+                    reportSwap(render)
                     submittedFrames++
                     if (first) {
                         first = false
@@ -122,8 +138,8 @@ internal class MpvPqRenderer(
                 "renderer-exit stage=$stage type=${it.javaClass.simpleName} " +
                     "eglError=${EGL14.eglGetError()} submitted=$submittedFrames")
         }.isSuccess
-        if (ok) worker.postDelayed({ tick() }, 10)
-        else main.post { if (!closing.get()) lost() }
+        if (!ok) main.post { if (!closing.get()) lost() }
+        return ok
     }
 
     // Caller awaits this before allowing media_kit to destroy mpv.
@@ -133,6 +149,8 @@ internal class MpvPqRenderer(
         if (!closing.compareAndSet(false, true)) return
         worker.post {
             val result = runCatching {
+                choreographer?.removeFrameCallback(frameCallback)
+                choreographer = null
                 if (events != 0L) {
                     logPlaybackEvents(events)
                     freeEventClient(events)

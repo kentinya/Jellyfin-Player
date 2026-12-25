@@ -25,6 +25,8 @@ struct Api {
     int (*create)(mpv_render_context**, mpv_handle*, RenderParam*) = load<decltype(create)>("mpv_render_context_create");
     uint64_t (*update)(mpv_render_context*) = load<decltype(update)>("mpv_render_context_update");
     int (*render)(mpv_render_context*, RenderParam*) = load<decltype(render)>("mpv_render_context_render");
+    void (*reportSwap)(mpv_render_context*) =
+        load<decltype(reportSwap)>("mpv_render_context_report_swap");
     void (*free)(mpv_render_context*) = load<decltype(free)>("mpv_render_context_free");
     mpv_handle* (*createWeakClient)(mpv_handle*, const char*) =
         load<decltype(createWeakClient)>("mpv_create_weak_client");
@@ -64,6 +66,10 @@ extern "C" JNIEXPORT jint JNICALL BIND(drawRender)(JNIEnv*, jobject, jlong rende
     int flip = 1;
     RenderParam args[]{{kGlFbo, &output}, {kFlipY, &flip}, {kEnd, nullptr}};
     return api().render(context, args) < 0 ? -1 : 1;
+}
+extern "C" JNIEXPORT void JNICALL BIND(reportSwap)(JNIEnv*, jobject, jlong render) {
+    if (render && api().reportSwap)
+        api().reportSwap(reinterpret_cast<mpv_render_context*>(render));
 }
 extern "C" JNIEXPORT void JNICALL BIND(freeRender)(JNIEnv*, jobject, jlong render) {
     if (render) api().free(reinterpret_cast<mpv_render_context*>(render));

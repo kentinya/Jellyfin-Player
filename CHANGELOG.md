@@ -41,7 +41,7 @@
 - Optional WASAPI exclusive mode and HDMI passthrough, current-session audio device switching and audio diagnostics.
 - Cache and frame-drop diagnostics, audio-delay correction, high-bitrate cache option and an opt-in temporary Windows refresh-rate trial.
 - Jellyfin Trickplay thumbnails, chapters, manual intro/outro skipping and secondary text subtitles where supported.
-- Windows artifact, install, upgrade and Jellyfin protocol checks. See the [release checklist](RELEASE_CHECKLIST.md) and [third-party notices](THIRD_PARTY_NOTICES.md) before distribution.
+- Windows artifact, install, upgrade and Jellyfin protocol checks. See the [third-party notices](THIRD_PARTY_NOTICES.md) before distribution.
 
 ## 1.0.0-rc.9
 
@@ -115,7 +115,7 @@
 - Packaging can require an installer explicitly (`-RequireInstaller`) to fail closed when Inno Setup is unavailable.
 - GitHub Actions now verifies package checksums before publishing candidate build artifacts.
 - Clear retained audio API reference when the global music session stops.
-- Added release gates and reproducible local validation guidance.
+- Added reproducible local validation guidance.
 
 ### Verification
 

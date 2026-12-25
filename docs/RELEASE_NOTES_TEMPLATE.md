@@ -1,6 +1,6 @@
 <!-- Maintainers: name the release "Jellyfin Cinema <version> · Windows + Android".
 Replace all placeholders and remove N/A lines. Link only published assets.
-A preview must be marked pre-release. Verify stable release gates first. -->
+A preview must be marked pre-release. -->
 
 **简体中文** · [English](#english)
 

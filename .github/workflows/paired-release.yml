@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: Stable version (vMAJOR.MINOR.PATCH), matching both pubspecs and evidence
+        description: Stable version (vMAJOR.MINOR.PATCH), matching both pubspecs
         type: string
         required: true
 
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  evidence:
+  validate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -24,7 +24,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify that both platforms are cleared
+      - name: Validate release configuration
         env:
           RELEASE_TAG: ${{ inputs.version_tag }}
           ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
@@ -33,13 +33,13 @@ jobs:
           python3 tool/paired_release.py verify
 
   windows:
-    needs: evidence
+    needs: validate
     uses: ./.github/workflows/windows-build.yml
     with:
       paired_release_tag: ${{ inputs.version_tag }}
 
   android:
-    needs: evidence
+    needs: validate
     uses: ./.github/workflows/android-preview.yml
     with:
       release_tag: ${{ inputs.version_tag }}

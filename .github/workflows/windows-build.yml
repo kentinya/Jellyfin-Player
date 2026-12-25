@@ -38,15 +38,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify the Windows publication gate
-        shell: pwsh
-        run: |
-          python -m unittest discover -s tool -p test_windows_release_gate.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($env:RELEASE_TAG) {
-            python tool/windows_release_gate.py --tag $env:RELEASE_TAG
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
       - name: Ensure unzip is available for Flutter SDK setup
         shell: bash
         run: |

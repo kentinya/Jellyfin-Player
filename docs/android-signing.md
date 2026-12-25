@@ -18,6 +18,5 @@ python tool/provision_android_signing.py
 以后重新运行会重用**同一份**加密文件。若首传中断，只用原密钥加
 `--retry-upload`，脚本拒绝覆盖另一个已确认的指纹。
 
-维护者完成 [Android 发布证据](android-release-evidence.md) 与
-[Windows 发布门禁](../RELEASE_CHECKLIST.md) 后，才运行
-[双平台工作流](../.github/workflows/paired-release.yml)。
+发布时，在 [双平台工作流](../.github/workflows/paired-release.yml) 中填写与两端
+`pubspec.yaml` 一致的版本标签。Android 构建会校验 APK 的签名证书。

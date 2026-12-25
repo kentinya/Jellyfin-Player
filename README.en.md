@@ -67,6 +67,6 @@
 
 ## Development and licensing
 
-[Windows build](.github/workflows/windows-build.yml) · [Android build](.github/workflows/android-preview.yml) · [Signing guide](docs/android-signing.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/kentinya/Jellyfin-Player/issues)
+[Windows build](.github/workflows/windows-build.yml) · [Android build](.github/workflows/android-preview.yml) · [Signing guide](docs/android-signing.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/kentinya/Jellyfin-Player/issues)
 
 <sub>Project code uses <a href="LICENSE">GPL-3.0-only</a>. See <a href="LICENSING.md">third-party licenses and notices</a>. Screenshots show a sample library with photos from <a href="https://unsplash.com/license">Unsplash</a>.</sub>

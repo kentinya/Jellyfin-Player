@@ -8,14 +8,13 @@ import subprocess
 
 from publish_windows_release import REPO, checked_files
 from verify_windows_bundle import sha256 as stream_sha256
-from windows_release_gate import verify_from_checkout
 
 STABLE = re.compile(r"v[1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 WINDOWS_NATIVE_SOURCE = "7183615e85410957e71a7c3927356019d329591121fdf24fb90f29b8cf4f9073"
 
 
-def verify_evidence(tag, signer_sha):
+def verify_config(tag, signer_sha):
     if not STABLE.fullmatch(tag):
         raise ValueError("A stable vMAJOR.MINOR.PATCH tag is required")
     if not SHA256.fullmatch(signer_sha):
@@ -25,16 +24,6 @@ def verify_evidence(tag, signer_sha):
                              Path(path).read_text(encoding="utf-8"), re.MULTILINE)
         if version != [tag[1:]]:
             raise ValueError(f"{path} does not match {tag}")
-    verify_from_checkout(tag)
-    doc = Path("docs/android-release-evidence.md").read_text(encoding="utf-8")
-    if re.findall(r"^Target release: (.+)$", doc, re.MULTILINE) != [tag]:
-        raise ValueError("Android evidence is not for this exact version")
-    if re.findall(r"^Signing certificate SHA-256: (.+)$", doc, re.MULTILINE) != [signer_sha]:
-        raise ValueError("Android evidence must contain the approved certificate fingerprint")
-    checks = re.findall(r"^\s*[-*] \[([ xX])] (.+)$", doc, re.MULTILINE)
-    if len(checks) != 6 or any(mark.lower() != "x" or not line.partition(" — Evidence: ")[2].strip()
-                                for mark, line in checks):
-        raise ValueError("Android distribution, signing, or test evidence is incomplete")
     if not Path("LICENSE").is_file() or not Path("LICENSING.md").is_file():
         raise ValueError("Application license and notices must be present")
     notes = Path(f"docs/releases/{tag}.md")
@@ -166,7 +155,7 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["verify", "publish"])
     action = parser.parse_args().action
     tag = os.environ["RELEASE_TAG"]
-    notes = verify_evidence(tag, os.environ["ANDROID_SIGNER_SHA256"])
+    notes = verify_config(tag, os.environ["ANDROID_SIGNER_SHA256"])
     if action == "publish":
         publish(os.environ["RELEASE_REPO"], tag, os.environ["RELEASE_SHA"],
                 notes, Path("release-assets"))

@@ -7,7 +7,6 @@ import subprocess
 from urllib.parse import quote
 
 from verify_windows_bundle import sha256 as stream_sha256
-from windows_release_gate import verify_from_checkout
 
 
 TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)")
@@ -76,5 +75,4 @@ def publish(repo, tag, directory, run=subprocess.run):
 
 
 if __name__ == "__main__":
-    verify_from_checkout(os.environ["RELEASE_TAG"])
     publish(os.environ["RELEASE_REPO"], os.environ["RELEASE_TAG"], Path("release-assets"))

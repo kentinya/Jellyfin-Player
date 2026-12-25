@@ -67,6 +67,6 @@
 
 ## 开发与许可
 
-[Windows 构建](安装包构建说明.md) · [Android 构建](.github/workflows/android-preview.yml) · [签名指南](docs/android-signing.md) · [发布清单](RELEASE_CHECKLIST.md) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/kentinya/Jellyfin-Player/issues)
+[Windows 构建](安装包构建说明.md) · [Android 构建](.github/workflows/android-preview.yml) · [签名指南](docs/android-signing.md) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/kentinya/Jellyfin-Player/issues)
 
 <sub>项目代码采用 <a href="LICENSE">GPL-3.0-only</a>。<a href="LICENSING.md">第三方许可与声明</a> · 截图使用示例媒体库，部分图片来自 <a href="https://unsplash.com/license">Unsplash</a>。</sub>

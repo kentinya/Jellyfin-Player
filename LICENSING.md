@@ -12,7 +12,6 @@ libraries, and example imagery. This license does not relicense those works.
 - [Windows runtime and distribution notices / Windows 运行时及分发声明](THIRD_PARTY_NOTICES.md)
 - [Android Media3 software audio notice / Android Media3 软件音频声明](mobile/android/media3-audio/README.md)
 - [Windows provenance review / Windows 来源复核](docs/windows-runtime-provenance.md)
-- [Release evidence and gates / 发布证据与门禁](RELEASE_CHECKLIST.md)
 
 The project license is not an assertion that all historical binaries meet
 their distribution conditions. A new public binary must have notices and

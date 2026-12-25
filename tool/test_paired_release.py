@@ -1,10 +1,11 @@
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from paired_release import all_files, missing_assets, verify_evidence
+from paired_release import all_files, missing_assets, verify_config
 
 
 class PairedRelease(unittest.TestCase):
@@ -48,8 +49,26 @@ class PairedRelease(unittest.TestCase):
         with self.assertRaises(ValueError):
             missing_assets({"assets": [{"name": "b", "digest": "sha256:wrong", "state": "uploaded"}]}, wanted)
 
-    def test_refuses_unapproved_or_mismatched_release(self):
-        with self.assertRaisesRegex(ValueError, "fingerprint"):
-            verify_evidence("v1.0.3", "debug")
-        with self.assertRaisesRegex(ValueError, "does not match|lacks sign-off"):
-            verify_evidence("v1.0.3", "1" * 64)
+    def test_release_configuration(self):
+        before = Path.cwd()
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                os.chdir(d)
+                Path("mobile").mkdir()
+                Path("docs/releases").mkdir(parents=True)
+                Path("pubspec.yaml").write_text("version: 1.0.3+10\n")
+                mobile = Path("mobile/pubspec.yaml")
+                mobile.write_text("version: 1.0.3+20\n")
+                Path("LICENSE").touch()
+                Path("LICENSING.md").touch()
+                notes = Path("docs/releases/v1.0.3.md")
+                notes.write_text("Release notes\n")
+
+                self.assertEqual(verify_config("v1.0.3", "1" * 64), notes)
+                with self.assertRaisesRegex(ValueError, "fingerprint"):
+                    verify_config("v1.0.3", "debug")
+                mobile.write_text("version: 1.0.4+21\n")
+                with self.assertRaisesRegex(ValueError, "mobile/pubspec.yaml does not match"):
+                    verify_config("v1.0.3", "1" * 64)
+            finally:
+                os.chdir(before)

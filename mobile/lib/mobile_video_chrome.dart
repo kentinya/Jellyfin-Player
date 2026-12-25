@@ -15,17 +15,10 @@ const _muted = Color(0xFFB8C2D3);
 const _accent = Color(0xFFA8CDFF);
 const _panel = Color(0xDC111925);
 
-const _captionStyle = TextStyle(
-  color: Colors.white,
-  height: 1.25,
-  fontWeight: FontWeight.w500,
-  shadows: [
-    Shadow(color: Colors.black, offset: Offset(-1, -1), blurRadius: 1.5),
-    Shadow(color: Colors.black, offset: Offset(-1, 1), blurRadius: 1.5),
-    Shadow(color: Colors.black, offset: Offset(1, -1), blurRadius: 1.5),
-    Shadow(color: Colors.black, offset: Offset(1, 1), blurRadius: 1.5),
-  ],
-);
+// Keep the time/seek panel and caption safe area in step.
+const _seekRailHeight = 32.0;
+const _toolsHeight = 44.0;
+const _timelineBottomPadding = 2.0;
 
 class MobileVideoChrome extends StatefulWidget {
   const MobileVideoChrome({
@@ -243,19 +236,26 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                     valueListenable: cue,
                     builder: (_, text, __) => text.isEmpty
                         ? const SizedBox.shrink()
-                        : Text(
+                        : _OutlinedCaption(
                             text,
-                            textAlign: TextAlign.center,
+                            fontSize: (width / 27).clamp(7, 13).toDouble(),
                             maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: _captionStyle.copyWith(
-                              fontSize: (width / 27).clamp(7, 13).toDouble(),
-                            ),
                           ),
                   ),
                 ),
             ]);
           }
+          // Anchor dialogue inside the fitted picture, not in the letterbox.
+          final pictureCaptionInset = (imageHeight * .05).clamp(8.0, 36.0);
+          final captionBottom = math.max(
+            padding.bottom + 8,
+            height - frameBottom + pictureCaptionInset,
+          );
+          final controlsClearance = bottom +
+              _seekRailHeight +
+              _toolsHeight +
+              _timelineBottomPadding +
+              8;
           return Stack(
             clipBehavior: Clip.none,
             children: [
@@ -286,10 +286,9 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                         16,
                         0,
                         16,
-                        math.max(
-                          padding.bottom + 8,
-                          frameTop - math.min(frameTop * .8, imageHeight * .10),
-                        )),
+                        _shown && widget.ready
+                            ? math.max(captionBottom, controlsClearance)
+                            : captionBottom),
                   ),
                 ),
               ),
@@ -305,16 +304,12 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                       builder: (_, text, __) => text.isEmpty
                           ? const SizedBox.shrink()
                           : Center(
-                              child: Text(
+                              child: _OutlinedCaption(
                                 text,
-                                key: const ValueKey('mobile-secondary-cue'),
-                                textAlign: TextAlign.center,
+                                textKey: const ValueKey('mobile-secondary-cue'),
+                                fontSize:
+                                    (width * .038).clamp(15, 23).toDouble(),
                                 maxLines: 5,
-                                overflow: TextOverflow.ellipsis,
-                                style: _captionStyle.copyWith(
-                                  fontSize:
-                                      (width * .038).clamp(15, 23).toDouble(),
-                                ),
                               ),
                             ),
                     ),
@@ -331,22 +326,9 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                       child: Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          if (!portrait) ...[
-                            const Positioned(
-                              top: 0,
-                              left: 0,
-                              right: 0,
-                              height: 126,
-                              child: IgnorePointer(child: _Shade(top: true)),
-                            ),
-                            const Positioned(
-                              bottom: 0,
-                              left: 0,
-                              right: 0,
-                              height: 138,
-                              child: IgnorePointer(child: _Shade(top: false)),
-                            ),
-                          ],
+                          // The buttons and timeline provide their own
+                          // backing; a full-width shade would also tint captions
+                          // drawn by the Media3 player underneath this layer.
                           Positioned(
                             top: top,
                             left: l,
@@ -519,7 +501,8 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
               border: Border.all(color: const Color(0x24FFFFFF)),
             ),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(6, 0, 6, 2),
+              padding:
+                  const EdgeInsets.fromLTRB(6, 0, 6, _timelineBottomPadding),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -538,7 +521,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                       showValueIndicator: ShowValueIndicator.never,
                     ),
                     child: SizedBox(
-                      height: 32,
+                      height: _seekRailHeight,
                       child: Slider(
                         key: const ValueKey('video-chrome-seek'),
                         min: 0,
@@ -588,7 +571,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
           data: IconButtonThemeData(
             style: IconButton.styleFrom(
               foregroundColor: _ink,
-              minimumSize: const Size(44, 44),
+              minimumSize: const Size(44, _toolsHeight),
               iconSize: 21,
               padding: EdgeInsets.zero,
             ),
@@ -703,11 +686,10 @@ class _PrimaryCaption extends StatelessWidget {
             alignment: Alignment.bottomCenter,
             child: Padding(
               padding: padding ?? const EdgeInsets.fromLTRB(16, 0, 16, 24),
-              child: Text(
+              child: _OutlinedCaption(
                 main,
-                key: const ValueKey('mobile-primary-cue'),
-                style: _captionStyle.copyWith(fontSize: 32),
-                textAlign: TextAlign.center,
+                textKey: const ValueKey('mobile-primary-cue'),
+                fontSize: 32,
                 textScaler: TextScaler.linear(textScale),
               ),
             ),
@@ -716,18 +698,46 @@ class _PrimaryCaption extends StatelessWidget {
       );
 }
 
-class _Shade extends StatelessWidget {
-  const _Shade({required this.top});
-  final bool top;
+/// Keep the fill opaque and the edge sharp without blurring thin strokes.
+class _OutlinedCaption extends StatelessWidget {
+  const _OutlinedCaption(this.text,
+      {required this.fontSize, this.textKey, this.textScaler, this.maxLines});
+
+  final String text;
+  final double fontSize;
+  final Key? textKey;
+  final TextScaler? textScaler;
+  final int? maxLines;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: top ? Alignment.topCenter : Alignment.bottomCenter,
-            end: top ? Alignment.bottomCenter : Alignment.topCenter,
-            colors: const [Color(0xAA060910), Color(0x00060910)],
-          ),
-        ),
-      );
+  Widget build(BuildContext context) {
+    final scaler = textScaler ?? MediaQuery.textScalerOf(context);
+    final base = TextStyle(
+      fontSize: fontSize,
+      height: 1.25,
+      fontWeight: FontWeight.w600,
+    );
+    Widget line(TextStyle style, {Key? key}) => Text(
+          text,
+          key: key,
+          textAlign: TextAlign.center,
+          textScaler: scaler,
+          maxLines: maxLines,
+          overflow: maxLines == null ? null : TextOverflow.ellipsis,
+          style: style,
+        );
+    final edge = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = (scaler.scale(fontSize) * .16).clamp(1.0, 4.0);
+    return Stack(
+      alignment: Alignment.center,
+      clipBehavior: Clip.none,
+      children: [
+        ExcludeSemantics(child: line(base.copyWith(foreground: edge))),
+        line(base.copyWith(color: Colors.white), key: textKey),
+      ],
+    );
+  }
 }

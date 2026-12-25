@@ -140,13 +140,12 @@ void main() {
     expect(line, findsOneWidget);
     final caption = t.widget<Text>(line);
     expect(caption.style?.backgroundColor, isNull);
-    expect(caption.style?.shadows, isNotEmpty);
-    expect(find.text('First line'), findsOneWidget);
-    final primary = t.widget<Text>(
-      find.byKey(const ValueKey('mobile-primary-cue')),
-    );
+    expect(caption.style?.color, Colors.white);
+    final main = find.byKey(const ValueKey('mobile-primary-cue'));
+    final primary = t.widget<Text>(main);
+    expect(primary.data, 'First line');
     expect(primary.style?.backgroundColor, isNull);
-    expect(primary.style?.shadows, isNotEmpty);
+    expect(primary.style?.color, Colors.white);
     expect(t.getCenter(line).dy, lessThan(150));
     await t.pump(const Duration(seconds: 5));
     await t.pump(const Duration(milliseconds: 220));
@@ -155,7 +154,7 @@ void main() {
     cue.value = '';
     await t.pump();
     expect(line, findsNothing);
-    expect(find.text('First line'), findsOneWidget);
+    expect(main, findsOneWidget);
     expect(find.text('Second line'), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
     cue.dispose();

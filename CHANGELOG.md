@@ -1,5 +1,10 @@
 # Jellyfin Cinema changelog
 
+## [1.1.4](docs/releases/v1.1.4.md)
+
+- Redesign Home for Windows, Android phones, and Android tablets with a swipeable featured backdrop, separate viewing shelves, and four bottom navigation entries.
+- Keep subtitles clear when playback controls are visible. Android uses outlined white text and anchors ordinary primary dialogue inside the picture rather than in the black bar.
+
 ## [1.1.3](docs/releases/v1.1.3.md)
 
 - Android paces libmpv HDR direct output with display vsync and falls back to low-frequency rendering when frame callbacks stall.

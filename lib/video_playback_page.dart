@@ -1432,12 +1432,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         onSingleTap: _toggleControls, onDoubleTap: _togglePlaying,
         onScroll: (direction) => unawaited(_setVolume(player.state.volume + direction * 5, notify: true)),
         onPointerDown: (position) { lastPointer = position; playerFocus.requestFocus(); })),
-      Positioned.fill(child: IgnorePointer(child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 180), opacity: showControls ? 1 : 0,
-        child: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
-          begin: Alignment.topCenter, end: Alignment.bottomCenter,
-          colors: [Color(0xB8000000), Colors.transparent, Colors.transparent, Color(0xB8000000)],
-          stops: [0, .19, .72, 1])))))),
+      // libmpv composites subtitles into the video output. The video controls
+      // already have their own backing and must not dim that output.
+      if (activeItem.isAudio)
+        Positioned.fill(child: IgnorePointer(child: AnimatedOpacity(
+          duration: const Duration(milliseconds: 180), opacity: showControls ? 1 : 0,
+          child: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+            begin: Alignment.topCenter, end: Alignment.bottomCenter,
+            colors: [Color(0xB8000000), Colors.transparent, Colors.transparent, Color(0xB8000000)],
+            stops: [0, .19, .72, 1])))))),
       if (!widget.item.isAudio)
         Positioned.fill(child: VideoPlaybackArtwork(
           image: _entryArtwork,

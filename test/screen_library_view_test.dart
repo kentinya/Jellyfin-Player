@@ -170,6 +170,10 @@ void main() {
       expect(episodeShelfDetail(resume), '第 1 季 · 第 1 集 · 剩 18 分钟');
       expect(episodeShelfDetail(next), '第 2 季 · 第 3 集');
       expect(groupRecentEpisodes([duplicate, resume, next]), [duplicate, next]);
+      final home =
+          buildHomeWatchShelves([resume, duplicate], [duplicate, next]);
+      expect(home.resume, [resume]);
+      expect(home.next, [next]);
     },
   );
 
@@ -200,11 +204,14 @@ void main() {
         isTrue,
       );
       await tester.scrollUntilVisible(
-        find.text('最近入库 · 4K 电影'),
+        find.byKey(const ValueKey('desktop-shelf-title-4K 电影')),
         200,
         scrollable: find.byType(Scrollable).first,
       );
-      final movies = find.text('查看全部').first;
+      final movies = find.descendant(
+        of: find.byKey(const ValueKey('desktop-shelf-title-4K 电影')),
+        matching: find.text('查看全部'),
+      );
       await tester.ensureVisible(movies);
       await tester.tap(movies);
       expect(tab, 'movies-1');
@@ -228,12 +235,12 @@ void main() {
           request.url.queryParameters['ParentId'] == libraries.first.id
               ? movies.future
               : defaultResponse(request);
-      await tester.binding.setSurfaceSize(const Size(1000, 1100));
+      await tester.binding.setSurfaceSize(const Size(1000, 1600));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(screen(0));
       await tester.pumpAndSettle();
 
-      final shows = find.text('最近入库 · 日剧');
+      final shows = find.byKey(const ValueKey('desktop-shelf-title-日剧'));
       expect(shows, findsOneWidget);
       final before = tester.getTopLeft(shows);
       movies.complete(page([older, newer]));
@@ -350,16 +357,16 @@ void main() {
       );
       expect(played, resume);
       await tester.pump(const Duration(seconds: 10));
-      expect(
-        find.descendant(of: banner, matching: find.text('1 / 5')),
-        findsOneWidget,
+      final pages = find.byKey(const ValueKey('featured-carousel'));
+      double? page() => tester.widget<PageView>(pages).controller!.page;
+      expect(page(), 0);
+      await tester.dragFrom(
+        tester.getTopLeft(pages) + const Offset(600, 90),
+        const Offset(-560, 0),
+        kind: PointerDeviceKind.mouse,
       );
-      await tester.tap(find.byTooltip('下一张海报'));
       await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: banner, matching: find.text('2 / 5')),
-        findsOneWidget,
-      );
+      expect(page(), 1);
       await tester.tap(
         find.descendant(of: banner, matching: find.text('查看详情')),
       );
@@ -458,7 +465,15 @@ void main() {
         : original(r);
     await tester.pumpWidget(screen(0, resumed: [], upNext: []));
     await tester.pumpAndSettle();
-    expect(find.text('加载失败，重试'), findsOneWidget);
-    expect(find.text('最近入库 · 日剧'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('加载失败，重试'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('desktop-shelf-title-日剧')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
   });
 }

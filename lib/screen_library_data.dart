@@ -24,6 +24,44 @@ List<JellyfinItem> buildSeriesWatchShelf(
   ];
 }
 
+/// Home shows unfinished items and recommendations on separate shelves.
+({List<JellyfinItem> resume, List<JellyfinItem> next}) buildHomeWatchShelves(
+    Iterable<JellyfinItem> resume, Iterable<JellyfinItem> next) {
+  final resumed = resume
+      .where((item) =>
+          item.playable && !item.isAudio && !item.played && item.hasResume)
+      .toList();
+  final seen = <String>{};
+  final watching = [
+    for (final item in resumed)
+      if (seen.add(_seriesKey(item))) item,
+  ];
+  return (
+    resume: watching,
+    next: [
+      for (final item in next)
+        if (item.type == 'Episode' &&
+            !item.played &&
+            seen.add(_seriesKey(item)))
+          item,
+    ],
+  );
+}
+
+Future<List<JellyfinItem>> fetchRecentShelf(
+    JellyfinApi api, JellyfinLibrary library) async {
+  final page = await api.fetchVideoLibraryPage(
+    kind: library.recentKind,
+    parentId: library.id,
+    order: VideoLibraryOrder.added,
+    limit: library.isSeries ? 60 : 12,
+    count: false,
+  );
+  return library.isSeries
+      ? groupRecentEpisodes(page.items).take(12).toList()
+      : page.items;
+}
+
 /// Group new episodes without using a series/season creation timestamp.
 /// Groups follow the newest episode in the actual server-added result order.
 List<JellyfinItem> groupRecentEpisodes(Iterable<JellyfinItem> episodes) {

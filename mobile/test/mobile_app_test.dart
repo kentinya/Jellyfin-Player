@@ -11,6 +11,13 @@ import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
 const _movie = JellyfinItem(id: 'm', name: 'Movie sample', type: 'Movie');
+const _resumedMovie = JellyfinItem(
+  id: 'm',
+  name: 'Movie sample',
+  type: 'Movie',
+  playbackPositionTicks: 300000000,
+  runTimeTicks: 1800000000,
+);
 const _series = JellyfinItem(id: 's', name: 'Series sample', type: 'Series');
 const _episode = JellyfinItem(
     id: 'e',
@@ -24,6 +31,17 @@ class _Api extends JellyfinApi {
 
   final bool secondMovieLibrary;
   final videoParents = <String?>[];
+  final recentParents = <String?>[];
+
+  List<JellyfinItem> get featuredMovies => [_movie];
+
+  @override
+  Future<List<JellyfinItem>> fetchNextUp({
+    String? seriesId,
+    String? parentId,
+    int limit = 24,
+  }) async =>
+      [];
 
   @override
   Future<List<JellyfinLibrary>> fetchLibraries() async => [
@@ -47,22 +65,16 @@ class _Api extends JellyfinApi {
     String? genreId,
     bool count = true,
   }) async {
-    videoParents.add(parentId);
-    return SearchPage(
-        items: parentId == 'shows' ? [_series] : [_movie], total: 1);
+    (count ? videoParents : recentParents).add(parentId);
+    final items =
+        parentId == 'shows' ? (count ? [_series] : [_episode]) : featuredMovies;
+    return SearchPage(items: items, total: items.length);
   }
 
   @override
-  Future<List<JellyfinItem>> fetchResume({int limit = 24, String? parentId}) async => [_movie];
-
-  @override
-  Future<List<JellyfinItem>> fetchItems({
-    String types = 'Movie,Series,MusicAlbum',
-    int limit = 60,
-    String? search,
-    String? parentId,
-  }) async =>
-      types == 'Series' ? [_series] : [_movie];
+  Future<List<JellyfinItem>> fetchResume(
+          {int limit = 24, String? parentId}) async =>
+      [_resumedMovie];
 
   @override
   Future<List<JellyfinItem>> fetchSeriesEpisodes(String seriesId) async =>
@@ -73,7 +85,8 @@ class _ResumeApi extends _Api {
   int reads = 0;
   bool synchronized = false;
   @override
-  Future<List<JellyfinItem>> fetchResume({int limit = 24, String? parentId}) async {
+  Future<List<JellyfinItem>> fetchResume(
+      {int limit = 24, String? parentId}) async {
     reads++;
     return [
       JellyfinItem(
@@ -89,13 +102,7 @@ class _ResumeApi extends _Api {
 
 class _ApiWithFeatured extends _Api {
   @override
-  Future<List<JellyfinItem>> fetchItems({
-    String types = 'Movie,Series,MusicAlbum',
-    int limit = 60,
-    String? search,
-    String? parentId,
-  }) async =>
-      const [
+  List<JellyfinItem> get featuredMovies => const [
         _movie,
         JellyfinItem(id: 'm2', name: 'Another movie', type: 'Movie'),
       ];
@@ -114,6 +121,13 @@ class _Sessions implements SessionStore {
 
   @override
   Future<void> clear() async {}
+}
+
+Future<void> _pickLibrary(WidgetTester tester, String id) async {
+  await tester.tap(find.byKey(const ValueKey('mobile-library-more')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(ValueKey('mobile-library-more-$id')));
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -144,7 +158,7 @@ void main() {
     await tester.pumpWidget(MobileApp(api: _Api(), sessions: _Sessions()));
     await tester.pumpAndSettle();
     Future<void> cacheMenu() async {
-      await tester.tap(find.byTooltip('更多操作'));
+      await tester.tap(find.byTooltip('设置'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('视频缓存'));
       await tester.pumpAndSettle();
@@ -179,9 +193,14 @@ void main() {
         playbackBuilder: (_, item) =>
             Scaffold(body: Text('Playing ${item.id}'))));
     await tester.pumpAndSettle();
-    expect(find.byType(NavigationBar), findsOneWidget);
-    expect(find.byType(NavigationRail), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('mobile-item-m')));
+    final dock = find.byKey(const ValueKey('mobile-cinema-dock-phone'));
+    expect(dock, findsOneWidget);
+    expect(find.text('记录'), findsNothing);
+    expect(find.descendant(of: dock, matching: find.byType(InkWell)),
+        findsNWidgets(4));
+    final resume = find.byKey(const ValueKey('mobile-item-m')).first;
+    await tester.ensureVisible(resume);
+    await tester.tap(resume);
     await tester.pumpAndSettle();
     expect(find.text('Playing m'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -199,8 +218,7 @@ void main() {
       playbackBuilder: (_, item) => Scaffold(body: Text('Playing ${item.id}')),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('电影').last);
-    await tester.pumpAndSettle();
+    await _pickLibrary(tester, 'movies');
     await tester.tap(find.byKey(const ValueKey('mobile-item-m')).first);
     await tester.pumpAndSettle();
     expect(find.text('HDR10 试播'), findsNothing);
@@ -212,35 +230,22 @@ void main() {
     expect(find.text('Playing m'), findsOneWidget);
   });
 
-  for (final multiple in [false, true]) {
-    testWidgets('home movie shortcut honors actual library scope ($multiple)',
-        (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(390, 900);
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final api = _Api(secondMovieLibrary: multiple);
-      await tester.pumpWidget(MobileApp(api: api, sessions: _Sessions()));
-      await tester.pumpAndSettle();
+  testWidgets('home collection card goes to the exact library', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 900);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _Api(secondMovieLibrary: true);
+    await tester.pumpWidget(MobileApp(api: api, sessions: _Sessions()));
+    await tester.pumpAndSettle();
 
-      final action = find.text(multiple ? '选择电影库' : '查看全部');
-      await tester.ensureVisible(action);
-      await tester.tap(action);
-      await tester.pumpAndSettle();
-      if (multiple) {
-        expect(api.videoParents, isEmpty);
-        expect(find.byKey(const ValueKey('mobile-library-more-movies')),
-            findsOneWidget);
-        expect(find.byKey(const ValueKey('mobile-library-more-shows')),
-            findsNothing);
-        await tester
-            .tap(find.byKey(const ValueKey('mobile-library-more-children')));
-        await tester.pumpAndSettle();
-      }
-      expect(api.videoParents.toSet(), {multiple ? 'children' : 'movies'});
-      expect(tester.takeException(), isNull);
-    });
-  }
+    final card = find.byKey(const ValueKey('home-library-movies'));
+    await tester.ensureVisible(card);
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(api.videoParents, ['movies']);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('home banner is manual, supports compact phones and can play',
       (tester) async {
@@ -254,13 +259,18 @@ void main() {
       playbackBuilder: (_, item) => Scaffold(body: Text('Playing ${item.id}')),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('1 / 2'), findsOneWidget);
+    final pages = find.byKey(const ValueKey('featured-carousel'));
+    double? page() => tester.widget<PageView>(pages).controller!.page;
+    expect(page(), 0);
     await tester.pump(const Duration(seconds: 8));
-    expect(find.text('1 / 2'), findsOneWidget);
-    await tester.tap(find.byTooltip('下一张'));
+    expect(page(), 0);
+    await tester.dragFrom(
+      tester.getTopLeft(pages) + const Offset(270, 85),
+      const Offset(-230, 0),
+    );
     await tester.pumpAndSettle();
-    expect(find.text('2 / 2'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('mobile-hero-play')));
+    expect(page(), 1);
+    await tester.tap(find.byKey(const ValueKey('featured-play')));
     await tester.pumpAndSettle();
     expect(find.text('Playing m2'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -291,7 +301,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(find.text('剩 10 分钟'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('mobile-item-m')));
+      await tester.tap(find.byKey(const ValueKey('mobile-item-m')).first);
       await tester.pumpAndSettle();
       if (slow) {
         await tester.binding.handlePopRoute();
@@ -322,6 +332,35 @@ void main() {
     });
   }
 
+  testWidgets('tablet home stays full width in portrait and landscape',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1024);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MobileApp(
+      api: _ApiWithFeatured(),
+      sessions: _Sessions(),
+    ));
+    await tester.pumpAndSettle();
+    final dock = find.byKey(const ValueKey('mobile-cinema-dock-tablet'));
+    final pages = find.byKey(const ValueKey('featured-carousel'));
+    expect(dock, findsOneWidget);
+    expect(tester.getSize(pages).width, 800);
+    await tester.dragFrom(
+      tester.getTopLeft(pages) + const Offset(660, 120),
+      const Offset(-510, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<PageView>(pages).controller!.page, 1);
+    tester.view.physicalSize = const Size(1024, 800);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(pages).width, 1024);
+    expect(tester.widget<PageView>(pages).controller!.page, 1);
+    expect(dock, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('tablet keeps the catalog and series detail visible together',
       (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -334,10 +373,11 @@ void main() {
       playbackBuilder: (_, item) => Scaffold(body: Text('Playing ${item.id}')),
     ));
     await tester.pumpAndSettle();
-    expect(find.byType(NavigationRail), findsOneWidget);
-    expect(find.byType(NavigationBar), findsNothing);
-    await tester.tap(find.text('电视剧'));
-    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mobile-cinema-dock-tablet')),
+        findsOneWidget);
+    expect(find.byType(NavigationRail), findsNothing);
+    expect(find.text('记录'), findsNothing);
+    await _pickLibrary(tester, 'shows');
     await tester.tap(find.byKey(const ValueKey('mobile-item-s')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('mobile-item-s')), findsOneWidget);

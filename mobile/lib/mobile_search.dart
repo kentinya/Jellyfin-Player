@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_browse.dart';
+import 'package:jellyfin_universal_player/cinema_palette.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 import 'mobile_home.dart';
@@ -10,13 +12,11 @@ class MobileSearchPage extends StatefulWidget {
     super.key,
     required this.api,
     required this.details,
-    required this.splitWidth,
     this.library,
   });
 
   final JellyfinApi api;
   final Widget Function(JellyfinItem) details;
-  final double splitWidth;
   final JellyfinLibrary? library;
 
   @override
@@ -133,7 +133,9 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
+        backgroundColor: CinemaPalette.libraryCanvas,
         appBar: AppBar(
+          backgroundColor: CinemaPalette.librarySidebar,
           title: TextField(
             autofocus: true,
             controller: _input,
@@ -163,7 +165,9 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
         body: SafeArea(
           top: false,
           child: LayoutBuilder(builder: (context, size) {
-            final split = size.maxWidth >= widget.splitWidth;
+            final split = CinemaBrowseLayout.androidUsesDetailPane(
+              Size(size.maxWidth, MediaQuery.sizeOf(context).height),
+            );
             final results = _results(split);
             if (!split) return results;
             return Row(children: [

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 
+import 'cinema_browse.dart';
 import 'cinema_palette.dart';
 import 'jellyfin_api.dart';
 import 'home_featured_banner.dart';
@@ -40,6 +41,7 @@ class ScreenLibraryView extends StatefulWidget {
     required this.onPlay,
     required this.onNavigate,
     this.warning,
+    this.onBrowseLibraries,
     this.heroHeaderInset = 0,
   });
 
@@ -52,6 +54,7 @@ class ScreenLibraryView extends StatefulWidget {
   final ValueChanged<JellyfinItem> onOpen, onPlay;
   final ValueChanged<String> onNavigate;
   final String? warning;
+  final VoidCallback? onBrowseLibraries;
   final double heroHeaderInset;
 
   @override
@@ -144,19 +147,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   }
 
   Future<List<JellyfinItem>> _recent(JellyfinLibrary library) =>
-      _homeCache.recent(library, () async {
-        final kind = library.recentKind;
-        final page = await widget.api.fetchVideoLibraryPage(
-          kind: kind,
-          parentId: library.id,
-          order: VideoLibraryOrder.added,
-          limit: library.isSeries ? 60 : 12,
-          count: false,
-        );
-        return library.isSeries
-            ? groupRecentEpisodes(page.items).take(12).toList()
-            : page.items;
-      });
+      _homeCache.recent(library, () => fetchRecentShelf(widget.api, library));
 
   Future<void> _loadGenres() async {
     final library = widget.selectedLibrary;
@@ -232,11 +223,9 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
 
   @override
   Widget build(BuildContext context) {
-    final watching = buildSeriesWatchShelf(widget.resume, widget.upNext);
-    final resumedMovies = widget.resume
-        .where((item) => item.type == 'Movie' && !item.played)
-        .toList();
-    final continueWatching = [...resumedMovies, ...watching].take(12).toList();
+    final watching = buildHomeWatchShelves(widget.resume, widget.upNext);
+    final continueWatching = watching.resume.take(12).toList();
+    final upNext = watching.next.take(12).toList();
 
     final library = widget.selectedLibrary;
     final videoLibraries = _videoLibraries;
@@ -248,7 +237,8 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
       ),
       slivers: [
         if (library == null) ...[
-          _featuredBanner(continueWatching.firstOrNull, videoLibraries),
+          _featuredBanner(continueWatching.firstOrNull ?? upNext.firstOrNull,
+              videoLibraries),
           if (widget.libraries.isEmpty) _block(const _Empty('当前账号没有可见的媒体库')),
           if (widget.warning != null)
             _block(
@@ -259,6 +249,26 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
             ),
           if (continueWatching.isNotEmpty)
             _row('继续观看', continueWatching, wide: true, canPlay: true),
+          if (upNext.isNotEmpty)
+            _row('接下来观看', upNext, wide: true, canPlay: true),
+          if (widget.libraries.isNotEmpty)
+            SliverToBoxAdapter(
+              child: CinemaLibraryShelf(
+                layout: CinemaBrowseLayout.desktop,
+                libraries: widget.libraries,
+                onOpen: (library) => widget.onNavigate(library.id),
+                onAll: widget.onBrowseLibraries ??
+                    () => widget.onNavigate(widget.libraries.first.id),
+                artwork: (library, width) => Image.network(
+                  widget.api.imageUrl(library.id, width: width).toString(),
+                  headers: widget.api.mediaHeaders,
+                  fit: BoxFit.cover,
+                  excludeFromSemantics: true,
+                  errorBuilder: (_, __, ___) =>
+                      cinemaLibraryPlaceholder(library),
+                ),
+              ),
+            ),
           SliverList.builder(
             itemCount: videoLibraries.length,
             itemBuilder: (context, index) =>
@@ -471,7 +481,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
       ];
 
   Widget _recentShelf(JellyfinLibrary library) {
-    final title = '最近入库 · ${library.name}';
+    final title = library.name;
     void open() => widget.onNavigate(library.id);
     return FutureBuilder<List<JellyfinItem>>(
       future: _recent(library),
@@ -483,7 +493,6 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
             title,
             loading ? null : snapshot.data,
             onAll: open,
-            wide: library.isSeries,
             newEpisodes: library.isSeries,
           );
         }
@@ -492,7 +501,10 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _ShelfTitle(title, onAll: open),
+              CinemaShelfHeading(title,
+                  key: ValueKey('desktop-shelf-title-$title'),
+                  layout: CinemaBrowseLayout.desktop,
+                  onMore: open),
               if (snapshot.hasError)
                 TextButton.icon(
                   onPressed: () =>
@@ -532,16 +544,16 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _ShelfTitle(title, onAll: onAll),
+            CinemaShelfHeading(title,
+                key: ValueKey('desktop-shelf-title-$title'),
+                layout: CinemaBrowseLayout.desktop,
+                count: canPlay ? items?.length : null,
+                onMore: onAll),
             const SizedBox(height: 12),
             LayoutBuilder(
               builder: (context, size) {
-                final width = wide
-                    ? (size.maxWidth * .45)
-                        .clamp(148.0,
-                            widget.selectedLibrary == null ? 218.0 : 288.0)
-                        .toDouble()
-                    : 122.0;
+                final width = CinemaBrowseLayout.desktop
+                    .cardWidth(size.maxWidth + 2 * _left, wide: wide);
                 final pixelRatio = MediaQuery.devicePixelRatioOf(context);
                 // Reuse nearby thumbnail sizes when the window is resized.
                 final imageWidth = (width * pixelRatio / 64).ceil() * 64;
@@ -561,20 +573,23 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                 }
                 return SizedBox(
                   height: height,
-                  child: ListView.separated(
-                    key: PageStorageKey(
-                        'shelf-${widget.selectedLibrary?.id ?? 'home'}-$title'),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: items.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 14),
-                    itemBuilder: (_, index) => SizedBox(
-                      width: width,
-                      child: _tile(
-                        items[index],
-                        wide: wide,
-                        imageWidth: imageWidth,
-                        canPlay: canPlay,
-                        newEpisode: newEpisodes,
+                  child: ScrollConfiguration(
+                    behavior: cinemaHorizontalScroll(context),
+                    child: ListView.separated(
+                      key: PageStorageKey(
+                          'shelf-${widget.selectedLibrary?.id ?? 'home'}-$title'),
+                      scrollDirection: Axis.horizontal,
+                      itemCount: items.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 14),
+                      itemBuilder: (_, index) => SizedBox(
+                        width: width,
+                        child: _tile(
+                          items[index],
+                          wide: wide,
+                          imageWidth: imageWidth,
+                          canPlay: canPlay,
+                          newEpisode: newEpisodes,
+                        ),
                       ),
                     ),
                   ),
@@ -711,9 +726,8 @@ class _HomeScrollPhysics extends ClampingScrollPhysics {
 }
 
 class _ShelfTitle extends StatelessWidget {
-  const _ShelfTitle(this.title, {this.onAll, this.detail});
+  const _ShelfTitle(this.title, {this.detail});
   final String title;
-  final VoidCallback? onAll;
   final String? detail;
   @override
   Widget build(BuildContext context) => Row(
@@ -726,8 +740,6 @@ class _ShelfTitle extends StatelessWidget {
           ),
           if (detail != null)
             Text(detail!, style: const TextStyle(color: CinemaPalette.muted)),
-          if (onAll != null)
-            TextButton(onPressed: onAll, child: const Text('查看全部')),
         ],
       );
 }
@@ -793,7 +805,7 @@ class _ShelfTile extends StatelessWidget {
           children: [
             Expanded(
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(12),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -807,6 +819,19 @@ class _ShelfTile extends StatelessWidget {
                       )
                     else
                       _poster(),
+                    if (item.played)
+                      const Positioned(
+                        right: 7,
+                        top: 7,
+                        child: CinemaArtBadge('✓', color: Color(0xDD28744D)),
+                      ),
+                    if (item.communityRating case final rating?
+                        when onPlay == null)
+                      Positioned(
+                        right: 7,
+                        bottom: 7,
+                        child: CinemaArtBadge(rating.toStringAsFixed(1)),
+                      ),
                     if (onPlay != null)
                       Positioned(
                         right: 8,
@@ -860,7 +885,9 @@ class _ShelfTile extends StatelessWidget {
     );
   }
 
-  Widget _poster() => _image(api.imageUrl(item.id, width: imageWidth ?? 450),
+  Widget _poster() => _image(
+      api.imageUrl(item.seriesId?.isNotEmpty == true ? item.seriesId! : item.id,
+          width: imageWidth ?? 450),
       fallback: _missing);
 
   Widget _image(Uri url, {required Widget Function() fallback}) =>

@@ -1,16 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_browse.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 import 'mobile_home.dart';
-
-IconData mobileLibraryIcon(JellyfinLibrary library) {
-  if (library.isMusic) return Icons.library_music_outlined;
-  if (library.isSeries) return Icons.live_tv_rounded;
-  if (library.isMovies) return Icons.movie_outlined;
-  return Icons.video_library_outlined;
-}
 
 /// A page of media scoped to the real Jellyfin library ID, not the media type.
 class MobileCatalog extends StatefulWidget {
@@ -19,11 +13,13 @@ class MobileCatalog extends StatefulWidget {
     required this.api,
     required this.library,
     required this.onOpen,
+    this.layout = CinemaBrowseLayout.phone,
   });
 
   final JellyfinApi api;
   final JellyfinLibrary library;
   final ValueChanged<JellyfinItem> onOpen;
+  final CinemaBrowseLayout layout;
 
   @override
   State<MobileCatalog> createState() => _MobileCatalogState();
@@ -195,10 +191,11 @@ class _MobileCatalogState extends State<MobileCatalog> {
   Widget build(BuildContext context) => CustomScrollView(slivers: [
         if (widget.library.isMovies) _movieControls(),
         SliverPadding(
-          padding: const EdgeInsets.all(14),
+          padding: EdgeInsets.all(widget.layout.inset),
           sliver: SliverGrid.builder(
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 185,
+            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent:
+                  widget.layout == CinemaBrowseLayout.tablet ? 175 : 135,
               childAspectRatio: .63,
               mainAxisSpacing: 14,
               crossAxisSpacing: 12,

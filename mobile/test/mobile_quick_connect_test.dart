@@ -79,7 +79,8 @@ void main() {
     expect(sessions.saved, isNull);
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
-    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('mobile-cinema-dock-phone')), findsOneWidget);
     expect(sessions.saved?.username, '已授权用户');
     expect(sessions.saved?.serverUrl, 'https://example.test/jf');
     expect(sessions.saved?.token, 'test-token');

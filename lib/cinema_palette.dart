@@ -6,8 +6,8 @@ abstract final class CinemaPalette {
   static const panel = Color(0xFF191B21);
   static const accent = Color(0xFFA9A0FF);
   static const line = Color(0xFF292C34);
-  static const libraryCanvas = Color(0xFF111317);
-  static const librarySidebar = Color(0xFF191C22);
+  static const libraryCanvas = Color(0xFF29323B);
+  static const librarySidebar = Color(0xFF222A32);
   static const librarySelection = Color(0xFF242E3D);
   static const libraryAccent = Color(0xFFA8CDFF);
   static const muted = Color(0xFFA0A3AD);

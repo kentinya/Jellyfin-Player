@@ -1,4 +1,7 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_player_panel.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_chrome.dart';
@@ -7,12 +10,14 @@ import 'package:jellyfin_cinema_mobile/mobile_video_status.dart';
 import 'package:media_kit/media_kit.dart';
 
 class _Engine extends PlatformPlayer {
-  _Engine() : super(configuration: const PlayerConfiguration()) {
-    state = const PlayerState(
+  _Engine({String caption = '', double? aspect})
+      : super(configuration: const PlayerConfiguration()) {
+    state = PlayerState(
       playing: true,
-      position: Duration(minutes: 2),
-      duration: Duration(minutes: 40),
-      videoParams: VideoParams(dw: 1920, dh: 1080),
+      position: const Duration(minutes: 2),
+      duration: const Duration(minutes: 40),
+      videoParams: VideoParams(dw: 1920, dh: 1080, aspect: aspect),
+      subtitle: [caption, ''],
     );
   }
   final seeks = <Duration>[];
@@ -35,10 +40,16 @@ void viewport(WidgetTester t, Size size) {
 }
 
 Widget chrome(Player player,
-        {bool fullscreen = false, bool small = false, VoidCallback? enter,
-         Widget? status, Widget? decoder}) =>
+        {bool fullscreen = false,
+        bool small = false,
+        VoidCallback? enter,
+        Widget? status,
+        Widget? decoder,
+        Color? videoBackground,
+        ValueNotifier<String>? secondary}) =>
     MaterialApp(
       home: Scaffold(
+        backgroundColor: videoBackground,
         body: MobileVideoChrome(
           player: player,
           title: '海边车站',
@@ -47,6 +58,7 @@ Widget chrome(Player player,
           fullscreen: fullscreen,
           pictureInPicture: small,
           playbackStatus: status,
+          secondaryText: secondary,
           decoderPicker: decoder,
           enterPictureInPicture: enter,
           back: () {},
@@ -70,8 +82,8 @@ void main() {
     viewport(t, const Size(844, 390));
     final engine = _Engine();
     final player = Player(platformPlayer: engine);
-    const control = SizedBox(width: 90, height: 36,
-        key: ValueKey('test-header-decoder'));
+    const control =
+        SizedBox(width: 90, height: 36, key: ValueKey('test-header-decoder'));
     final finder = find.byKey(const ValueKey('test-header-decoder'));
     await t.pumpWidget(chrome(player, fullscreen: true, decoder: control));
     final name = t.getCenter(find.byKey(title));
@@ -157,15 +169,106 @@ void main() {
     await engine.dispose();
   });
 
-  testWidgets('tablet reconnect status replaces middle controls, not the seek bar',
+  for (final size in [const Size(844, 390), const Size(1280, 800)]) {
+    testWidgets('captions remain white and clear the seek panel at $size',
+        (t) async {
+      viewport(t, size);
+      final engine = _Engine(caption: 'Primary caption');
+      final secondary = ValueNotifier('Secondary caption');
+      addTearDown(secondary.dispose);
+      await t.pumpWidget(chrome(Player(platformPlayer: engine),
+          fullscreen: true, secondary: secondary));
+
+      final main = find.byKey(const ValueKey('mobile-primary-cue'));
+      final sub = find.byKey(const ValueKey('mobile-secondary-cue'));
+      for (final caption in [main, sub]) {
+        final text = t.widget<Text>(caption);
+        expect(text.style?.color, Colors.white);
+        final edge = t
+            .widgetList<Text>(find.text(text.data!))
+            .map((widget) => widget.style?.foreground)
+            .whereType<Paint>()
+            .single;
+        expect(edge.color, Colors.black);
+        expect(edge.style, PaintingStyle.stroke);
+      }
+
+      final raised = t.getRect(main);
+      expect(raised.bottom, lessThan(t.getTopLeft(find.byKey(timeline)).dy));
+      await t.pump(const Duration(seconds: 4));
+      await t.pump(const Duration(milliseconds: 200));
+      expect(t.getRect(main).bottom, greaterThan(raised.bottom));
+      expect(t.widget<Text>(main).style?.color, Colors.white);
+      await t.pumpWidget(const SizedBox.shrink());
+      await engine.dispose();
+    });
+  }
+
+  for (final size in [const Size(1280, 800), const Size(800, 1280)]) {
+    testWidgets('letterboxed tablet dialogue stays inside the picture at $size',
+        (t) async {
+      viewport(t, size);
+      final engine = _Engine(caption: 'Primary caption', aspect: 2.4);
+      await t
+          .pumpWidget(chrome(Player(platformPlayer: engine), fullscreen: true));
+
+      final pictureHeight = size.width / 2.4;
+      final pictureBottom = (size.height + pictureHeight) / 2;
+      final caption = find.byKey(const ValueKey('mobile-primary-cue'));
+      expect(t.getRect(caption).bottom, lessThan(pictureBottom));
+      await t.pump(const Duration(seconds: 4));
+      await t.pump(const Duration(milliseconds: 200));
+      expect(t.getRect(caption).bottom,
+          closeTo(pictureBottom - pictureHeight * .05, 1));
+      await t.pumpWidget(const SizedBox.shrink());
+      await engine.dispose();
+    });
+  }
+
+  testWidgets(
+      'visible controls do not shade the underlying video or native cues',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine();
+    const backdrop = Color(0xFFE4C08A);
+    const capture = ValueKey('caption-paint-probe');
+    await t.pumpWidget(RepaintBoundary(
+      key: capture,
+      child: chrome(Player(platformPlayer: engine),
+          fullscreen: true, videoBackground: backdrop),
+    ));
+    expect(find.byKey(timeline).hitTestable(), findsOneWidget);
+    final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(capture));
+    await t.runAsync(() async {
+      final image = boundary.toImageSync();
+      try {
+        final rgba =
+            (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+        // Sample the former bottom shade away from the control card.
+        final offset = (350 * image.width + 10) * 4;
+        expect(rgba.getUint32(offset), 0xE4C08AFF);
+      } finally {
+        image.dispose();
+      }
+    });
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  testWidgets(
+      'tablet reconnect status replaces middle controls, not the seek bar',
       (t) async {
     viewport(t, const Size(1280, 800));
     final engine = _Engine();
     final player = Player(platformPlayer: engine);
     await t.pumpWidget(chrome(player,
         status: const MobileVideoStatus(
-          error: null, loading: true, hasSource: true,
-          recovering: false, reconnecting: true, connectionTakingLong: false,
+          error: null,
+          loading: true,
+          hasSource: true,
+          recovering: false,
+          reconnecting: true,
+          connectionTakingLong: false,
         )));
     final message = find.text('连接恢复中…');
     expect(message, findsOneWidget);
@@ -173,7 +276,8 @@ void main() {
     expect(find.byTooltip('暂停'), findsNothing);
     expect(find.byKey(timeline).hitTestable(), findsOneWidget);
     expect(find.byTooltip('返回').hitTestable(), findsOneWidget);
-    expect(t.getRect(message).bottom, lessThan(t.getRect(find.byKey(timeline)).top));
+    expect(t.getRect(message).bottom,
+        lessThan(t.getRect(find.byKey(timeline)).top));
     await t.pumpWidget(chrome(player));
     expect(message, findsNothing);
     expect(find.byTooltip('暂停'), findsOneWidget);
@@ -182,20 +286,25 @@ void main() {
   });
 
   for (final screen in [const Size(1280, 800), const Size(800, 1280)]) {
-    testWidgets('tablet playback settings and rate stay above the tapped control at $screen',
+    testWidgets(
+        'tablet playback settings and rate stay above the tapped control at $screen',
         (t) async {
       viewport(t, screen);
-      await t.pumpWidget(MaterialApp(home: Scaffold(
+      await t.pumpWidget(MaterialApp(
+          home: Scaffold(
         body: Stack(children: [
-          Positioned(right: 170, bottom: 20, child: MobileVideoOptionsButton(
-            readRate: () => 1,
-            setRate: (_) async {},
-            readChapters: () async => [],
-            readDiagnostics: () async => {},
-            currentPosition: () => Duration.zero,
-            readSegment: () => null,
-            seekTo: (_) async {},
-          )),
+          Positioned(
+              right: 170,
+              bottom: 20,
+              child: MobileVideoOptionsButton(
+                readRate: () => 1,
+                setRate: (_) async {},
+                readChapters: () async => [],
+                readDiagnostics: () async => {},
+                currentPosition: () => Duration.zero,
+                readSegment: () => null,
+                seekTo: (_) async {},
+              )),
         ]),
       )));
       final gear = find.byTooltip('播放设置');
@@ -208,6 +317,7 @@ void main() {
         expect(bounds.right - trigger.right, closeTo(8, 6));
         expect(bounds.contains(trigger.center), isFalse);
       }
+
       expectAnchored();
       await t.tap(find.text('播放速度'));
       await t.pumpAndSettle();

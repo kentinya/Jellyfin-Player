@@ -40,6 +40,13 @@ Map<String, Object?> _view(String id, String name, String collectionType) => {
 Map<String, Object?> _movie(String id, String name) =>
     {'Id': id, 'Name': name, 'Type': 'Movie'};
 
+Future<void> _pickLibrary(WidgetTester tester, String id) async {
+  await tester.tap(find.byKey(const ValueKey('mobile-library-more')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(ValueKey('mobile-library-more-$id')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('generic Jellyfin Video appears in a video library and can open',
       (tester) async {
@@ -50,15 +57,25 @@ void main() {
       }
       if (request.url.path == '/jf/Items/sdr-clip/PlaybackInfo') {
         expect(request.method, 'GET');
-        return http.Response(jsonEncode({
-          'MediaSources': [{
-            'Id': 'original',
-            'Container': 'mp4',
-            'MediaStreams': [{
-              'Type': 'Video', 'Codec': 'h264', 'Width': 480, 'Height': 480,
-            }],
-          }],
-        }), 200, headers: {'content-type': 'application/json'});
+        return http.Response(
+            jsonEncode({
+              'MediaSources': [
+                {
+                  'Id': 'original',
+                  'Container': 'mp4',
+                  'MediaStreams': [
+                    {
+                      'Type': 'Video',
+                      'Codec': 'h264',
+                      'Width': 480,
+                      'Height': 480,
+                    }
+                  ],
+                }
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json'});
       }
       if (query['ParentId'] == 'samples' && query.containsKey('StartIndex')) {
         expect(query['IncludeItemTypes']!.split(','), contains('Video'));
@@ -78,8 +95,7 @@ void main() {
       playbackBuilder: (_, item) => Scaffold(body: Text('打开 ${item.type}')),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('mobile-library-samples')));
-    await tester.pumpAndSettle();
+    await _pickLibrary(tester, 'samples');
     await tester.tap(find.byKey(const ValueKey('mobile-item-sdr-clip')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('媒体规格'));
@@ -114,7 +130,9 @@ void main() {
       final parent = query['ParentId'];
       if (parent == null) return _page([]);
       expect(query['Recursive'], 'true');
-      requests.add((parent, query['StartIndex']));
+      if (query['EnableTotalRecordCount'] != 'false') {
+        requests.add((parent, query['StartIndex']));
+      }
       switch (parent) {
         case 'hdr':
           return query['StartIndex'] == '0'
@@ -135,8 +153,7 @@ void main() {
     await tester.pumpWidget(MobileApp(api: api, sessions: _Session()));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const ValueKey('mobile-library-hdr')));
-    await tester.pumpAndSettle();
+    await _pickLibrary(tester, 'hdr');
     expect(find.text('HDR first'), findsOneWidget);
     expect(find.text('Family film'), findsNothing);
     await tester.tap(find.text('加载更多'));
@@ -144,8 +161,7 @@ void main() {
     expect(find.text('HDR second'), findsOneWidget);
     expect(requests, [('hdr', '0'), ('hdr', '1')]);
 
-    await tester.tap(find.byKey(const ValueKey('mobile-library-kids')));
-    await tester.pumpAndSettle();
+    await _pickLibrary(tester, 'kids');
     expect(find.text('Family film'), findsOneWidget);
     expect(find.text('HDR second'), findsNothing);
 
@@ -183,8 +199,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(MobileApp(api: api, sessions: _Session()));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('mobile-library-hdr')));
-    await tester.pumpAndSettle();
+    await _pickLibrary(tester, 'hdr');
     expect(requests.last['SortBy'], 'DateCreated,SortName');
 
     Future<void> choose(String key, String label) async {

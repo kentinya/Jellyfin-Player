@@ -54,6 +54,13 @@ http.Response _views() => _page([
       _library('flac', '无损收藏', 'music'),
     ], 4);
 
+Future<void> _pickLibrary(WidgetTester tester, String id) async {
+  await tester.tap(find.byKey(const ValueKey('desktop-library-dock')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(ValueKey('library-$id')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('home reuses shelves across library and search, until refresh',
       (tester) async {
@@ -84,7 +91,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(recentRequests, 1);
     expect(find.text('Home cover'), findsWidgets);
-    await tester.tap(find.byKey(const ValueKey('library-one')));
+    await _pickLibrary(tester, 'one');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('library-home')));
     await tester.pump();
@@ -102,7 +109,7 @@ void main() {
     expect(recentRequests, 2);
   });
 
-  testWidgets('top navigation switches movies and opens retained settings', (
+  testWidgets('desktop dock switches libraries and opens retained settings', (
     tester,
   ) async {
     final api = JellyfinApi(
@@ -137,20 +144,26 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextButton, '电影'), findsNothing);
-    expect(find.widgetWithText(TextButton, '电视剧'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('library-cinema4k')));
+    final dock = find.byKey(const ValueKey('desktop-cinema-dock'));
+    expect(find.descendant(of: dock, matching: find.byType(InkWell)),
+        findsNWidgets(4));
+    expect(find.text('记录'), findsNothing);
+    expect(tester.getBottomRight(dock).dy, 720);
+    await tester.tap(find.byTooltip('搜索'));
+    expect(tester.widget<TextField>(find.byType(TextField)).focusNode?.hasFocus,
+        isTrue);
+    await _pickLibrary(tester, 'cinema4k');
     await tester.pumpAndSettle();
     expect(find.text('Movie fixture'), findsOneWidget);
     expect(find.text('Kids fixture'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('library-kids')));
+    await _pickLibrary(tester, 'kids');
     await tester.pumpAndSettle();
     expect(find.text('Kids fixture'), findsOneWidget);
     expect(find.text('Movie fixture'), findsNothing);
 
     view.physicalSize = const Size(620, 560);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('设置与服务器'));
+    await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
     expect(find.text('播放策略'), findsNothing);
     expect(find.text('硬件解码'), findsOneWidget);
@@ -213,9 +226,7 @@ void main() {
       requests.any((r) => r.url.queryParameters['IncludeItemTypes'] == 'Audio'),
       isFalse,
     );
-    await tester.tap(find.byTooltip('更多媒体库'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('library-flac')));
+    await _pickLibrary(tester, 'flac');
     await tester.pumpAndSettle();
 
     expect(find.text('Standalone FLAC'), findsOneWidget);
@@ -250,7 +261,13 @@ void main() {
         client: MockClient((request) async {
           if (request.url.path.endsWith('/Resume')) {
             resumeRequests++;
-            return _page([_item('movie-1', 'Resume Movie', 'Movie')], 1);
+            return _page([
+              {
+                ..._item('movie-1', 'Resume Movie', 'Movie'),
+                'RunTimeTicks': 15000000000,
+                'UserData': {'PlaybackPositionTicks': 4200000000},
+              },
+            ], 1);
           }
           if (request.url.queryParameters['EnableTotalRecordCount'] ==
               'false') {
@@ -282,7 +299,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final resume = find.byTooltip('播放 Resume Movie');
+      final resume = find.byTooltip('继续播放 Resume Movie');
       await tester.tap(resume);
       await tester.pumpAndSettle();
       expect(opened?.id, 'movie-1');
@@ -333,7 +350,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('library-jdrama')));
+      await _pickLibrary(tester, 'jdrama');
       await tester.enterText(find.byType(TextField), 'series');
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();
@@ -396,7 +413,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
     expect(
-      find.byWidgetPredicate((widget) => widget is Text && widget.data == 'Same title'),
+      find.byWidgetPredicate(
+          (widget) => widget is Text && widget.data == 'Same title'),
       findsNWidgets(2),
     );
     expect(find.text('Sample.flac'), findsOneWidget);

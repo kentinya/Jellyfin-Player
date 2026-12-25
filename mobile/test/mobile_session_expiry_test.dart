@@ -83,10 +83,10 @@ void main() {
     await _launch(tester, api, store);
     expect(views, 1);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    expect(find.byTooltip('更多操作'), findsNothing);
+    expect(find.byTooltip('设置'), findsNothing);
     pending.complete(_emptyItems());
     await tester.pumpAndSettle();
-    expect(find.byTooltip('更多操作'), findsOneWidget);
+    expect(find.byTooltip('设置'), findsOneWidget);
     expect(views, 1);
   });
 
@@ -114,7 +114,7 @@ void main() {
         await tester.tap(find.text('重试自动登录'));
         await tester.pumpAndSettle();
         expect(find.text('重试自动登录'), findsNothing);
-        expect(find.byTooltip('更多操作'), findsOneWidget);
+        expect(find.byTooltip('设置'), findsOneWidget);
         expect(api.token, _session.token);
       },
     );

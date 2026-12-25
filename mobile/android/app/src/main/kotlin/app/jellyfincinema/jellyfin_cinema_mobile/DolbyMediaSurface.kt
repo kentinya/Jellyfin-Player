@@ -151,7 +151,7 @@ private class DolbyMediaSurface(
     private val primaryTextView = SubtitleView(context).apply {
         useCaptionStyle()
         setUserDefaultTextSize()
-        setBottomPaddingFraction(.04f)
+        setBottomPaddingFraction(.05f)
     }
     private val secondaryView = SubtitleView(context).apply {
         useCaptionStyle()
@@ -358,8 +358,8 @@ private class DolbyMediaSurface(
         addView(view, fill)
         addView(primaryTextView, FrameLayout.LayoutParams(fill).apply { gravity = Gravity.CENTER })
         addView(secondaryView, FrameLayout.LayoutParams(fill))
-        // Match the fitted video for text scaling. Move ordinary dialogue
-        // into the lower bar, but keep it near the picture in portrait.
+        // Size and center the dialogue layer to the fitted video so its
+        // bottom padding is measured inside the picture, not the black bar.
         val fit = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             val videoHeight = view.videoSurfaceView?.height ?: 0
             if (videoHeight > 0 && height > 0) {
@@ -368,8 +368,6 @@ private class DolbyMediaSurface(
                     params.height = videoHeight
                     primaryTextView.layoutParams = params
                 }
-                val gap = ((height - videoHeight) / 2f).coerceAtLeast(0f)
-                primaryTextView.translationY = minOf(gap, gap / 2 + .075f * videoHeight, .16f * videoHeight)
             }
         }
         addOnLayoutChangeListener(fit)

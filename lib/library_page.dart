@@ -5,6 +5,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'cinema_browse.dart';
 import 'cinema_palette.dart';
 import 'jellyfin_api.dart';
 import 'music_library_view.dart';
@@ -240,20 +241,20 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> connect() => _signIn(() async {
-    await api.login(username.text.trim(), password.text);
-    return true;
-  });
+        await api.login(username.text.trim(), password.text);
+        return true;
+      });
 
   Future<void> quickConnect() => _signIn(() async {
-    final credentials = await showDialog<QuickConnectCredentials>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => QuickConnectDialog(api: api),
-    );
-    if (!mounted || credentials == null) return false;
-    api.acceptQuickConnect(credentials);
-    return true;
-  });
+        final credentials = await showDialog<QuickConnectCredentials>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => QuickConnectDialog(api: api),
+        );
+        if (!mounted || credentials == null) return false;
+        api.acceptQuickConnect(credentials);
+        return true;
+      });
 
   Future<void> _signIn(Future<bool> Function() authenticate) async {
     if (_loginBusy || restoring) return;
@@ -579,9 +580,24 @@ class _LibraryPageState extends State<LibraryPage> {
       child: Focus(
         autofocus: true,
         child: Scaffold(
-          backgroundColor: term.isEmpty && !_musicSelected
-              ? CinemaPalette.libraryCanvas
-              : null,
+          backgroundColor: CinemaPalette.libraryCanvas,
+          bottomNavigationBar: Builder(
+            builder: (context) => CinemaDock(
+              key: const ValueKey('desktop-cinema-dock'),
+              layout: CinemaBrowseLayout.desktop,
+              selected: term.isNotEmpty
+                  ? 3
+                  : _currentLibrary == null
+                      ? 0
+                      : 1,
+              onHome: () => _selectLibrary(null),
+              onLibraries: _browseLibraries,
+              onSettings: () => Scaffold.of(context).openDrawer(),
+              onSearch: searchFocus.requestFocus,
+              homeKey: const ValueKey('library-home'),
+              librariesKey: const ValueKey('desktop-library-dock'),
+            ),
+          ),
           drawer: Drawer(
             backgroundColor: CinemaPalette.librarySidebar,
             width: 264,
@@ -592,16 +608,15 @@ class _LibraryPageState extends State<LibraryPage> {
               final overlay = _currentLibrary == null &&
                   term.isEmpty &&
                   !busy &&
-                  error == null &&
-                  size.maxWidth >= 740;
-              final compact = size.maxWidth < 680;
+                  error == null;
+              final compact = size.maxWidth < 700;
               final toolbar = _libraryToolbar(context, compact: compact);
               return Stack(
                 children: [
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (!overlay) SizedBox(height: compact ? 104 : 60),
+                      if (!overlay) const SizedBox(height: 63),
                       if (busy) const LinearProgressIndicator(minHeight: 2),
                       if (error != null)
                         Padding(
@@ -683,6 +698,7 @@ class _LibraryPageState extends State<LibraryPage> {
                             onOpen: openItem,
                             onPlay: _playFromWatchShelf,
                             onNavigate: _selectLibrary,
+                            onBrowseLibraries: _browseLibraries,
                           ),
                         )
                       else
@@ -851,7 +867,8 @@ class _LibraryPageState extends State<LibraryPage> {
       },
     );
     if (!mounted || result == null) return;
-    setState(() => PlaybackPreferences.videoCacheMiB = result == 0 ? null : result);
+    setState(
+        () => PlaybackPreferences.videoCacheMiB = result == 0 ? null : result);
   }
 
   Widget _librarySettings(BuildContext context) {
@@ -999,187 +1016,86 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Widget _libraryToolbar(BuildContext context, {required bool compact}) {
-    final views = libraries!;
-    final visible = compact ? 2 : 3;
-    final overflow = views.skip(visible).toList();
-    final selected = _currentLibrary;
-    final selectedInOverflow = overflow.any(
-      (entry) => entry.id == selected?.id,
-    );
-    IconData iconFor(JellyfinLibrary view) => view.isMusic
-        ? Icons.album_outlined
-        : view.isSeries
-            ? Icons.tv_outlined
-            : view.isMovies
-                ? Icons.movie_outlined
-                : Icons.video_library_outlined;
-    Widget tabButton(String label, IconData icon, {String? id}) {
-      final active = _selectedLibraryId == id;
-      return TextButton.icon(
-        key: ValueKey(id == null ? 'library-home' : 'library-$id'),
-        onPressed: () => _selectLibrary(id),
-        icon: Icon(icon, size: 16),
-        style: TextButton.styleFrom(
-          padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12),
-          minimumSize: const Size(0, 36),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          backgroundColor: active ? const Color(0xFF38424B) : null,
-          foregroundColor: active ? Colors.white : Colors.white70,
-        ),
-        label: Tooltip(
-          message: label,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 90),
-            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-          ),
-        ),
-      );
-    }
-
-    final nav = Material(
-      color: const Color(0xE321262D),
-      borderRadius: BorderRadius.circular(24),
-      child: Padding(
-        padding: const EdgeInsets.all(3),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            tabButton('首页', Icons.home_outlined),
-            for (final view in views.take(visible))
-              tabButton(view.name, iconFor(view), id: view.id),
-            if (overflow.isNotEmpty)
-              PopupMenuButton<String>(
-                tooltip: '更多媒体库',
-                initialValue: selectedInOverflow ? selected?.id : null,
-                onSelected: _selectLibrary,
-                itemBuilder: (_) => [
-                  for (final view in overflow)
-                    CheckedPopupMenuItem(
-                      key: ValueKey('library-${view.id}'),
-                      value: view.id,
-                      checked: selected?.id == view.id,
-                      child: Text(view.name, overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (selectedInOverflow)
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 78),
-                          child: Text(
-                            selected!.name,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        )
-                      else
-                        const Text('更多'),
-                      const Icon(Icons.expand_more, size: 18),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
     final searchBox = SizedBox(
-      width: compact ? 120 : 184,
+      width: compact ? 150 : 210,
       child: TextField(
         controller: search,
         focusNode: searchFocus,
         onChanged: _searchChanged,
         style: const TextStyle(fontSize: 13),
         decoration: InputDecoration(
-          prefixIcon: const Tooltip(
-            message: '可用 id:项目ID 精确查找',
-            child: Icon(Icons.search_rounded, size: 17),
-          ),
-          prefixIconConstraints: const BoxConstraints(minWidth: 34),
-          hintText: '搜索影视与音乐',
+          prefixIcon: const Icon(Icons.search_rounded, size: 18),
+          hintText: '搜索',
           isDense: true,
           filled: true,
-          fillColor: const Color(0xE321262D),
+          fillColor: const Color(0xDD34414C),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(22),
             borderSide: BorderSide.none,
           ),
-          contentPadding: const EdgeInsets.symmetric(
-            vertical: 10,
-            horizontal: 12,
-          ),
+          contentPadding:
+              const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
         ),
       ),
     );
-    final settings = IconButton.filledTonal(
-      tooltip: '设置与服务器',
-      onPressed: () => Scaffold.of(context).openDrawer(),
-      icon: const Icon(Icons.tune_rounded, size: 18),
-    );
-    final refreshButton = IconButton.filledTonal(
-      tooltip: '刷新媒体库',
-      onPressed: busy ? null : refresh,
-      icon: const Icon(Icons.refresh_rounded, size: 18),
-    );
     return Padding(
-      padding: EdgeInsets.fromLTRB(compact ? 10 : 24, 9, compact ? 10 : 24, 9),
-      child: compact
-          ? Column(
-              children: [
-                Row(
-                  children: [
-                    settings,
-                    const Spacer(),
-                    searchBox,
-                    refreshButton,
-                  ],
-                ),
-                const SizedBox(height: 5),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: nav,
-                ),
-              ],
-            )
-          : Row(
-              children: [
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: () => Scaffold.of(context).openDrawer(),
-                      icon: const Icon(Icons.tune_rounded, size: 18),
-                      label: Text(
-                        api.serverName ?? 'Jellyfin Cinema',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      style: TextButton.styleFrom(
-                        backgroundColor: const Color(0xE321262D),
-                        foregroundColor: Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
-                nav,
-                Expanded(
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      Flexible(child: searchBox),
-                      const SizedBox(width: 6),
-                      refreshButton,
-                    ],
-                  ),
-                ),
-              ],
+      padding: EdgeInsets.fromLTRB(compact ? 10 : 20, 8, compact ? 10 : 20, 8),
+      child: Row(
+        children: [
+          Flexible(
+            child: CinemaServerBadge(
+              name: api.serverName ??
+                  Uri.tryParse(api.baseUrl)?.host ??
+                  'Jellyfin',
+              onPressed: () => Scaffold.of(context).openDrawer(),
             ),
+          ),
+          if (_currentLibrary case final library?) ...[
+            const SizedBox(width: 10),
+            Flexible(
+              child: Text(library.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+            ),
+          ],
+          const Spacer(),
+          searchBox,
+          const SizedBox(width: 5),
+          IconButton.filledTonal(
+            tooltip: '刷新媒体库',
+            onPressed: busy ? null : refresh,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+          ),
+        ],
+      ),
     );
+  }
+
+  Future<void> _browseLibraries() async {
+    final views = libraries!;
+    final chosen = await showDialog<JellyfinLibrary>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('资源库'),
+        children: [
+          if (views.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+              child: Text('当前账号没有可浏览的媒体库。'),
+            ),
+          for (final library in views)
+            ListTile(
+              key: ValueKey('library-${library.id}'),
+              selected: library.id == _selectedLibraryId,
+              leading: Icon(cinemaLibraryIcon(library)),
+              title: Text(library.name),
+              onTap: () => Navigator.pop(dialog, library),
+            ),
+        ],
+      ),
+    );
+    if (mounted && chosen != null) _selectLibrary(chosen.id);
   }
 
   Future<void> _playFromWatchShelf(JellyfinItem item) async {

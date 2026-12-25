@@ -1,6 +1,6 @@
 # Android stable distribution evidence
 
-Target release: v1.1.2
+Target release: v1.1.3
 Signing certificate SHA-256: c9546fc605012dd7d12d7e7f4e32e0689f61aa92c5f7991f47f18d65575aab0c
 
 Record exact APK/source digests, the candidate build link, devices/OS and
@@ -26,14 +26,18 @@ configuration contains `--enable-decoders` and omits `--disable-decoders`.
 
 ## Device retest
 
-The development test on Xiaomi 25032RP42C (jinghu, Android API 37) used a
+The v1.1.2 development test on Xiaomi 25032RP42C (jinghu, Android API 37) used a
 separate application ID and test key. With spatialization disabled on the
 player, two Dolby Vision P5 seeks used the system E-AC-3 decoder and XRing
 Dolby Vision decoder without AudioTrack invalidation. The tester reported
 synchronized playback. The release code limits this workaround to the
 built-in speaker route at open. Production APK retesting remains pending.
 
-Retest of the consolidated workflow's APK is pending. On the Samsung
+For v1.1.3, verify libmpv HDR direct output on a high-refresh display after
+screen off/on and 120 ↔ 60 Hz switching. Record frame pacing, recovery
+or Surface loss, and measured A/V offset before and after the switch.
+
+Retest of the exact candidate APK is pending. On the Samsung
 SM-F721N, use the exact candidate APK and record its SHA-256, Android
 version, playback diagnostics and log for the following cases.
 

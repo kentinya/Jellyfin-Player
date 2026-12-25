@@ -1,5 +1,10 @@
 # Jellyfin Cinema changelog
 
+## [1.1.3](docs/releases/v1.1.3.md)
+
+- Android paces libmpv HDR direct output with display vsync and falls back to low-frequency rendering when frame callbacks stall.
+- Android avoids waiting for libmpv's target display time inside the HDR render call, leaving more of each vsync interval available for rendering.
+
 ## [1.1.2](docs/releases/v1.1.2.md)
 
 - Android avoids speaker spatialization on Xiaomi jinghu to keep audio and video in sync after seeking. System audio decoders remain the first choice.

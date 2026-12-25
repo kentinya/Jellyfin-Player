@@ -9,7 +9,7 @@
 
 ## Next candidate
 
-Target release: v1.1.2
+Target release: v1.1.3
 
 Set the exact candidate tag (e.g. `v1.0.3-rc.1` or `v1.0.3`) and record an owner, date and concrete evidence inline for each checked item using ` — Evidence: ...`. Reset the evidence when changing the candidate scope. CI runs on code changes without uploading binaries. Previews and Release uploads require every binary-distribution gate; stable uploads also require all stable-qualification gates. Use the [paired workflow](.github/workflows/paired-release.yml) only after Windows and [Android evidence](docs/android-release-evidence.md) are ready. It does not publish a tag with an incomplete platform asset set. CI cannot undo a manually published tag, release, or asset.
 

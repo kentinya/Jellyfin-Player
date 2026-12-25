@@ -11,7 +11,6 @@ from verify_windows_bundle import sha256 as stream_sha256
 
 STABLE = re.compile(r"v[1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})")
 SHA256 = re.compile(r"[a-f0-9]{64}")
-WINDOWS_NATIVE_SOURCE = "7183615e85410957e71a7c3927356019d329591121fdf24fb90f29b8cf4f9073"
 
 
 def verify_config(tag, signer_sha):
@@ -52,10 +51,6 @@ def all_files(tag, root):
     windows, digests = checked_files(tag, root / "windows")
     if any(windows[name].is_symlink() or not windows[name].stat().st_size for name in windows):
         raise ValueError("Windows packages must be regular files")
-    win = f"Jellyfin-Cinema-{tag[1:]}-Windows-x64-Libmpv-Corresponding-Source.tar.xz"
-    source = _paths(root / "windows-source", [win])
-    if _digest(source[win]) != WINDOWS_NATIVE_SOURCE:
-        raise ValueError("Unexpected Windows corresponding-source archive")
     prefix = f"Jellyfin-Cinema-{tag[1:]}-Android-ARM64"
     apk, native = f"{prefix}.apk", f"{prefix}-Native-Source.tar.gz"
     android_checksums = "SHA256SUMS-Android.txt"
@@ -65,7 +60,7 @@ def all_files(tag, root):
     expected = {f"{android_digests[asset]}  {asset}" for asset in (apk, native)}
     if len(lines) != 2 or set(lines) != expected:
         raise ValueError("Android checksums do not match the two staged assets")
-    return windows | source | android, digests | {win: WINDOWS_NATIVE_SOURCE} | android_digests
+    return windows | android, digests | android_digests
 
 
 def missing_assets(release, digests):

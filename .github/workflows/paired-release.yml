@@ -67,10 +67,6 @@ jobs:
           path: release-assets/windows
       - uses: actions/download-artifact@v4
         with:
-          name: Jellyfin-Cinema-Windows-Native-Source
-          path: release-assets/windows-source
-      - uses: actions/download-artifact@v4
-        with:
           name: Jellyfin-Cinema-${{ inputs.version_tag }}-Android-ARM64
           path: release-assets/android
       - name: Verify both signed/package sets and publish a single GitHub Release

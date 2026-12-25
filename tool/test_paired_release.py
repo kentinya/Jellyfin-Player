@@ -3,14 +3,13 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from paired_release import all_files, missing_assets, verify_config
 
 
 class PairedRelease(unittest.TestCase):
     def stage(self, root):
-        for name in ("windows", "windows-source", "android"):
+        for name in ("windows", "android"):
             (root / name).mkdir()
         for directory, names, sums in [
             ("windows", ["Jellyfin-Cinema-1.0.3-Windows-x64-Setup.exe",
@@ -24,23 +23,21 @@ class PairedRelease(unittest.TestCase):
             (root / directory / sums).write_text(
                 "".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n}\n" for n in names)
             )
-        w = root / "windows-source" / "Jellyfin-Cinema-1.0.3-Windows-x64-Libmpv-Corresponding-Source.tar.xz"
-        w.write_bytes(b"fixture")
-        return hashlib.sha256(w.read_bytes()).hexdigest()
 
-    def test_requires_windows_android_and_matching_native_source(self):
+    def test_requires_both_platforms_and_checks_asset_hashes(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            pin = self.stage(root)
-            with self.assertRaisesRegex(ValueError, "corresponding-source"):
+            self.stage(root)
+            assets, digests = all_files("v1.0.3", root)
+            self.assertEqual(len(assets), 6)
+            self.assertEqual(digests.keys(), assets.keys())
+            native = root / "android" / "Jellyfin-Cinema-1.0.3-Android-ARM64-Native-Source.tar.gz"
+            native.unlink()
+            with self.assertRaisesRegex(ValueError, "Unexpected assets in android"):
                 all_files("v1.0.3", root)
-            with patch("paired_release.WINDOWS_NATIVE_SOURCE", pin):
-                assets, digests = all_files("v1.0.3", root)
-                self.assertEqual(len(assets), 7)
-                self.assertEqual(len(digests), 7)
-                (root / "android" / "Jellyfin-Cinema-1.0.3-Android-ARM64.apk").write_bytes(b"unexpected")
-                with self.assertRaisesRegex(ValueError, "Android checksums"):
-                    all_files("v1.0.3", root)
+            native.write_bytes(b"unexpected")
+            with self.assertRaisesRegex(ValueError, "Android checksums"):
+                all_files("v1.0.3", root)
 
     def test_server_must_have_exact_uploaded_digests(self):
         wanted = {"a": "abcd", "b": "efgh"}

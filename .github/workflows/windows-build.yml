@@ -145,17 +145,6 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 1
-      - name: Stage matched Windows native source
-        if: env.RELEASE_TAG != ''
-        shell: pwsh
-        run: ./tool/stage_windows_native_source.ps1 -Version ($env:RELEASE_TAG.Substring(1))
-      - uses: actions/upload-artifact@v4
-        if: env.RELEASE_TAG != ''
-        with:
-          name: Jellyfin-Cinema-Windows-Native-Source
-          path: dist/windows-native-source/
-          if-no-files-found: error
-          retention-days: 1
   windows-audited-runtime-candidate:
     name: Audit alternate Windows libmpv without packaging it
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

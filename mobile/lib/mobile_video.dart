@@ -26,6 +26,7 @@ import 'mobile_decoder_choice.dart';
 import 'mobile_dolby_engine.dart';
 import 'mobile_dolby_compatibility.dart';
 import 'mobile_dolby_quality.dart';
+import 'mobile_mpv_hdr_subtitles.dart';
 import 'mobile_media3_subtitles.dart';
 import 'mobile_advanced_audio.dart';
 import 'mobile_lan_http.dart';
@@ -277,6 +278,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   MobileDolbyQuality? _dolbyQuality;
   MobileStartupIssue? _mpvStartupIssue;
   bool get _mpvPqReady => _mpvPqRequested && _nativeActive && !_nativeFailed;
+  bool get _mpvNativeHdrSubtitles =>
+      !_dolbyVisible &&
+      _nativeVisible &&
+      _nativeActive &&
+      !_nativeFailed &&
+      _dolbyQualityReady &&
+      _dolbyQuality?.nativeHdrSubtitles == true;
   bool _nativeFailed = false;
   bool _videoFullscreen = false, _waitingToReplaceNative = false;
   bool _disposeStarted = false;
@@ -2250,6 +2258,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final h = video.h;
     return {
       '协商的送流方式': _deliveryLabel,
+      '播放器内核': 'mpv',
+      '当前字幕渲染': _mpvNativeHdrSubtitles
+          ? 'libmpv gpu-next · ${MobileMpvHdrSubtitles.whiteNits} 尼特目标'
+          : 'Flutter 文字字幕 · 未提交 HDR 亮度目标',
       if (_source?.hdrRoute case final hdrRoute?)
         '当前 HDR 路径': _nativeActive && !_nativeFailed
             ? '${hdrRoute.label} · 屏幕输出未回读'
@@ -2694,6 +2706,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             back: () => unawaited(Navigator.of(surface).maybePop()),
             toggleFullscreen: _toggleVideoFullscreen,
             activeSegment: _activeSegment,
+            showFlutterCaptions: !_mpvNativeHdrSubtitles,
             secondaryText: !_playback.usingAlternate ? _secondary?.text : null,
             loadPreview: _originalTimeline ? _loadTrickplay : null,
             tools: [

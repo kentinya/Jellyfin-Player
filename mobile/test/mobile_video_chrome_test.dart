@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_cinema_mobile/mobile_caption_style.dart';
 import 'package:jellyfin_cinema_mobile/mobile_player_panel.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_chrome.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_options.dart';
@@ -46,6 +47,7 @@ Widget chrome(Player player,
         Widget? status,
         Widget? decoder,
         Color? videoBackground,
+        bool showFlutterCaptions = true,
         ValueNotifier<String>? secondary}) =>
     MaterialApp(
       home: Scaffold(
@@ -58,6 +60,7 @@ Widget chrome(Player player,
           fullscreen: fullscreen,
           pictureInPicture: small,
           playbackStatus: status,
+          showFlutterCaptions: showFlutterCaptions,
           secondaryText: secondary,
           decoderPicker: decoder,
           enterPictureInPicture: enter,
@@ -169,8 +172,30 @@ void main() {
     await engine.dispose();
   });
 
+  testWidgets('native subtitle takeover hides both Flutter cues reversibly',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine(caption: 'Primary caption');
+    final player = Player(platformPlayer: engine);
+    final secondary = ValueNotifier('Secondary caption');
+    addTearDown(secondary.dispose);
+    for (final showFlutter in [true, false, true]) {
+      await t.pumpWidget(chrome(player,
+          fullscreen: true,
+          secondary: secondary,
+          showFlutterCaptions: showFlutter));
+      for (final key in ['mobile-primary-cue', 'mobile-secondary-cue']) {
+        expect(find.byKey(ValueKey(key)),
+            showFlutter ? findsOneWidget : findsNothing);
+      }
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
   for (final size in [const Size(844, 390), const Size(1280, 800)]) {
-    testWidgets('captions remain white and clear the seek panel at $size',
+    testWidgets(
+        'captions stay white with thin edges and clear the seek panel at $size',
         (t) async {
       viewport(t, size);
       final engine = _Engine(caption: 'Primary caption');
@@ -181,16 +206,26 @@ void main() {
 
       final main = find.byKey(const ValueKey('mobile-primary-cue'));
       final sub = find.byKey(const ValueKey('mobile-secondary-cue'));
+      final videoHeight = size.width / (16 / 9) < size.height
+          ? size.width / (16 / 9)
+          : size.height;
       for (final caption in [main, sub]) {
         final text = t.widget<Text>(caption);
         expect(text.style?.color, Colors.white);
-        final edge = t
-            .widgetList<Text>(find.text(text.data!))
-            .map((widget) => widget.style?.foreground)
+        expect(text.style?.fontSize,
+            MobileCaptionStyle.size(videoHeight, secondary: caption == sub));
+        expect(text.style?.fontWeight, FontWeight.w600);
+        final layers = t.widgetList<Text>(find.text(text.data!)).toList();
+        expect(
+            layers.map((layer) => layer.style?.color), contains(Colors.black));
+        final edge = layers
+            .map((layer) => layer.style?.foreground)
             .whereType<Paint>()
             .single;
         expect(edge.color, Colors.black);
         expect(edge.style, PaintingStyle.stroke);
+        expect(edge.strokeWidth,
+            closeTo(MobileCaptionStyle.stroke(text.style!.fontSize!), .0001));
       }
 
       final raised = t.getRect(main);
@@ -224,6 +259,57 @@ void main() {
       await engine.dispose();
     });
   }
+
+  testWidgets('dialogue paints solid white letters without a backing',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    const dialogue = 'I          I';
+    const backdrop = Color(0xFF9F2941);
+    const capture = ValueKey('transparent-caption-probe');
+    final engine = _Engine(caption: dialogue);
+    final secondary = ValueNotifier(dialogue);
+    addTearDown(secondary.dispose);
+    await t.pumpWidget(RepaintBoundary(
+      key: capture,
+      child: chrome(Player(platformPlayer: engine),
+          fullscreen: true, secondary: secondary, videoBackground: backdrop),
+    ));
+    await t.pump(const Duration(seconds: 4));
+    await t.pump(const Duration(milliseconds: 200));
+
+    final origin = t.getTopLeft(find.byKey(capture));
+    final samples = [
+      for (final key in ['mobile-primary-cue', 'mobile-secondary-cue'])
+        t.getRect(find.byKey(ValueKey(key))).shift(-origin),
+    ];
+    final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(capture));
+    await t.runAsync(() async {
+      final image = boundary.toImageSync();
+      try {
+        final rgba =
+            (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+        for (final rect in samples) {
+          final sample = rect.center;
+          final offset =
+              (sample.dy.floor() * image.width + sample.dx.floor()) * 4;
+          expect(rgba.getUint32(offset), 0x9F2941FF);
+          var solidWhitePixels = 0;
+          for (var y = rect.top.ceil(); y < rect.bottom.floor(); y++) {
+            for (var x = rect.left.ceil(); x < rect.right.floor(); x++) {
+              if (rgba.getUint32((y * image.width + x) * 4) == 0xFFFFFFFF) {
+                solidWhitePixels++;
+              }
+            }
+          }
+          expect(solidWhitePixels, greaterThan(10));
+        }
+      } finally {
+        image.dispose();
+      }
+    });
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
 
   testWidgets(
       'visible controls do not shade the underlying video or native cues',

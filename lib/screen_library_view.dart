@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
@@ -33,6 +34,8 @@ class ScreenLibraryView extends StatefulWidget {
     required this.libraries,
     this.selectedLibrary,
     this.homeCache,
+    this.homeScrollController,
+    this.showLibraryTitle = true,
     required this.api,
     required this.refreshRevision,
     required this.resume,
@@ -48,6 +51,8 @@ class ScreenLibraryView extends StatefulWidget {
   final List<JellyfinLibrary> libraries;
   final JellyfinLibrary? selectedLibrary;
   final ScreenLibraryHomeCache? homeCache;
+  final ScrollController? homeScrollController;
+  final bool showLibraryTitle;
   final JellyfinApi api;
   final int refreshRevision;
   final List<JellyfinItem> resume, upNext;
@@ -66,7 +71,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   VideoLibraryOrder order = VideoLibraryOrder.added;
   static const _left = 24.0;
   static const _pageSize = 48;
-  final _homeScrollController = _HomeScrollController();
+  final _homeScrollController = DesktopHomeScrollController();
   String? genre;
   List<JellyfinItem> genres = [];
   bool genreFailed = false;
@@ -229,9 +234,20 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
 
     final library = widget.selectedLibrary;
     final videoLibraries = _videoLibraries;
+    final behavior = ScrollConfiguration.of(context);
     return CustomScrollView(
-      controller: library == null ? _homeScrollController : null,
-      physics: library == null ? const _HomeScrollPhysics() : null,
+      controller: library == null
+          ? widget.homeScrollController ?? _homeScrollController
+          : null,
+      physics: library == null
+          ? const _HomeScrollPhysics(parent: AlwaysScrollableScrollPhysics())
+          : null,
+      scrollBehavior: library == null
+          ? behavior.copyWith(dragDevices: {
+              ...behavior.dragDevices,
+              PointerDeviceKind.mouse,
+            })
+          : null,
       key: PageStorageKey(
         library == null ? 'screen-home' : 'screen-library-${library.id}',
       ),
@@ -292,12 +308,19 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                 },
               ),
             ),
-          _block(
-            _ShelfTitle(
-              library.name,
-              detail: library.isMovies ? null : _catalogCount,
-            ),
-          ),
+          if (widget.showLibraryTitle)
+            _block(
+              _ShelfTitle(
+                library.name,
+                detail: library.isMovies ? null : _catalogCount,
+              ),
+            )
+          else ...[
+            const SliverToBoxAdapter(child: SizedBox(height: 12)),
+            if (_catalogCount case final count? when !library.isMovies)
+              _block(Text(count,
+                  style: const TextStyle(color: CinemaPalette.muted))),
+          ],
           if (library.isMovies) _block(_movieOptions()),
           ..._catalogSlivers(wide: library.isSeries),
         ],
@@ -311,8 +334,10 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
   ) =>
       SliverToBoxAdapter(
         child: FutureBuilder<List<JellyfinItem>>(
+          key: ValueKey(libraries.firstOrNull?.id),
           future: libraries.isEmpty ? null : _recent(libraries.first),
           builder: (context, first) => FutureBuilder<List<JellyfinItem>>(
+            key: ValueKey(libraries.length < 2 ? null : libraries[1].id),
             future: libraries.length < 2 ? null : _recent(libraries[1]),
             builder: (context, second) {
               final seen = <String>{};
@@ -644,7 +669,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
       );
 }
 
-class _HomeScrollController extends ScrollController {
+class DesktopHomeScrollController extends ScrollController {
   @override
   ScrollPosition createScrollPosition(
     ScrollPhysics physics,

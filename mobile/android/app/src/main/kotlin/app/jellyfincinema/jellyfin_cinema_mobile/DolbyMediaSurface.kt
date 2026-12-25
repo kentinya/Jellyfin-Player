@@ -57,7 +57,6 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
-import androidx.media3.ui.SubtitleView
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMessageCodec
@@ -75,7 +74,8 @@ internal class DolbyMediaSurfaceFactory(private val messenger: BinaryMessenger) 
     override fun create(context: Context, id: Int, args: Any?): PlatformView =
         DolbyMediaSurface(context, messenger, id,
             softwareVideo = (args as? Map<*, *>)?.get("softwareVideo") == true,
-            verifyHdr10Plus = (args as? Map<*, *>)?.get("verifyHdr10Plus") == true)
+            verifyHdr10Plus = (args as? Map<*, *>)?.get("verifyHdr10Plus") == true,
+            captionStyle = MobileCaptionStyle((args as? Map<*, *>)?.get("captionStyle") as? Map<*, *>))
 }
 
 @OptIn(UnstableApi::class)
@@ -85,6 +85,7 @@ private class DolbyMediaSurface(
     id: Int,
     private val softwareVideo: Boolean,
     private val verifyHdr10Plus: Boolean,
+    captionStyle: MobileCaptionStyle,
 ) : PlatformView {
     private val channel = MethodChannel(messenger, "app.jellyfincinema/dolby_surface/$id")
     @Volatile private var diagnoseVideo = false
@@ -138,25 +139,8 @@ private class DolbyMediaSurface(
     private var pcmRetried = false
     private val textSelector = Media3DualTextSelector(context)
     private val captionWorker = Executors.newSingleThreadExecutor()
-    private fun SubtitleView.useCaptionStyle() {
-        if (context.getSystemService(CaptioningManager::class.java)?.isEnabled == true) {
-            setUserDefaultStyle()
-        } else {
-            setStyle(CaptionStyleCompat(
-                Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT,
-                CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null,
-            ))
-        }
-    }
-    private val primaryTextView = SubtitleView(context).apply {
-        useCaptionStyle()
-        setUserDefaultTextSize()
-        setBottomPaddingFraction(.05f)
-    }
-    private val secondaryView = SubtitleView(context).apply {
-        useCaptionStyle()
-        setFractionalTextSize(.047f)
-    }
+    private val primaryTextView = Media3DialogueView(context, captionStyle)
+    private val secondaryView = Media3DialogueView(context, captionStyle, secondary = true)
     private var primaryCaption: Media3ExternalCaption? = null
     private var secondaryCaption: Media3ExternalCaption? = null
     private var embeddedSecondaryGroup: String? = null
@@ -349,7 +333,16 @@ private class DolbyMediaSurface(
             )
         }
         player = this@DolbyMediaSurface.player
-        subtitleView?.useCaptionStyle()
+        subtitleView?.apply {
+            if (context.getSystemService(CaptioningManager::class.java)?.isEnabled == true) {
+                setUserDefaultStyle()
+            } else {
+                setStyle(CaptionStyleCompat(
+                    Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT,
+                    CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null,
+                ))
+            }
+        }
     }
     private val frame = FrameLayout(context).apply {
         val fill = FrameLayout.LayoutParams(
@@ -361,11 +354,14 @@ private class DolbyMediaSurface(
         // Size and center the dialogue layer to the fitted video so its
         // bottom padding is measured inside the picture, not the black bar.
         val fit = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val videoHeight = view.videoSurfaceView?.height ?: 0
-            if (videoHeight > 0 && height > 0) {
+            val surface = view.videoSurfaceView
+            if (surface != null && surface.width > 0 && surface.height > 0) {
+                primaryTextView.fitVideoHeight(surface.height)
+                secondaryView.fitVideoHeight(surface.height)
                 val params = primaryTextView.layoutParams
-                if (params.height != videoHeight) {
-                    params.height = videoHeight
+                if (params.width != surface.width || params.height != surface.height) {
+                    params.width = surface.width
+                    params.height = surface.height
                     primaryTextView.layoutParams = params
                 }
             }
@@ -373,12 +369,59 @@ private class DolbyMediaSurface(
         addOnLayoutChangeListener(fit)
         view.videoSurfaceView?.addOnLayoutChangeListener(fit)
     }
+    private var hasDialogue = false
+    private var hasBitmapCaption = false
+    private var hdrPicture = false
+    private val hdrDialogueLayer = if (Build.VERSION.SDK_INT >= 34) {
+        (view.videoSurfaceView as? SurfaceView)?.let { surface ->
+            HdrDialogueLayer(surface, primaryTextView) {
+                !disposed && hasDialogue && hdrPicture && !primaryTextView.usesSystemCaptions()
+            }
+        }
+    } else null
+
+    private fun shownDolby() =
+        firstFrame && inputMime == MimeTypes.VIDEO_DOLBY_VISION && nativeDolbyDecoder
+
+    private fun displaysHdrPicture(verifiedTransfer: Int? = frameOutputTransfer): Boolean {
+        if (Build.VERSION.SDK_INT < 24 || !firstFrame) return false
+        val types = view.display?.hdrCapabilities?.supportedHdrTypes ?: return false
+        if (shownDolby() && Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION in types) return true
+        if (processingSdr && !pqShown) return false
+        // Prefer the decoder's frame format. Some decoders do not report a
+        // transfer, so use Media3's input color info only when it's absent.
+        val transfer = if (pqShown) MediaFormat.COLOR_TRANSFER_ST2084
+            else verifiedTransfer ?: inputCaptionTransfer
+        return when (transfer) {
+            MediaFormat.COLOR_TRANSFER_ST2084 ->
+                Display.HdrCapabilities.HDR_TYPE_HDR10 in types ||
+                    Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS in types
+            MediaFormat.COLOR_TRANSFER_HLG -> Display.HdrCapabilities.HDR_TYPE_HLG in types
+            else -> false
+        }
+    }
+
+    private fun updateHdrDialogue(verifiedTransfer: Int? = frameOutputTransfer) {
+        val hdr = displaysHdrPicture(verifiedTransfer)
+        if (hdrPicture == hdr) return
+        hdrPicture = hdr
+        if (Build.VERSION.SDK_INT >= 34) hdrDialogueLayer?.schedule()
+    }
+
+    private fun setDialogueCues(cues: List<Cue>, bitmapInPlayerView: Boolean = false) {
+        hasBitmapCaption = bitmapInPlayerView
+        hasDialogue = cues.any { it.text?.isNotBlank() == true }
+        primaryTextView.setCues(cues)
+        if (Build.VERSION.SDK_INT >= 34) hdrDialogueLayer?.schedule()
+    }
+
     private var prepared = false
     private var disposed = false
     private var firstFrame = false
     // Frame metadata arrives on Media3's playback thread, not the UI thread.
     @Volatile private var frameOutputTransfer: Int? = null
     @Volatile private var frameOutputStandard: Int? = null
+    private var inputCaptionTransfer: Int? = null
     private var videoDecoderName: String? = null
     private var videoDecoderHardware: Boolean? = null
     private var videoFrameRate: Float? = null
@@ -489,6 +532,11 @@ private class DolbyMediaSurface(
                 decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
             ) {
                 inputMime = format.sampleMimeType
+                inputCaptionTransfer = when (format.colorInfo?.colorTransfer) {
+                    C.COLOR_TRANSFER_ST2084 -> MediaFormat.COLOR_TRANSFER_ST2084
+                    C.COLOR_TRANSFER_HLG -> MediaFormat.COLOR_TRANSFER_HLG
+                    else -> null
+                }
                 alternativeInputMime = MediaCodecUtil.getAlternativeCodecMimeType(format)
                 if (diagnoseVideo) {
                     Log.i(videoLogTag, "input mime=$inputMime size=${format.width}x${format.height}" +
@@ -573,13 +621,15 @@ private class DolbyMediaSurface(
             override fun onCues(cueGroup: CueGroup) {
                 if (primaryCaption != null) return
                 val cues = cueGroup.cues
-                // Leave bitmap and explicitly positioned cues in PlayerView's
-                // video coordinates, including mixed groups.
-                val dialogue = cues.isNotEmpty() && cues.all {
-                    it.text != null && it.line == Cue.DIMEN_UNSET && it.position == Cue.DIMEN_UNSET
-                }
+                // The dialogue view is fitted to the video and retains each
+                // Cue's position, so positioned text can also use the HDR layer.
+                // Keep mixed and bitmap groups in the original PlayerView.
+                val dialogue = cues.isNotEmpty() && cues.all { it.text != null }
                 view.subtitleView?.visibility = if (dialogue) View.INVISIBLE else View.VISIBLE
-                primaryTextView.setCues(if (dialogue) cues else emptyList())
+                setDialogueCues(
+                    if (dialogue) cues else emptyList(),
+                    bitmapInPlayerView = cues.any { it.bitmap != null },
+                )
             }
             override fun onEvents(player: Player, events: Player.Events) {
                 renderExternal()
@@ -776,6 +826,7 @@ private class DolbyMediaSurface(
                             .build()
                         firstFrame = false
                         frameOutputTransfer = null
+                        inputCaptionTransfer = null
                         frameOutputStandard = null
                         frameHdr10Plus = false
                         videoDecoderName = null
@@ -785,6 +836,7 @@ private class DolbyMediaSurface(
                         alternativeInputMime = null
                         nativeDolbyDecoder = false
                         nativeMain10Decoder = false
+                        updateHdrDialogue()
                         // Muted until Flutter verifies the actual Dolby decoder.
                         player.volume = 0f
                         val start = call.argument<Number>("start")?.toLong() ?: 0L
@@ -876,7 +928,7 @@ private class DolbyMediaSurface(
                         primaryCaption = null
                         view.subtitleView?.visibility = View.VISIBLE
                         shownPrimary = emptyList()
-                        primaryTextView.setCues(emptyList())
+                        setDialogueCues(emptyList())
                         val chosen = text.firstOrNull { it.id == target }?.group?.mediaTrackGroup?.id
                         if (chosen != null && chosen == embeddedSecondaryGroup) {
                             setEmbeddedSecondary(null)
@@ -1069,7 +1121,7 @@ private class DolbyMediaSurface(
             val cues = it.at(position)
             if (cues != shownPrimary) {
                 shownPrimary = cues
-                primaryTextView.setCues(cues)
+                setDialogueCues(cues)
             }
         }
         secondaryCaption?.let {
@@ -1099,7 +1151,7 @@ private class DolbyMediaSurface(
         shownPrimary = emptyList()
         shownSecondary = emptyList()
         view.subtitleView?.visibility = View.VISIBLE
-        primaryTextView.setCues(emptyList())
+        setDialogueCues(emptyList())
         secondaryView.setCues(emptyList())
         main.removeCallbacks(captionClock)
     }
@@ -1133,7 +1185,7 @@ private class DolbyMediaSurface(
                     primaryCaption = captions
                     view.subtitleView?.visibility = View.INVISIBLE
                     shownPrimary = emptyList()
-                    primaryTextView.setCues(emptyList())
+                    setDialogueCues(emptyList())
                 }
                 renderExternal()
                 main.removeCallbacks(captionClock)
@@ -1266,8 +1318,9 @@ private class DolbyMediaSurface(
             window?.let(Media3SoftwareVideo::hdrSurfaceTransfer)
         } else null
         val verifiedTransfer = frameOutputTransfer ?: surfaceTransfer
+        updateHdrDialogue(verifiedTransfer)
         val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-        val shownDolby = firstFrame && inputMime == MimeTypes.VIDEO_DOLBY_VISION && nativeDolbyDecoder
+        val shownDolby = shownDolby()
         val shownHdr10Base = expectHdr10Base && firstFrame && nativeMain10Decoder &&
             (inputMime == MimeTypes.VIDEO_H265 || inputMime == MimeTypes.VIDEO_DOLBY_VISION) &&
             player.videoSize.width > 0 && player.videoSize.height > 0
@@ -1335,6 +1388,15 @@ private class DolbyMediaSurface(
                 else -> null
             } else null,
             "pqSurfaceSubmitted" to (processingSdr && pqShown),
+            "captionRendering" to when {
+                hasBitmapCaption -> "bitmap"
+                !hasDialogue -> "none"
+                primaryTextView.usesSystemCaptions() -> "system"
+                Build.VERSION.SDK_INT >= 34 && hdrDialogueLayer?.submitted == true -> "hdrPq"
+                hdrPicture -> "hdrFallback"
+                else -> "text"
+            },
+            "captionTargetNits" to Media3CaptionPq.whiteNits,
             "outputTransfer" to if (processingSdr) {
                 if (pqShown) "pq" else null
             } else if (firstFrame) when (verifiedTransfer) {
@@ -1360,6 +1422,7 @@ private class DolbyMediaSurface(
         disposed = true
         cancelRecovery()
         clearCaptions()
+        if (Build.VERSION.SDK_INT >= 34) hdrDialogueLayer?.close()
         captionWorker.shutdown()
         main.removeCallbacks(tick)
         closePq()

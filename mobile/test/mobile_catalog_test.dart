@@ -161,17 +161,26 @@ void main() {
     expect(find.text('HDR second'), findsOneWidget);
     expect(requests, [('hdr', '0'), ('hdr', '1')]);
 
-    await _pickLibrary(tester, 'kids');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '媒体库'), findsOneWidget);
+    expect(find.text('唱片库'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('mobile-library-more-kids')));
+    await tester.pumpAndSettle();
     expect(find.text('Family film'), findsOneWidget);
     expect(find.text('HDR second'), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey('mobile-library-more')));
+    await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.text('唱片库'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('mobile-library-more-archive')));
     await tester.pumpAndSettle();
     expect(find.text('Archive film'), findsOneWidget);
     expect(requests.last, ('archive', '0'));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mobile-library-more')), findsOneWidget);
   });
 
   testWidgets(

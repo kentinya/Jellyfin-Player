@@ -44,11 +44,12 @@ class CinemaArtwork extends StatelessWidget {
     required this.wide,
     this.width = 480,
     this.showFallbackIcon = true,
+    this.preferPoster = false,
   });
 
   final JellyfinApi api;
   final JellyfinItem item;
-  final bool wide;
+  final bool wide, preferPoster;
   final int width;
   final bool showFallbackIcon;
 
@@ -73,6 +74,14 @@ class CinemaArtwork extends StatelessWidget {
     Widget primary() => _artwork(
         api, api.imageUrl(id, width: wide ? 450 : width), () => fallback,
         alignment: Alignment.topCenter);
+    if (preferPoster) {
+      return _artwork(
+        api,
+        api.imageUrl(id, width: width),
+        () => _artwork(api, api.backdropUrl(id, width: width), () => fallback),
+        alignment: Alignment.topCenter,
+      );
+    }
     return wide
         ? _artwork(api, api.backdropUrl(id, width: width), primary)
         : primary();
@@ -84,6 +93,8 @@ class CinemaHome extends StatelessWidget {
     super.key,
     required this.api,
     required this.layout,
+    required this.controller,
+    required this.onRefresh,
     required this.resume,
     required this.next,
     required this.libraries,
@@ -99,6 +110,8 @@ class CinemaHome extends StatelessWidget {
 
   final JellyfinApi api;
   final CinemaBrowseLayout layout;
+  final ScrollController controller;
+  final RefreshCallback onRefresh;
   final List<JellyfinItem> resume, next;
   final List<JellyfinLibrary> libraries;
   final Future<List<JellyfinItem>> Function(JellyfinLibrary) recent;
@@ -114,63 +127,72 @@ class CinemaHome extends StatelessWidget {
     final videoLibraries =
         libraries.where((library) => !library.isMusic).toList();
     final watch = buildHomeWatchShelves(resume, next);
-    return CustomScrollView(
-      key: const PageStorageKey('mobile-cinema-home'),
-      slivers: [
-        SliverToBoxAdapter(
-            child: _featured(
-          watch.resume.firstOrNull ?? watch.next.firstOrNull,
-          videoLibraries,
-        )),
-        if (notice case final message?)
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      edgeOffset: headerInset,
+      child: CustomScrollView(
+        key: const PageStorageKey('mobile-cinema-home'),
+        controller: controller,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
           SliverToBoxAdapter(
-            child: Padding(
-              padding: EdgeInsets.all(layout.inset),
-              child: Text(message, style: const TextStyle(color: Colors.amber)),
-            ),
-          ),
-        if (watch.resume.isNotEmpty)
-          SliverToBoxAdapter(
-              child: _shelf(
-            '继续观看',
-            watch.resume.take(12).toList(),
-            wide: true,
-            quickPlay: true,
+              child: _featured(
+            watch.resume.firstOrNull ?? watch.next.firstOrNull,
+            videoLibraries,
           )),
-        if (watch.next.isNotEmpty)
-          SliverToBoxAdapter(
-              child: _shelf(
-            '接下来观看',
-            watch.next.take(12).toList(),
-            wide: true,
-            quickPlay: true,
-          )),
-        if (libraries.isNotEmpty)
-          SliverToBoxAdapter(
-            child: CinemaLibraryShelf(
-              layout: layout,
-              libraries: libraries,
-              artwork: (library, width) => _artwork(
-                  api,
-                  api.imageUrl(library.id, width: width),
-                  () => cinemaLibraryPlaceholder(library)),
-              onOpen: openLibrary,
-              onAll: browseLibraries,
+          if (notice case final message?)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.all(layout.inset),
+                child:
+                    Text(message, style: const TextStyle(color: Colors.amber)),
+              ),
             ),
+          if (watch.resume.isNotEmpty)
+            SliverToBoxAdapter(
+                child: _shelf(
+              '继续观看',
+              watch.resume.take(12).toList(),
+              wide: true,
+              quickPlay: true,
+            )),
+          if (watch.next.isNotEmpty)
+            SliverToBoxAdapter(
+                child: _shelf(
+              '接下来观看',
+              watch.next.take(12).toList(),
+              wide: true,
+              quickPlay: true,
+            )),
+          if (libraries.isNotEmpty)
+            SliverToBoxAdapter(
+              child: CinemaLibraryShelf(
+                layout: layout,
+                libraries: libraries,
+                artwork: (library, width) => _artwork(
+                    api,
+                    api.imageUrl(library.id, width: width),
+                    () => cinemaLibraryPlaceholder(library)),
+                onOpen: openLibrary,
+                onAll: browseLibraries,
+              ),
+            ),
+          SliverList.builder(
+            itemCount: videoLibraries.length,
+            itemBuilder: (_, index) => _recentShelf(videoLibraries[index]),
           ),
-        SliverList.builder(
-          itemCount: videoLibraries.length,
-          itemBuilder: (_, index) => _recentShelf(videoLibraries[index]),
-        ),
-        const SliverToBoxAdapter(child: SizedBox(height: 14)),
-      ],
+          const SliverToBoxAdapter(child: SizedBox(height: 14)),
+        ],
+      ),
     );
   }
 
   Widget _featured(JellyfinItem? resume, List<JellyfinLibrary> libraries) =>
       FutureBuilder<List<JellyfinItem>>(
+        key: ValueKey(libraries.firstOrNull?.id),
         future: libraries.firstOrNull == null ? null : recent(libraries.first),
         builder: (context, first) => FutureBuilder<List<JellyfinItem>>(
+          key: ValueKey(libraries.length < 2 ? null : libraries[1].id),
           future: libraries.length < 2 ? null : recent(libraries[1]),
           builder: (context, second) {
             final seen = <String>{};
@@ -196,6 +218,8 @@ class CinemaHome extends StatelessWidget {
                 ),
               );
             }
+            final preferPoster = layout == CinemaBrowseLayout.phone &&
+                MediaQuery.orientationOf(context) == Orientation.portrait;
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: HomeFeaturedBanner(
@@ -207,7 +231,11 @@ class CinemaHome extends StatelessWidget {
                 onOpen: details,
                 onPlay: play,
                 artwork: (item, width) => CinemaArtwork(
-                    api: api, item: item, wide: true, width: width),
+                    api: api,
+                    item: item,
+                    wide: true,
+                    width: width,
+                    preferPoster: preferPoster),
               ),
             );
           },

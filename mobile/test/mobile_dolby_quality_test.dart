@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_dolby_quality.dart';
 import 'package:jellyfin_cinema_mobile/mobile_hdr_format.dart';
+import 'package:jellyfin_cinema_mobile/mobile_mpv_hdr_subtitles.dart';
 import 'package:jellyfin_cinema_mobile/mobile_startup_failure.dart';
 
 void main() {
@@ -82,6 +83,8 @@ void main() {
         }, gpuNext: true, displayModes: const ['sdr'], dolbyBaseOnly: true),
         isNull);
     expect(await quality.close(), isTrue);
+    expect(quality.nativeHdrSubtitles, isFalse);
+    expect(values.containsKey('options/sub-hdr-peak'), isFalse);
     expect(values['vid'], 'no');
   });
 
@@ -182,6 +185,14 @@ void main() {
       'video-out-params/gamma': 'pq',
       'video-out-params/pixelformat': 'yuv422p10le',
       'video-out-params/colormatrix': 'bt.2020-ncl',
+      'options/sub-hdr-peak': 'auto',
+      'options/sub-color': '#FFFFFFFF',
+      'options/sub-outline-color': '#FF000000',
+      'options/sub-outline-size': '1.65',
+      'options/sub-shadow-offset': '0',
+      'options/sub-border-style': 'outline-and-shadow',
+      'options/sub-visibility': 'no',
+      'options/secondary-sub-visibility': 'no',
     };
     final diagnostics = <String>[];
     final quality = MobileDolbyQuality(
@@ -195,16 +206,21 @@ void main() {
       current: () => true,
       onLost: () {},
       diagnostic: diagnostics.add,
+      loadSubtitleFont: () async =>
+          MobileMpvSubtitleFont('/tmp/fonts', 'Noto Sans CJK SC', () async {}),
     );
     expect(
         await quality.start(MobileHdrFormat.hdr10, const {}, () async {
           expect(values['options/hwdec'], 'no');
           expect(values['options/hwdec-software-fallback'], 'yes');
           expect(values['options/target-trc'], 'pq');
+          expect(values['options/sub-hdr-peak'], '300');
+          expect(quality.nativeHdrSubtitles, isTrue);
         }, gpuNext: true, software: true, verifyInputTransfer: true),
         isNull);
     expect(diagnostics, [
       'libmpv renderer-acquired gpuNext=true output=pq',
+      'libmpv native HDR subtitles enabled=true',
       'libmpv open-command-complete software=true',
       startsWith('libmpv input-format-ready elapsedMs='),
       'libmpv video-output pixel=yuv422p10le transfer=pq',
@@ -212,6 +228,8 @@ void main() {
       'libmpv startup verified',
     ]);
     expect(await quality.close(), isTrue);
+    expect(values['options/sub-visibility'], 'no');
+    expect(values['options/sub-hdr-peak'], 'auto');
   });
 
   test('libmpv classifies confirmed read, parser and audio evidence', () {

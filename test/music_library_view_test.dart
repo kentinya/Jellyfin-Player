@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
 
+import 'package:flutter/gestures.dart';
 // Keep the existing Flutter Material import for SDK compatibility.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -57,12 +59,59 @@ http.Response _views() => _page([
 Future<void> _pickLibrary(WidgetTester tester, String id) async {
   await tester.tap(find.byKey(const ValueKey('desktop-library-dock')));
   await tester.pumpAndSettle();
+  expect(find.widgetWithText(AppBar, '媒体库'), findsOneWidget);
+  expect(find.byType(SimpleDialog), findsNothing);
   await tester.tap(find.byKey(ValueKey('library-$id')));
   await tester.pumpAndSettle();
 }
 
 void main() {
-  testWidgets('home reuses shelves across library and search, until refresh',
+  testWidgets('trackpad pull refreshes even an empty desktop home',
+      (tester) async {
+    var views = 0;
+    var resumeReads = 0;
+    final pending = Completer<http.Response>();
+    final api = JellyfinApi(client: MockClient((request) async {
+      if (request.url.path.endsWith('/UserViews') && ++views == 2) {
+        return pending.future;
+      }
+      if (request.url.path.endsWith('/Resume')) resumeReads++;
+      return _page([], 0);
+    }));
+    await tester.pumpWidget(MaterialApp(
+      home: LibraryPage(
+        api: api,
+        sessionStore: _SavedLogin(),
+        openMediaDetails: (_, __) => const SizedBox.shrink(),
+        openVideo: (_, __) => const SizedBox.shrink(),
+        playMusic: (_, __, ___) {},
+        stopMusic: () async {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('当前账号没有可见的媒体库'), findsOneWidget);
+
+    final home = find.byKey(const PageStorageKey('screen-home'));
+    final start = tester.getCenter(home);
+    final gesture =
+        await tester.createGesture(kind: PointerDeviceKind.trackpad);
+    await gesture.panZoomStart(start);
+    await gesture.panZoomUpdate(start, pan: const Offset(0, 20));
+    await gesture.panZoomUpdate(start, pan: const Offset(0, 300));
+    await gesture.panZoomEnd();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(views, 2);
+    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+
+    pending.complete(_page([], 0));
+    await tester.pumpAndSettle();
+    expect(resumeReads, 2);
+    expect(find.byType(RefreshProgressIndicator), findsNothing);
+  });
+
+  testWidgets(
+      'home reuses shelves across routes until pulled down with a mouse',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -91,25 +140,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(recentRequests, 1);
     expect(find.text('Home cover'), findsWidgets);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byTooltip('刷新媒体库'), findsNothing);
     await _pickLibrary(tester, 'one');
+    expect(find.widgetWithText(AppBar, '家庭影院'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('library-home')));
-    await tester.pump();
+    expect(find.widgetWithText(AppBar, '媒体库'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     expect(find.text('Home cover'), findsWidgets);
     expect(recentRequests, 1);
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '搜索'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '');
+    await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('Home cover'), findsWidgets);
     expect(recentRequests, 1);
-    await tester.tap(find.byTooltip('刷新媒体库'));
+    final home = find.byKey(const PageStorageKey('screen-home'));
+    await tester.dragFrom(
+        tester.getTopLeft(home) + const Offset(540, 100), const Offset(0, 340),
+        kind: PointerDeviceKind.mouse);
     await tester.pumpAndSettle();
     expect(recentRequests, 2);
   });
 
-  testWidgets('desktop dock switches libraries and opens retained settings', (
+  testWidgets('desktop dock opens separate libraries and settings routes', (
     tester,
   ) async {
     final api = JellyfinApi(
@@ -149,46 +210,55 @@ void main() {
         findsNWidgets(4));
     expect(find.text('记录'), findsNothing);
     expect(tester.getBottomRight(dock).dy, 720);
-    await tester.tap(find.byTooltip('搜索'));
-    expect(tester.widget<TextField>(find.byType(TextField)).focusNode?.hasFocus,
-        isTrue);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '搜索'), findsOneWidget);
+    final editable = tester.widget<EditableText>(find.byType(EditableText));
+    expect(editable.focusNode.hasFocus, isTrue);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     await _pickLibrary(tester, 'cinema4k');
     await tester.pumpAndSettle();
     expect(find.text('Movie fixture'), findsOneWidget);
     expect(find.text('Kids fixture'), findsNothing);
-    await _pickLibrary(tester, 'kids');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '媒体库'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('library-kids')));
     await tester.pumpAndSettle();
     expect(find.text('Kids fixture'), findsOneWidget);
     expect(find.text('Movie fixture'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     view.physicalSize = const Size(620, 560);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
-    expect(find.text('播放策略'), findsNothing);
-    expect(find.text('硬件解码'), findsOneWidget);
-    if (Platform.isWindows) {
-      final original = PlaybackPreferences.videoCacheMiB;
-      addTearDown(() {
-        PlaybackPreferences.videoCacheMiB = original;
-      });
-      await tester.tap(find.text('高码率缓存'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextFormField), '1025');
-      await tester.tap(find.text('保存'));
-      await tester.pumpAndSettle();
-      expect(find.text('请输入 1–1024 的整数'), findsOneWidget);
-      await tester.enterText(find.byType(TextFormField), '1024');
-      await tester.tap(find.text('保存'));
-      await tester.pumpAndSettle();
-      expect(PlaybackPreferences.videoCacheMiB, 1024);
-      expect(find.text('1024 MiB'), findsOneWidget);
-      await tester.tap(find.text('高码率缓存'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('恢复默认'));
-      await tester.pumpAndSettle();
-      expect(PlaybackPreferences.videoCacheMiB, isNull);
-    }
+    expect(find.widgetWithText(AppBar, '设置'), findsOneWidget);
+    expect(find.byType(Drawer), findsNothing);
+    expect(find.byType(SwitchListTile), findsNothing);
+    final original = PlaybackPreferences.hardwareAcceleration;
+    addTearDown(() => PlaybackPreferences.hardwareAcceleration = original);
+    await tester.tap(find.text('硬件解码'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '硬件解码'), findsOneWidget);
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    expect(PlaybackPreferences.hardwareAcceleration, !original);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final row = find.widgetWithText(ListTile, '硬件解码');
+    expect(
+        find.descendant(of: row, matching: find.text(original ? '已关闭' : '已启用')),
+        findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(dock, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -351,6 +421,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       await _pickLibrary(tester, 'jdrama');
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.byTooltip('搜索此媒体库'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, '搜索 · 日剧库'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'series');
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();
@@ -369,6 +443,12 @@ void main() {
       await tester.tap(find.text('Second Series'));
       await tester.pumpAndSettle();
       expect(find.text('Details series-2'), findsOneWidget);
+      tester.state<NavigatorState>(find.byType(Navigator)).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('Second Series'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, '日剧库'), findsOneWidget);
     },
   );
 
@@ -406,6 +486,8 @@ void main() {
         stopMusic: () async {},
       ),
     ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('搜索'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Same title');
     await tester.pump();

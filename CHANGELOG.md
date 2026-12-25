@@ -1,5 +1,11 @@
 # Jellyfin Cinema changelog
 
+## [1.1.10](docs/releases/v1.1.10.md)
+
+- Open Libraries, Settings, and Search as separate pages on Windows and Android. Refresh Home by pulling down instead of using a refresh button.
+- Give the featured artwork more room on Android phones without changing its tablet proportions.
+- Android Media3 targets 300 nits for primary text captions on the supported PQ subtitle layer. libmpv uses its own gpu-next subtitle rendering with a 300-nit target on supported HDR playback paths. Both keep regular captions as a fallback and add no background box.
+
 ## [1.1.4](docs/releases/v1.1.4.md)
 
 - Redesign Home for Windows, Android phones, and Android tablets with a swipeable featured backdrop, separate viewing shelves, and four bottom navigation entries.

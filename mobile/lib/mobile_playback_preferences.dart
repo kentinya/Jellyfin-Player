@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_advanced_audio.dart';
+import 'mobile_menu_page.dart';
 import 'mobile_startup_plan.dart';
 
 class MobilePlaybackPreferences {
@@ -19,17 +20,20 @@ class MobilePlaybackPreferences {
       }
       return choice;
     } on Exception catch (error) {
-      debugPrint('Could not read the mobile video decoder preference: ${error.runtimeType}');
+      debugPrint(
+          'Could not read the mobile video decoder preference: ${error.runtimeType}');
       return MobileDecoderChoice.auto;
     }
   }
 
   static Future<bool> saveDecoder(MobileDecoderChoice choice) async {
     try {
-      await _sessions.storage.write(key: _decoderKey, value: choice.storedValue);
+      await _sessions.storage
+          .write(key: _decoderKey, value: choice.storedValue);
       return true;
     } on Exception catch (error) {
-      debugPrint('Could not save the mobile video decoder preference: ${error.runtimeType}');
+      debugPrint(
+          'Could not save the mobile video decoder preference: ${error.runtimeType}');
       return false;
     }
   }
@@ -56,34 +60,24 @@ class MobilePlaybackPreferences {
 
   static Future<MobileAudioOutput?> chooseAudio(
           BuildContext context, MobileAudioOutput current) =>
-      showModalBottomSheet<MobileAudioOutput>(
-        context: context,
-        useSafeArea: true,
-        showDragHandle: true,
-        builder: (sheet) => SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
+      Navigator.of(context).push<MobileAudioOutput>(MaterialPageRoute(
+        builder: (page) => MobileMenuPage(
+          title: '高级音频',
+          children: [
+            const ListTile(title: Text('仅对随后打开的视频生效，不改变原画策略。')),
+            for (final mode in MobileAudioOutput.values)
               ListTile(
-                title:
-                    Text('高级音频', style: Theme.of(sheet).textTheme.titleLarge),
-                subtitle: const Text('仅对随后打开的视频生效，不改变原画策略。'),
+                title: Text(mode.label),
+                subtitle: Text(mode == MobileAudioOutput.pcm
+                    ? '默认。播放器解码，系统按扬声器、耳机或接收器能力输出。'
+                    : 'Android 13+。仅当前 HDMI 路由、音轨和播放内核都支持时直通；否则解码为 PCM。'),
+                selected: current == mode,
+                trailing: current == mode ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(page, mode),
               ),
-              for (final mode in MobileAudioOutput.values)
-                ListTile(
-                  title: Text(mode.label),
-                  subtitle: Text(mode == MobileAudioOutput.pcm
-                      ? '默认。播放器解码，系统按扬声器、耳机或接收器能力输出。'
-                      : 'Android 13+。仅当前 HDMI 路由、音轨和播放内核都支持时直通；否则解码为 PCM。'),
-                  selected: current == mode,
-                  trailing: current == mode ? const Icon(Icons.check) : null,
-                  onTap: () => Navigator.pop(sheet, mode),
-                ),
-            ]),
-          ),
+          ],
         ),
-      );
+      ));
 
   static Future<bool> loadHighBitrateCache() async {
     try {
@@ -106,35 +100,25 @@ class MobilePlaybackPreferences {
   }
 
   static Future<bool?> chooseCache(BuildContext context, bool enabled) =>
-      showModalBottomSheet<bool>(
-        context: context,
-        useSafeArea: true,
-        showDragHandle: true,
-        builder: (sheet) => SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              ListTile(
-                title:
-                    Text('视频缓存', style: Theme.of(sheet).textTheme.titleLarge),
-                subtitle: const Text('仅对随后打开的网络视频生效。'),
-              ),
-              ListTile(
-                title: const Text('默认缓存'),
-                selected: !enabled,
-                trailing: !enabled ? const Icon(Icons.check) : null,
-                onTap: () => Navigator.pop(sheet, false),
-              ),
-              ListTile(
-                title: const Text('高码率缓存'),
-                subtitle: const Text('允许提前缓存更多数据。设备内存不足时保留默认，不额外等待起播。'),
-                selected: enabled,
-                trailing: enabled ? const Icon(Icons.check) : null,
-                onTap: () => Navigator.pop(sheet, true),
-              ),
-            ]),
-          ),
+      Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (page) => MobileMenuPage(
+          title: '视频缓存',
+          children: [
+            const ListTile(title: Text('仅对随后打开的网络视频生效。')),
+            ListTile(
+              title: const Text('默认缓存'),
+              selected: !enabled,
+              trailing: !enabled ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(page, false),
+            ),
+            ListTile(
+              title: const Text('高码率缓存'),
+              subtitle: const Text('允许提前缓存更多数据。设备内存不足时保留默认，不额外等待起播。'),
+              selected: enabled,
+              trailing: enabled ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(page, true),
+            ),
+          ],
         ),
-      );
+      ));
 }

@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'mobile_caption_style.dart';
 import 'mobile_media3_diagnostics.dart';
 import 'mobile_startup_failure.dart';
 import 'mobile_startup_timing.dart';
@@ -37,6 +38,7 @@ class MobileDolbySurface extends StatelessWidget {
           layoutDirection: TextDirection.ltr,
           creationParams: {
             'softwareVideo': softwareVideo,
+            'captionStyle': MobileCaptionStyle.native,
             if (verifyHdr10Plus) 'verifyHdr10Plus': true,
           },
           creationParamsCodec: const StandardMessageCodec(),

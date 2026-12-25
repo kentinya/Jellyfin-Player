@@ -50,4 +50,23 @@ void main() {
     expect(fields['安卓视频表面'], '应用提交 BT.2020 PQ（10 位）');
     expect(fields['屏幕实际输出'], '未回读');
   });
+
+  test('caption submission is distinguishable from SDR caption fallback', () {
+    String? captionMode(String mode) =>
+        MobileMedia3Diagnostics.fromState({'captionRendering': mode})
+            .values['当前字幕渲染'];
+
+    expect(captionMode('hdr'), '已提交 HDR 字幕图层');
+    expect(captionMode('hdrPq'), '已提交 PQ 字幕图层');
+    expect(captionMode('hdrFallback'), 'HDR 视频 · 普通字幕图层');
+    expect(captionMode('system'), 'Android 系统字幕样式');
+    expect(captionMode('bitmap'), '图片字幕 · Media3 原样显示');
+    expect(captionMode('none'), '此刻没有主字幕');
+    expect(captionMode('unknown'), isNull);
+    expect(
+        MobileMedia3Diagnostics.fromState(
+            {'captionRendering': 'hdrPq', 'captionTargetNits': 300})
+            .values['当前字幕渲染'],
+        '已提交 PQ 字幕图层 · 300 尼特目标');
+  });
 }

@@ -26,7 +26,9 @@ enum CinemaBrowseLayout {
   double heroHeight(double width, double height) => switch (this) {
         desktop => (height * .62).clamp(282.0, 540.0),
         tablet => (width * .49).clamp(280.0, math.max(280.0, height * .70)),
-        phone => (width * .86).clamp(254.0, math.max(254.0, height * .64)),
+        phone => width < height
+            ? (width * 1.25).clamp(254.0, math.max(254.0, height * .70))
+            : (height * .66).clamp(160.0, 360.0),
       };
 
   double cardWidth(double width, {required bool wide}) => switch (this) {

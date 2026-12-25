@@ -13,10 +13,12 @@ class MusicLibraryView extends StatefulWidget {
     required this.onOpen,
     this.onPlay,
     this.library,
+    this.showLibraryTitle = true,
   });
 
   final JellyfinApi api;
   final JellyfinLibrary? library;
+  final bool showLibraryTitle;
   final ValueChanged<JellyfinItem> onOpen;
   final PlayMusic? onPlay;
 
@@ -95,7 +97,7 @@ class _MusicLibraryViewState extends State<MusicLibraryView> {
   Widget build(BuildContext context) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.library case final library?)
+          if (widget.library case final library? when widget.showLibraryTitle)
             Padding(
               padding: const EdgeInsets.fromLTRB(28, 10, 28, 8),
               child: Align(

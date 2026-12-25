@@ -7,14 +7,15 @@ import 'package:flutter/services.dart';
 
 import 'cinema_browse.dart';
 import 'cinema_palette.dart';
+import 'desktop_menu_page.dart';
+import 'desktop_search_page.dart';
+import 'desktop_settings_page.dart';
 import 'jellyfin_api.dart';
 import 'music_library_view.dart';
-import 'playback_preferences.dart';
 import 'quick_connect_dialog.dart';
-import 'session_store.dart';
-import 'screen_library_view.dart';
 import 'screen_library_data.dart';
-import 'video_buffer_profile.dart';
+import 'screen_library_view.dart';
+import 'session_store.dart';
 import 'video_playback_route.dart';
 
 typedef LibraryRoute = Widget Function(JellyfinApi api, JellyfinItem item);
@@ -24,9 +25,7 @@ typedef LibraryMusicAction = void Function(
   List<JellyfinItem> queue,
 );
 
-const _panel = CinemaPalette.panel;
 const _accent = CinemaPalette.accent;
-const _line = CinemaPalette.line;
 
 /// Owns sign-in, dashboard, media browsing and search. Playback entry points
 /// are wired by the app, so browsing does not depend on a playback engine.
@@ -53,9 +52,10 @@ class LibraryPage extends StatefulWidget {
 class _LibraryPageState extends State<LibraryPage> {
   late final api = widget.api ?? JellyfinApi();
   SessionStore get sessions => widget.sessionStore;
-  int _musicRevision = 0;
-  int _videoLibraryRevision = 0;
   final _homeCache = ScreenLibraryHomeCache();
+  final _homeScroll = DesktopHomeScrollController();
+  final _homeRefreshIndicator = GlobalKey<RefreshIndicatorState>();
+  Object? _homeRefreshRequest;
   bool rememberLogin = true;
   bool restoring = true;
   bool _canRetryRestore = false;
@@ -65,26 +65,12 @@ class _LibraryPageState extends State<LibraryPage> {
   final server = TextEditingController(text: 'http://localhost:8096');
   final username = TextEditingController();
   final password = TextEditingController();
-  final search = TextEditingController();
-  final searchFocus = FocusNode();
   List<JellyfinLibrary>? libraries;
-  String? _selectedLibraryId;
-  JellyfinLibrary? get _currentLibrary => libraries
-      ?.where((library) => library.id == _selectedLibraryId)
-      .firstOrNull;
-  bool get _musicSelected => _currentLibrary?.isMusic == true;
   List<JellyfinItem> resumeItems = [];
   List<JellyfinItem> nextUpItems = [];
   String? dashboardWarning;
   String? error;
   bool busy = false;
-  Timer? _searchDebounce;
-  int _searchVersion = 0;
-  bool searching = false;
-  bool searchMoreBusy = false;
-  String? searchError;
-  List<JellyfinItem> searchResults = [];
-  int? searchTotal;
 
   @override
   void initState() {
@@ -170,16 +156,14 @@ class _LibraryPageState extends State<LibraryPage> {
   void _onSessionExpired() {
     // At startup/login the failed request is handled by its initiating flow.
     if (!mounted || libraries == null || _endingSession) return;
-    unawaited(_finishSession(message: '登录已失效，请重新登录。', returnToLogin: true));
+    unawaited(_finishSession(message: '登录已失效，请重新登录。'));
   }
 
-  Future<void> signOut() =>
-      _finishSession(requestRevocation: true, returnToLogin: false);
+  Future<void> signOut() => _finishSession(requestRevocation: true);
 
   Future<void> _finishSession({
     String? message,
     bool requestRevocation = false,
-    required bool returnToLogin,
   }) async {
     if (!mounted || _endingSession) return;
     _endingSession = true;
@@ -191,23 +175,19 @@ class _LibraryPageState extends State<LibraryPage> {
       }
     }
     api.logout();
-    _clearSearch();
     if (mounted) {
       setState(() {
+        _homeRefreshRequest = null;
         _homeCache.clear();
         libraries = null;
         resumeItems = [];
         nextUpItems = [];
-        _selectedLibraryId = null;
-        search.clear();
         dashboardWarning = null;
         password.clear();
         error = message;
         _canRetryRestore = false;
       });
-      if (returnToLogin) {
-        Navigator.of(context).popUntil((route) => route.isFirst);
-      }
+      Navigator.of(context).popUntil((route) => route.isFirst);
     }
     // Clear persistent credentials even if the player needs time to stop.
     final cleared = await _clearRememberedSession();
@@ -229,14 +209,12 @@ class _LibraryPageState extends State<LibraryPage> {
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
     api.onSessionExpired = null;
     api.dispose();
     server.dispose();
     username.dispose();
     password.dispose();
-    search.dispose();
-    searchFocus.dispose();
+    _homeScroll.dispose();
     super.dispose();
   }
 
@@ -303,34 +281,39 @@ class _LibraryPageState extends State<LibraryPage> {
     }
   }
 
-  Future<void> refresh() async {
-    setState(() {
-      busy = true;
-      error = null;
-    });
+  Future<void> _refreshHome() async {
+    final token = api.token;
+    if (token == null || _loginBusy || _homeRefreshRequest != null) return;
+    final request = _homeRefreshRequest = Object();
+    bool current() =>
+        mounted &&
+        !_endingSession &&
+        identical(request, _homeRefreshRequest) &&
+        api.token == token;
+
+    if (error != null) setState(() => error = null);
     try {
       final views = await api.fetchLibraries();
-      if (!mounted || _endingSession) return;
-      setState(() {
-        libraries = views;
-        if (_selectedLibraryId != null && _currentLibrary == null) {
-          _selectedLibraryId = null;
-          _clearSearch();
-          search.clear();
-        }
-      });
-      await _loadDashboard();
+      if (!current()) return;
+      _homeCache.clear();
+      setState(() => libraries = views);
+      await Future.wait([
+        _loadDashboard(),
+        for (final library in views.where((view) => !view.isMusic).take(2))
+          _settleFeaturedShelf(library),
+      ]);
     } catch (e) {
-      if (mounted && libraries != null) setState(() => error = e.toString());
+      if (current()) setState(() => error = '首页刷新失败，可下拉重试：$e');
     } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          _homeCache.clear();
-          _videoLibraryRevision++;
-          _musicRevision++;
-        });
-      }
+      if (identical(request, _homeRefreshRequest)) _homeRefreshRequest = null;
+    }
+  }
+
+  Future<void> _settleFeaturedShelf(JellyfinLibrary library) async {
+    try {
+      await _homeCache.recent(library, () => fetchRecentShelf(api, library));
+    } catch (_) {
+      // The shelf itself shows an error and a retry action.
     }
   }
 
@@ -352,99 +335,25 @@ class _LibraryPageState extends State<LibraryPage> {
     }
   }
 
-  void _clearSearch() {
-    _searchDebounce?.cancel();
-    _searchVersion++;
-    searchResults = [];
-    searchError = null;
-    searchTotal = null;
-    searching = false;
-    searchMoreBusy = false;
-  }
-
-  void _searchChanged(String value) {
-    _clearSearch();
-    setState(() => searching = value.trim().isNotEmpty);
-    if (!searching) return;
-    final version = _searchVersion;
-    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
-      unawaited(_fetchSearchPage(version: version, reset: true));
-    });
-  }
-
-  Future<void> _fetchSearchPage({
-    required int version,
-    required bool reset,
-  }) async {
-    if (version != _searchVersion || api.userId == null) return;
-    if (!reset && (searching || searchMoreBusy)) return;
-    final term = search.text.trim();
-    if (term.isEmpty) return;
-    final offset = reset ? 0 : searchResults.length;
-    setState(() {
-      if (reset) {
-        searching = true;
-      } else {
-        searchMoreBusy = true;
-      }
-      searchError = null;
-    });
-    try {
-      final page = await api.searchItems(
-        term,
-        startIndex: offset,
-        types: _currentLibrary?.searchTypes ?? JellyfinLibrary.allSearchTypes,
-        parentId: _currentLibrary?.id,
-        includeFileName: true,
-      );
-      if (!mounted || version != _searchVersion) return;
-      setState(() {
-        if (reset) {
-          searchResults = page.items;
-        } else {
-          final ids = searchResults.map((i) => i.id).toSet();
-          searchResults = [
-            ...searchResults,
-            ...page.items.where((i) => ids.add(i.id)),
-          ];
-        }
-        searchTotal = page.total ??
-            (page.items.length < 48 ? searchResults.length : null);
-      });
-    } catch (e) {
-      if (mounted && version == _searchVersion) {
-        setState(() => searchError = '服务器搜索失败：$e');
-      }
-    } finally {
-      if (mounted && version == _searchVersion) {
-        setState(() {
-          searching = false;
-          searchMoreBusy = false;
-        });
-      }
-    }
-  }
-
   void _playMusic(JellyfinItem item, List<JellyfinItem> queue) =>
       widget.playMusic(api, item, queue);
 
   Future<void> openItem(JellyfinItem item) async {
     if (item.isAudio) {
-      final songs = searchResults.where((entry) => entry.isAudio).toList();
-      _playMusic(
-        item,
-        songs.any((entry) => entry.id == item.id) ? songs : [item],
-      );
+      _playMusic(item, [item]);
       return;
     }
-    await Navigator.of(context).push(
+    final music = item.type == 'MusicAlbum';
+    await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => item.type == 'MusicAlbum'
+        builder: (_) => music
             ? MusicAlbumPage(api: api, album: item, onPlay: _playMusic)
             : widget.openMediaDetails(api, item),
       ),
     );
-    if (mounted && !_musicSelected) await _refreshAfterViewing();
+    if (mounted && !music && !_endingSession && libraries != null) {
+      await _loadDashboard();
+    }
   }
 
   @override
@@ -567,446 +476,72 @@ class _LibraryPageState extends State<LibraryPage> {
       );
 
   Widget _libraryPage() {
-    final term = search.text.trim().toLowerCase();
-    final filtered = searchResults;
+    final notices = [error, dashboardWarning].nonNulls;
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
-            searchFocus.requestFocus(),
+        ...desktopSearchShortcuts(_openSearch),
         const SingleActivator(LogicalKeyboardKey.f5): () {
-          unawaited(refresh());
+          unawaited(_homeRefreshIndicator.currentState?.show());
         },
       },
       child: Focus(
         autofocus: true,
         child: Scaffold(
           backgroundColor: CinemaPalette.libraryCanvas,
-          bottomNavigationBar: Builder(
-            builder: (context) => CinemaDock(
-              key: const ValueKey('desktop-cinema-dock'),
-              layout: CinemaBrowseLayout.desktop,
-              selected: term.isNotEmpty
-                  ? 3
-                  : _currentLibrary == null
-                      ? 0
-                      : 1,
-              onHome: () => _selectLibrary(null),
-              onLibraries: _browseLibraries,
-              onSettings: () => Scaffold.of(context).openDrawer(),
-              onSearch: searchFocus.requestFocus,
-              homeKey: const ValueKey('library-home'),
-              librariesKey: const ValueKey('desktop-library-dock'),
-            ),
-          ),
-          drawer: Drawer(
-            backgroundColor: CinemaPalette.librarySidebar,
-            width: 264,
-            child: Builder(builder: (context) => _librarySettings(context)),
-          ),
-          body: LayoutBuilder(
-            builder: (context, size) {
-              final overlay = _currentLibrary == null &&
-                  term.isEmpty &&
-                  !busy &&
-                  error == null;
-              final compact = size.maxWidth < 700;
-              final toolbar = _libraryToolbar(context, compact: compact);
-              return Stack(
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (!overlay) const SizedBox(height: 63),
-                      if (busy) const LinearProgressIndicator(minHeight: 2),
-                      if (error != null)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 28),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.wifi_off_rounded,
-                                size: 18,
-                                color: Colors.orangeAccent,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  error!,
-                                  style: const TextStyle(
-                                    color: Colors.orangeAccent,
-                                  ),
-                                ),
-                              ),
-                              TextButton.icon(
-                                onPressed: busy ? null : refresh,
-                                icon: const Icon(Icons.refresh),
-                                label: const Text('重试连接'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (searching)
-                        const LinearProgressIndicator(minHeight: 2),
-                      if (searchError != null)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 28),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  searchError!,
-                                  style: const TextStyle(
-                                    color: Colors.orangeAccent,
-                                  ),
-                                ),
-                              ),
-                              TextButton(
-                                onPressed: () => _fetchSearchPage(
-                                  version: _searchVersion,
-                                  reset: true,
-                                ),
-                                child: const Text('重试'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (_musicSelected && term.isEmpty)
-                        Expanded(
-                          child: MusicLibraryView(
-                            key: ValueKey((
-                              _musicRevision,
-                              _currentLibrary?.id,
-                            )),
-                            library: _currentLibrary,
-                            api: api,
-                            onOpen: openItem,
-                            onPlay: _playMusic,
-                          ),
-                        )
-                      else if (term.isEmpty)
-                        Expanded(
-                          child: ScreenLibraryView(
-                            libraries: libraries!,
-                            selectedLibrary: _currentLibrary,
-                            homeCache: _homeCache,
-                            api: api,
-                            refreshRevision: _videoLibraryRevision,
-                            resume: resumeItems,
-                            upNext: nextUpItems,
-                            warning: dashboardWarning,
-                            heroHeaderInset: overlay ? 62 : 0,
-                            onOpen: openItem,
-                            onPlay: _playFromWatchShelf,
-                            onNavigate: _selectLibrary,
-                            onBrowseLibraries: _browseLibraries,
-                          ),
-                        )
-                      else
-                        Expanded(
-                          child: ListView(
-                            children: [
-                              if (filtered.isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    28,
-                                    22,
-                                    28,
-                                    0,
-                                  ),
-                                  child: Text(
-                                    '匹配媒体 · ${filtered.length} 项',
-                                    style:
-                                        Theme.of(context).textTheme.titleLarge,
-                                  ),
-                                ),
-                              if (filtered.isEmpty &&
-                                  !searching &&
-                                  searchError == null)
-                                Padding(
-                                  padding: const EdgeInsets.all(32),
-                                  child: Center(child: Text('服务器上没有匹配的媒体')),
-                                )
-                              else if (_musicSelected) ...[
-                                for (final item in filtered)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 28,
-                                    ),
-                                    child: MusicTrackRow(
-                                      api: api,
-                                      item: item,
-                                      showFileName: true,
-                                      onTap: () => openItem(item),
-                                    ),
-                                  ),
-                              ] else
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    28,
-                                    16,
-                                    28,
-                                    28,
-                                  ),
-                                  child: LayoutBuilder(
-                                    builder: (context, constraints) {
-                                      final columns =
-                                          (constraints.maxWidth / 168)
-                                              .floor()
-                                              .clamp(1, 9);
-                                      return GridView.builder(
-                                        shrinkWrap: true,
-                                        physics:
-                                            const NeverScrollableScrollPhysics(),
-                                        gridDelegate:
-                                            SliverGridDelegateWithFixedCrossAxisCount(
-                                          crossAxisCount: columns,
-                                          childAspectRatio: .61,
-                                          mainAxisSpacing: 24,
-                                          crossAxisSpacing: 18,
-                                        ),
-                                        itemCount: filtered.length,
-                                        itemBuilder: (_, index) => _MediaTile(
-                                          api: api,
-                                          item: filtered[index],
-                                          onTap: () =>
-                                              openItem(filtered[index]),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                              if (term.isNotEmpty && filtered.isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    28,
-                                    0,
-                                    28,
-                                    28,
-                                  ),
-                                  child: Center(
-                                    child: searchMoreBusy
-                                        ? const CircularProgressIndicator()
-                                        : TextButton.icon(
-                                            onPressed: searchTotal != null &&
-                                                    filtered.length >=
-                                                        searchTotal!
-                                                ? null
-                                                : () => _fetchSearchPage(
-                                                      version: _searchVersion,
-                                                      reset: false,
-                                                    ),
-                                            icon: const Icon(Icons.expand_more),
-                                            label: Text(
-                                              searchTotal == null
-                                                  ? '加载更多结果'
-                                                  : '已显示 ${filtered.length} / $searchTotal · 加载更多',
-                                            ),
-                                          ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                  Positioned(top: 0, left: 0, right: 0, child: toolbar),
-                ],
-              );
+          bottomNavigationBar: CinemaDock(
+            key: const ValueKey('desktop-cinema-dock'),
+            layout: CinemaBrowseLayout.desktop,
+            selected: 0,
+            onHome: () {
+              if (_homeScroll.hasClients) {
+                unawaited(_homeScroll.animateTo(0,
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOut));
+              }
             },
+            onLibraries: _browseLibraries,
+            onSettings: _openSettings,
+            onSearch: _openSearch,
+            homeKey: const ValueKey('library-home'),
+            librariesKey: const ValueKey('desktop-library-dock'),
           ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _editVideoCache() async {
-    final form = GlobalKey<FormState>();
-    var size = PlaybackPreferences.videoCacheMiB;
-    final result = await showDialog<int>(
-      context: context,
-      builder: (dialog) {
-        void save() {
-          if (!form.currentState!.validate()) return;
-          form.currentState!.save();
-          Navigator.pop(dialog, size);
-        }
-
-        return AlertDialog(
-          title: const Text('高码率缓存'),
-          content: Form(
-            key: form,
-            child: TextFormField(
-              initialValue: size?.toString(),
-              autofocus: true,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: '预读缓存上限（MiB）',
-                helperText: '1–1024 MiB，下次打开视频生效',
-              ),
-              validator: (value) =>
-                  VideoBufferProfile.isValid(int.tryParse(value ?? ''))
-                      ? null
-                      : '请输入 1–1024 的整数',
-              onSaved: (value) => size = int.tryParse(value ?? ''),
-              onFieldSubmitted: (_) => save(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog, 0),
-              child: const Text('恢复默认'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: const Text('取消'),
-            ),
-            FilledButton(onPressed: save, child: const Text('保存')),
-          ],
-        );
-      },
-    );
-    if (!mounted || result == null) return;
-    setState(
-        () => PlaybackPreferences.videoCacheMiB = result == 0 ? null : result);
-  }
-
-  Widget _librarySettings(BuildContext context) {
-    final cache = PlaybackPreferences.videoCacheMiB;
-    return SizedBox(
-      width: 264,
-      child: Container(
-        decoration: const BoxDecoration(
-          color: CinemaPalette.librarySidebar,
-          border: Border(right: BorderSide(color: _line)),
-        ),
-        padding: const EdgeInsets.fromLTRB(9, 16, 9, 14),
-        child: Material(
-          type: MaterialType.transparency,
-          child: ListView(
+          body: Stack(
+            fit: StackFit.expand,
             children: [
-              const Padding(
-                padding: EdgeInsets.only(left: 12, bottom: 20),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.play_circle_outline_rounded,
-                      color: CinemaPalette.libraryAccent,
-                      size: 20,
-                    ),
-                    SizedBox(width: 9),
-                    Text(
-                      'CINEMA',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.6,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ],
+              RefreshIndicator(
+                key: _homeRefreshIndicator,
+                edgeOffset: 54,
+                semanticsLabel: '刷新首页',
+                onRefresh: _refreshHome,
+                child: ScreenLibraryView(
+                  libraries: libraries!,
+                  homeCache: _homeCache,
+                  homeScrollController: _homeScroll,
+                  api: api,
+                  refreshRevision: 0,
+                  resume: resumeItems,
+                  upNext: nextUpItems,
+                  warning: notices.isEmpty ? null : notices.join('\n'),
+                  heroHeaderInset: 62,
+                  onOpen: openItem,
+                  onPlay: _playFromWatchShelf,
+                  onNavigate: _openLibraryById,
+                  onBrowseLibraries: _browseLibraries,
                 ),
               ),
-              if (Platform.isWindows)
-                PopupMenuButton<VideoAudioMenuAction>(
-                  tooltip: '视频音频输出模式',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                    title: const Text('视频音频输出', style: TextStyle(fontSize: 13)),
-                    subtitle: Text(
-                      PlaybackPreferences.videoHdmiPassthrough
-                          ? 'HDMI 直通已启用'
-                          : PlaybackPreferences.videoAudioAccess.label,
-                      style: const TextStyle(fontSize: 10),
-                    ),
-                    trailing: const Icon(Icons.expand_more_rounded),
+              Positioned(
+                top: 8,
+                left: 20,
+                right: 20,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: CinemaServerBadge(
+                    name: api.serverName ??
+                        Uri.tryParse(api.baseUrl)?.host ??
+                        'Jellyfin',
+                    onPressed: _openSettings,
                   ),
-                  onSelected: (option) => setState(() {
-                    switch (option) {
-                      case VideoAudioMenuAction.shared:
-                        PlaybackPreferences.videoAudioAccess =
-                            VideoAudioAccess.shared;
-                      case VideoAudioMenuAction.exclusive:
-                        PlaybackPreferences.videoAudioAccess =
-                            VideoAudioAccess.exclusive;
-                      case VideoAudioMenuAction.toggleHdmiPassthrough:
-                        PlaybackPreferences.videoHdmiPassthrough =
-                            !PlaybackPreferences.videoHdmiPassthrough;
-                    }
-                  }),
-                  itemBuilder: (_) => [
-                    for (final mode in VideoAudioAccess.values)
-                      CheckedPopupMenuItem(
-                        checked: PlaybackPreferences.videoAudioAccess == mode,
-                        value: mode == VideoAudioAccess.exclusive
-                            ? VideoAudioMenuAction.exclusive
-                            : VideoAudioMenuAction.shared,
-                        child: ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(mode.label),
-                          subtitle: Text(
-                            mode == VideoAudioAccess.exclusive
-                                ? 'PCM 独占请求；下一次打开视频生效'
-                                : 'PCM 共享模式；不切换直通开关',
-                          ),
-                        ),
-                      ),
-                    const PopupMenuDivider(),
-                    CheckedPopupMenuItem(
-                      value: VideoAudioMenuAction.toggleHdmiPassthrough,
-                      checked: PlaybackPreferences.videoHdmiPassthrough,
-                      child: const ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text('HDMI 码流直通'),
-                        subtitle: Text('仅推荐用于支持的功放或回音壁；下次打开视频生效'),
-                      ),
-                    ),
-                  ],
                 ),
-              if (Platform.isWindows)
-                ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                  title: const Text('高码率缓存', style: TextStyle(fontSize: 13)),
-                  subtitle: Text(
-                    cache == null ? '默认缓存' : '$cache MiB',
-                    style: const TextStyle(fontSize: 10),
-                  ),
-                  trailing: const Icon(Icons.edit_outlined, size: 18),
-                  onTap: _editVideoCache,
-                ),
-              SwitchListTile(
-                dense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                title: const Text('硬件解码', style: TextStyle(fontSize: 13)),
-                subtitle: const Text(
-                  '切换后对新播放生效',
-                  style: TextStyle(fontSize: 10),
-                ),
-                value: PlaybackPreferences.hardwareAcceleration,
-                onChanged: (v) => setState(
-                  () => PlaybackPreferences.hardwareAcceleration = v,
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Text(
-                  api.serverName ?? 'Jellyfin',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white54),
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextButton.icon(
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  unawaited(signOut());
-                },
-                icon: const Icon(Icons.logout),
-                label: const Text('退出登录'),
               ),
             ],
           ),
@@ -1015,232 +550,147 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
-  Widget _libraryToolbar(BuildContext context, {required bool compact}) {
-    final searchBox = SizedBox(
-      width: compact ? 150 : 210,
-      child: TextField(
-        controller: search,
-        focusNode: searchFocus,
-        onChanged: _searchChanged,
-        style: const TextStyle(fontSize: 13),
-        decoration: InputDecoration(
-          prefixIcon: const Icon(Icons.search_rounded, size: 18),
-          hintText: '搜索',
-          isDense: true,
-          filled: true,
-          fillColor: const Color(0xDD34414C),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(22),
-            borderSide: BorderSide.none,
-          ),
-          contentPadding:
-              const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
-        ),
-      ),
-    );
-    return Padding(
-      padding: EdgeInsets.fromLTRB(compact ? 10 : 20, 8, compact ? 10 : 20, 8),
-      child: Row(
-        children: [
-          Flexible(
-            child: CinemaServerBadge(
-              name: api.serverName ??
-                  Uri.tryParse(api.baseUrl)?.host ??
-                  'Jellyfin',
-              onPressed: () => Scaffold.of(context).openDrawer(),
-            ),
-          ),
-          if (_currentLibrary case final library?) ...[
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(library.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700)),
-            ),
-          ],
-          const Spacer(),
-          searchBox,
-          const SizedBox(width: 5),
-          IconButton.filledTonal(
-            tooltip: '刷新媒体库',
-            onPressed: busy ? null : refresh,
-            icon: const Icon(Icons.refresh_rounded, size: 18),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _browseLibraries() async {
+  void _browseLibraries() {
     final views = libraries!;
-    final chosen = await showDialog<JellyfinLibrary>(
-      context: context,
-      builder: (dialog) => SimpleDialog(
-        title: const Text('资源库'),
+    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => DesktopMenuPage(
+        title: '媒体库',
         children: [
-          if (views.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 24, vertical: 10),
-              child: Text('当前账号没有可浏览的媒体库。'),
-            ),
+          if (views.isEmpty) const ListTile(title: Text('当前账号没有可浏览的媒体库。')),
           for (final library in views)
             ListTile(
               key: ValueKey('library-${library.id}'),
-              selected: library.id == _selectedLibraryId,
               leading: Icon(cinemaLibraryIcon(library)),
               title: Text(library.name),
-              onTap: () => Navigator.pop(dialog, library),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => _openLibrary(library),
             ),
         ],
       ),
-    );
-    if (mounted && chosen != null) _selectLibrary(chosen.id);
+    )));
+  }
+
+  void _openLibraryById(String id) {
+    final library = libraries?.where((entry) => entry.id == id).firstOrNull;
+    if (library != null) _openLibrary(library);
+  }
+
+  void _openLibrary(JellyfinLibrary library) {
+    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => _CatalogPage(
+        api: api,
+        library: library,
+        onOpen: openItem,
+        onPlay: _playFromWatchShelf,
+        playMusic: _playMusic,
+        onSearch: (open) => _openSearch(library: library, onOpen: open),
+      ),
+    )));
+  }
+
+  void _openSettings() {
+    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => DesktopSettingsPage(
+        windows: Platform.isWindows,
+        onSignOut: signOut,
+      ),
+    )));
+  }
+
+  void _openSearch({
+    JellyfinLibrary? library,
+    ValueChanged<JellyfinItem>? onOpen,
+  }) {
+    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => DesktopSearchPage(
+        api: api,
+        library: library,
+        onOpen: onOpen ?? openItem,
+        onPlay: _playMusic,
+      ),
+    )));
   }
 
   Future<void> _playFromWatchShelf(JellyfinItem item) async {
     if (!item.playable || item.isAudio) return;
     await Navigator.of(context)
         .push(VideoPlaybackRoute(builder: (_) => widget.openVideo(api, item)));
-    if (mounted) await _refreshAfterViewing();
-  }
-
-  Future<void> _refreshAfterViewing() async {
-    if (_currentLibrary != null && !_musicSelected) {
-      setState(() => _videoLibraryRevision++);
-    }
-    // Resume and Next Up change as you watch; the server libraries and their
-    // recently added items do not need to be downloaded again on return.
-    await _loadDashboard();
-  }
-
-  void _selectLibrary(String? id) {
-    _clearSearch();
-    setState(() {
-      _selectedLibraryId = id;
-      search.clear();
-    });
+    if (mounted && !_endingSession && libraries != null) await _loadDashboard();
   }
 }
 
-class _MediaTile extends StatefulWidget {
-  final JellyfinApi api;
-  final JellyfinItem item;
-  final VoidCallback onTap;
-  const _MediaTile({
+class _CatalogPage extends StatefulWidget {
+  const _CatalogPage({
     required this.api,
-    required this.item,
-    required this.onTap,
+    required this.library,
+    required this.onOpen,
+    required this.onPlay,
+    required this.playMusic,
+    required this.onSearch,
   });
+
+  final JellyfinApi api;
+  final JellyfinLibrary library;
+  final Future<void> Function(JellyfinItem) onOpen, onPlay;
+  final PlayMusic playMusic;
+  final void Function(ValueChanged<JellyfinItem>) onSearch;
+
   @override
-  State<_MediaTile> createState() => _MediaTileState();
+  State<_CatalogPage> createState() => _CatalogPageState();
 }
 
-class _MediaTileState extends State<_MediaTile> {
-  bool hovered = false;
-  JellyfinApi get api => widget.api;
-  JellyfinItem get item => widget.item;
+class _CatalogPageState extends State<_CatalogPage> {
+  int _revision = 0;
+
+  void _search() =>
+      widget.onSearch((item) => unawaited(_view(widget.onOpen, item)));
+
+  Future<void> _view(
+      Future<void> Function(JellyfinItem) action, JellyfinItem item) async {
+    await action(item);
+    if (mounted && widget.api.token != null && !widget.library.isMusic) {
+      setState(() => _revision++);
+    }
+  }
 
   @override
-  Widget build(BuildContext context) => InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: widget.onTap,
-        onHover: (value) => setState(() => hovered = value),
-        mouseCursor: SystemMouseCursors.click,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: Image.network(
-                      api.imageUrl(item.id).toString(),
-                      headers: api.mediaHeaders,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) => Container(
-                        color: _panel,
-                        child: Icon(
-                          item.type == 'MusicAlbum' ? Icons.album : Icons.movie,
-                          size: 54,
-                          color: Colors.white24,
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (hovered)
-                    Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          border: Border.all(color: _accent, width: 2),
-                          borderRadius: BorderRadius.circular(12),
-                          gradient: const LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [Colors.transparent, Color(0xA6000000)],
-                          ),
-                        ),
-                        child: Align(
-                          alignment: Alignment.bottomRight,
-                          child: Padding(
-                            padding: const EdgeInsets.all(10),
-                            child: Icon(
-                              item.playable
-                                  ? Icons.play_circle_fill_rounded
-                                  : Icons.arrow_circle_right_rounded,
-                              size: 38,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (item.playbackPositionTicks > 0 &&
-                      item.runTimeTicks != null &&
-                      item.runTimeTicks! > 0)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: LinearProgressIndicator(
-                        value: (item.playbackPositionTicks / item.runTimeTicks!)
-                            .clamp(0.0, 1.0),
-                        minHeight: 4,
-                        backgroundColor: Colors.black54,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 9),
-            Text(
-              item.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontWeight: FontWeight.w600,
-                color: hovered ? _accent : Colors.white,
-              ),
-            ),
-            Text(
-              item.subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white54, fontSize: 12),
-            ),
-            if (item.fileName case final fileName? when item.playable)
-              Tooltip(
-                message: fileName,
-                child: Text(
-                  fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+  Widget build(BuildContext context) => CallbackShortcuts(
+        bindings: desktopSearchShortcuts(_search),
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            backgroundColor: CinemaPalette.libraryCanvas,
+            appBar: AppBar(
+              title: Text(widget.library.name),
+              actions: [
+                IconButton(
+                  tooltip: '搜索此媒体库',
+                  icon: const Icon(Icons.search_rounded),
+                  onPressed: _search,
                 ),
-              ),
-          ],
+              ],
+            ),
+            body: widget.library.isMusic
+                ? MusicLibraryView(
+                    library: widget.library,
+                    showLibraryTitle: false,
+                    api: widget.api,
+                    onOpen: (item) => _view(widget.onOpen, item),
+                    onPlay: widget.playMusic,
+                  )
+                : ScreenLibraryView(
+                    libraries: const [],
+                    selectedLibrary: widget.library,
+                    showLibraryTitle: false,
+                    api: widget.api,
+                    refreshRevision: _revision,
+                    resume: const [],
+                    upNext: const [],
+                    onOpen: (item) => _view(widget.onOpen, item),
+                    onPlay: (item) => _view(widget.onPlay, item),
+                    onNavigate: (_) {},
+                  ),
+          ),
         ),
       );
 }

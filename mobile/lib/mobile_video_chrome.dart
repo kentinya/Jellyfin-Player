@@ -7,6 +7,7 @@ import 'package:jellyfin_universal_player/video_segments.dart';
 import 'package:jellyfin_universal_player/video_trickplay.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'mobile_caption_style.dart';
 import 'mobile_video_options.dart';
 import 'mobile_video_gestures.dart';
 
@@ -37,6 +38,7 @@ class MobileVideoChrome extends StatefulWidget {
     this.gestureLevels,
     this.gestureCurrent,
     this.loadPreview,
+    this.showFlutterCaptions = true,
     this.secondaryText,
     this.playbackStatus,
     this.decoderPicker,
@@ -56,6 +58,7 @@ class MobileVideoChrome extends StatefulWidget {
   final Future<TrickplayPreviewSource?> Function()? loadPreview;
   final Duration hideAfter;
   final ValueListenable<String>? secondaryText;
+  final bool showFlutterCaptions;
   final Widget? playbackStatus, decoderPicker;
 
   @override
@@ -222,14 +225,16 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
 
           if (widget.pictureInPicture) {
             return Stack(fit: StackFit.expand, children: [
-              IgnorePointer(
-                child: _PrimaryCaption(
-                  player: widget.player,
-                  textScale: (width / 800).clamp(.20, .55).toDouble(),
-                  padding: const EdgeInsets.all(4),
+              if (widget.showFlutterCaptions)
+                IgnorePointer(
+                  child: _PrimaryCaption(
+                    player: widget.player,
+                    fontSize: MobileCaptionStyle.size(imageHeight),
+                    padding: const EdgeInsets.all(4),
+                  ),
                 ),
-              ),
-              if (widget.secondaryText case final cue?)
+              if (widget.secondaryText case final cue?
+                  when widget.showFlutterCaptions)
                 Align(
                   alignment: Alignment.topCenter,
                   child: ValueListenableBuilder<String>(
@@ -238,7 +243,8 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                         ? const SizedBox.shrink()
                         : _OutlinedCaption(
                             text,
-                            fontSize: (width / 27).clamp(7, 13).toDouble(),
+                            fontSize: MobileCaptionStyle.size(imageHeight,
+                                secondary: true),
                             maxLines: 2,
                           ),
                   ),
@@ -276,23 +282,24 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                   levels: widget.gestureLevels,
                 ),
               ),
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: _PrimaryCaption(
-                    player: widget.player,
-                    textScale: math
-                        .sqrt((width * height / (1920 * 1080)).clamp(0.0, 1.0)),
-                    padding: EdgeInsets.fromLTRB(
-                        16,
-                        0,
-                        16,
-                        _shown && widget.ready
-                            ? math.max(captionBottom, controlsClearance)
-                            : captionBottom),
+              if (widget.showFlutterCaptions)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: _PrimaryCaption(
+                      player: widget.player,
+                      fontSize: MobileCaptionStyle.size(imageHeight),
+                      padding: EdgeInsets.fromLTRB(
+                          16,
+                          0,
+                          16,
+                          _shown && widget.ready
+                              ? math.max(captionBottom, controlsClearance)
+                              : captionBottom),
+                    ),
                   ),
                 ),
-              ),
-              if (widget.secondaryText case final cue?)
+              if (widget.secondaryText case final cue?
+                  when widget.showFlutterCaptions)
                 Positioned(
                   top: math.max(padding.top + (portrait ? 12 : 58),
                       frameTop + (portrait ? 14 : 22)),
@@ -307,8 +314,8 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                               child: _OutlinedCaption(
                                 text,
                                 textKey: const ValueKey('mobile-secondary-cue'),
-                                fontSize:
-                                    (width * .038).clamp(15, 23).toDouble(),
+                                fontSize: MobileCaptionStyle.size(imageHeight,
+                                    secondary: true),
                                 maxLines: 5,
                               ),
                             ),
@@ -670,10 +677,10 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
 /// MediaKit's default SubtitleView would also append the second slot below.
 class _PrimaryCaption extends StatelessWidget {
   const _PrimaryCaption(
-      {required this.player, required this.textScale, this.padding});
+      {required this.player, required this.fontSize, this.padding});
   final EdgeInsets? padding;
   final Player player;
-  final double textScale;
+  final double fontSize;
 
   @override
   Widget build(BuildContext context) => StreamBuilder<List<String>>(
@@ -689,8 +696,7 @@ class _PrimaryCaption extends StatelessWidget {
               child: _OutlinedCaption(
                 main,
                 textKey: const ValueKey('mobile-primary-cue'),
-                fontSize: 32,
-                textScaler: TextScaler.linear(textScale),
+                fontSize: fontSize,
               ),
             ),
           );
@@ -701,17 +707,16 @@ class _PrimaryCaption extends StatelessWidget {
 /// Keep the fill opaque and the edge sharp without blurring thin strokes.
 class _OutlinedCaption extends StatelessWidget {
   const _OutlinedCaption(this.text,
-      {required this.fontSize, this.textKey, this.textScaler, this.maxLines});
+      {required this.fontSize, this.textKey, this.maxLines});
 
   final String text;
   final double fontSize;
   final Key? textKey;
-  final TextScaler? textScaler;
   final int? maxLines;
 
   @override
   Widget build(BuildContext context) {
-    final scaler = textScaler ?? MediaQuery.textScalerOf(context);
+    final scaler = MediaQuery.textScalerOf(context);
     final base = TextStyle(
       fontSize: fontSize,
       height: 1.25,
@@ -730,12 +735,21 @@ class _OutlinedCaption extends StatelessWidget {
       ..color = Colors.black
       ..style = PaintingStyle.stroke
       ..strokeJoin = StrokeJoin.round
-      ..strokeWidth = (scaler.scale(fontSize) * .16).clamp(1.0, 4.0);
+      ..strokeWidth = MobileCaptionStyle.stroke(scaler.scale(fontSize));
     return Stack(
       alignment: Alignment.center,
       clipBehavior: Clip.none,
       children: [
-        ExcludeSemantics(child: line(base.copyWith(foreground: edge))),
+        ExcludeSemantics(
+          child: Stack(
+            alignment: Alignment.center,
+            clipBehavior: Clip.none,
+            children: [
+              line(base.copyWith(color: Colors.black)),
+              line(base.copyWith(foreground: edge)),
+            ],
+          ),
+        ),
         line(base.copyWith(color: Colors.white), key: textKey),
       ],
     );

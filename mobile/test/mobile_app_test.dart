@@ -100,6 +100,33 @@ class _ResumeApi extends _Api {
   }
 }
 
+class _EmptyRefreshApi extends _Api {
+  int libraries = 0;
+  int resumes = 0;
+  int recommendations = 0;
+  final refreshedLibraries = Completer<List<JellyfinLibrary>>();
+
+  @override
+  Future<List<JellyfinLibrary>> fetchLibraries() async {
+    if (++libraries == 1) return [];
+    return refreshedLibraries.future;
+  }
+
+  @override
+  Future<List<JellyfinItem>> fetchResume(
+      {int limit = 24, String? parentId}) async {
+    resumes++;
+    return [];
+  }
+
+  @override
+  Future<List<JellyfinItem>> fetchNextUp(
+      {String? seriesId, String? parentId, int limit = 24}) async {
+    recommendations++;
+    return [];
+  }
+}
+
 class _ApiWithFeatured extends _Api {
   @override
   List<JellyfinItem> get featuredMovies => const [
@@ -160,8 +187,12 @@ void main() {
     Future<void> cacheMenu() async {
       await tester.tap(find.byTooltip('设置'));
       await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, '设置'), findsOneWidget);
+      expect(find.byType(BottomSheet), findsNothing);
       await tester.tap(find.text('视频缓存'));
       await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, '视频缓存'), findsOneWidget);
+      expect(find.byType(BottomSheet), findsNothing);
     }
 
     bool selected(String title) =>
@@ -171,6 +202,21 @@ void main() {
     await tester.tap(find.text('高码率缓存'));
     await tester.pumpAndSettle();
     expect(values, {'mobile_video_high_bitrate_cache_v1': 'on'});
+    expect(find.widgetWithText(AppBar, '设置'), findsOneWidget);
+    await tester.tap(find.text('视频输出设置'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '视频输出设置'), findsOneWidget);
+    expect(find.byType(SwitchListTile), findsNWidgets(2));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('高级音频'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '高级音频'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mobile-home-dock')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(MobileApp(api: _Api(), sessions: _Sessions()));
     await tester.pumpAndSettle();
@@ -179,6 +225,27 @@ void main() {
     await tester.tap(find.text('默认缓存'));
     await tester.pumpAndSettle();
     expect(values, {'mobile_video_high_bitrate_cache_v1': 'off'});
+  });
+
+  testWidgets('an empty home refreshes by dragging and waits for the request',
+      (tester) async {
+    final api = _EmptyRefreshApi();
+    await tester.pumpWidget(MobileApp(api: api, sessions: _Sessions()));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('刷新'), findsNothing);
+    expect(find.text('还没有可展示的影片'), findsOneWidget);
+    final home = find.byKey(const PageStorageKey('mobile-cinema-home'));
+    await tester.dragFrom(
+        tester.getTopLeft(home) + const Offset(180, 100), const Offset(0, 340));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.libraries, 2);
+    expect(api.resumes, 2);
+    expect(api.recommendations, 2);
+    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+    api.refreshedLibraries.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.byType(RefreshProgressIndicator), findsNothing);
   });
 
   testWidgets('phone uses touch navigation and opens playback route',
@@ -253,8 +320,9 @@ void main() {
     tester.view.physicalSize = const Size(320, 680);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _ApiWithFeatured();
     await tester.pumpWidget(MobileApp(
-      api: _ApiWithFeatured(),
+      api: api,
       sessions: _Sessions(),
       playbackBuilder: (_, item) => Scaffold(body: Text('Playing ${item.id}')),
     ));
@@ -262,6 +330,7 @@ void main() {
     final pages = find.byKey(const ValueKey('featured-carousel'));
     double? page() => tester.widget<PageView>(pages).controller!.page;
     expect(page(), 0);
+    expect(tester.getSize(pages), const Size(320, 400));
     await tester.pump(const Duration(seconds: 8));
     expect(page(), 0);
     await tester.dragFrom(
@@ -269,6 +338,17 @@ void main() {
       const Offset(-230, 0),
     );
     await tester.pumpAndSettle();
+    expect(page(), 1);
+    expect(find.byType(RefreshProgressIndicator), findsNothing);
+    int movieRequests() =>
+        api.recentParents.where((id) => id == 'movies').length;
+    expect(movieRequests(), 1);
+    await tester.dragFrom(
+      tester.getTopLeft(pages) + const Offset(150, 100),
+      const Offset(0, 300),
+    );
+    await tester.pumpAndSettle();
+    expect(movieRequests(), 2);
     expect(page(), 1);
     await tester.tap(find.byKey(const ValueKey('featured-play')));
     await tester.pumpAndSettle();
@@ -346,7 +426,7 @@ void main() {
     final dock = find.byKey(const ValueKey('mobile-cinema-dock-tablet'));
     final pages = find.byKey(const ValueKey('featured-carousel'));
     expect(dock, findsOneWidget);
-    expect(tester.getSize(pages).width, 800);
+    expect(tester.getSize(pages), const Size(800, 392));
     await tester.dragFrom(
       tester.getTopLeft(pages) + const Offset(660, 120),
       const Offset(-510, 0),
@@ -355,7 +435,9 @@ void main() {
     expect(tester.widget<PageView>(pages).controller!.page, 1);
     tester.view.physicalSize = const Size(1024, 800);
     await tester.pumpAndSettle();
-    expect(tester.getSize(pages).width, 1024);
+    final landscape = tester.getSize(pages);
+    expect(landscape.width, 1024);
+    expect(landscape.height, closeTo(501.76, 0.01));
     expect(tester.widget<PageView>(pages).controller!.page, 1);
     expect(dock, findsOneWidget);
     expect(tester.takeException(), isNull);

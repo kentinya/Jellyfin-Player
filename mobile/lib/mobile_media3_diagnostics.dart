@@ -27,6 +27,19 @@ class MobileMedia3Diagnostics {
     final frameRate = state['videoFrameRate'];
     final reportedSurface = state['pqSurfaceSubmitted'] == true;
     final nativeDolby = state['dolby'] == true;
+    final captionTarget = _count(state['captionTargetNits']);
+    final captionRendering = switch (state['captionRendering']) {
+      'system' => 'Android 系统字幕样式',
+      'hdr' => '已提交 HDR 字幕图层',
+      'hdrPq' when captionTarget != null =>
+        '已提交 PQ 字幕图层 · $captionTarget 尼特目标',
+      'hdrPq' => '已提交 PQ 字幕图层',
+      'hdrFallback' => 'HDR 视频 · 普通字幕图层',
+      'text' => '普通字幕图层',
+      'bitmap' => '图片字幕 · Media3 原样显示',
+      'none' => '此刻没有主字幕',
+      _ => null,
+    };
     final software = state['videoSoftwareMode'] == true && state['videoHardware'] == false;
     final extension = software && (decoder == 'libdav1d' || decoder?.startsWith('libvpx') == true);
     final decoderPath = extension ? 'Media3 软解扩展' : 'Android 系统软解';
@@ -44,6 +57,7 @@ class MobileMedia3Diagnostics {
           nativeDolby ? 'MediaCodec 杜比解码 → SurfaceView' :
           software ? '$decoderPath → SurfaceView' : 'MediaCodec → SurfaceView',
       if (color.isNotEmpty) '解码后色彩（MediaCodec）': color.join(' · '),
+      if (captionRendering != null) '当前字幕渲染': captionRendering,
       if (drops != null) '解码视频丢帧': '$drops',
       if (buffered != null) '已缓冲播放时长（Media3）':
           '${(buffered / 1000).toStringAsFixed(1)} 秒',

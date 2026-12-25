@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import 'mobile_hdr_format.dart';
+import 'mobile_mpv_hdr_subtitles.dart';
 import 'mobile_network_recovery.dart';
 import 'mobile_startup_failure.dart';
 import 'mobile_startup_timing.dart';
@@ -21,6 +22,7 @@ class MobileDolbyQuality {
     required this.current,
     required this.onLost,
     this.diagnostic,
+    this.loadSubtitleFont = MobileMpvSubtitleFont.load,
     this.receivedBytes,
     this.inputLimit = MobileStartupTiming.inputIdleLimit,
     this.verifyLimit = MobileStartupTiming.frameLimit,
@@ -35,6 +37,7 @@ class MobileDolbyQuality {
   final bool Function() current;
   final void Function() onLost;
   final void Function(String)? diagnostic;
+  final Future<MobileMpvSubtitleFont?> Function() loadSubtitleFont;
   final int? Function()? receivedBytes;
   final Duration inputLimit, verifyLimit, poll;
   final _saved = <String, String>{};
@@ -50,6 +53,8 @@ class MobileDolbyQuality {
   String? outputTransfer;
   bool usedCompatibleBase = false;
   bool filtersEnabled = false;
+  MobileMpvHdrSubtitles? _hdrSubtitles;
+  bool get nativeHdrSubtitles => _hdrSubtitles?.active == true;
 
   /// Only engine errors with a specific cause can override the frame checks.
   /// A timeout, EOF or unknown format on its own gives no such evidence.
@@ -191,6 +196,17 @@ class MobileDolbyQuality {
             failure = 'Vidzer 未能关闭硬解';
             return failed();
           }
+          if (gpuNext && hdrOutput) {
+            final subtitles = _hdrSubtitles = MobileMpvHdrSubtitles(
+              read: read,
+              write: write,
+              current: () => _live,
+              loadFont: loadSubtitleFont,
+            );
+            final enabled = await subtitles.enable();
+            diagnostic?.call('libmpv native HDR subtitles enabled=$enabled');
+          }
+          if (!_live) return failed();
           _opened = true;
           stage = 'open-source';
           failure = '未能打开原片';
@@ -520,6 +536,7 @@ class MobileDolbyQuality {
       diagnostic?.call('libmpv cleanup failed type=${error.runtimeType}');
       ok = false;
     }
+    if (await _hdrSubtitles?.close() == false) ok = false;
     for (final entry in _saved.entries.toList().reversed) {
       try {
         await write(entry.key, entry.value);

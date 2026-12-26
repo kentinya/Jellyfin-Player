@@ -157,8 +157,9 @@ class _LibraryPageState extends State<LibraryPage> {
 
   void _onSessionExpired() {
     // At startup/login the failed request is handled by its initiating flow.
-    if (!mounted || libraries == null || _endingSession || _changingServer)
+    if (!mounted || libraries == null || _endingSession || _changingServer) {
       return;
+    }
     unawaited(_finishSession(message: '登录已失效，请重新登录。'));
   }
 

@@ -38,8 +38,9 @@ void main() {
             200);
       }
       expect(auth, contains('Token="${host.split('.').first}-token"'));
-      if (host == 'first.test' && !firstAvailable)
+      if (host == 'first.test' && !firstAvailable) {
         return http.Response('', 403);
+      }
       final isViews = request.url.path.endsWith('/UserViews');
       return http.Response(
           jsonEncode({

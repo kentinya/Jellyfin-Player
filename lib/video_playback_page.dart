@@ -9,6 +9,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_hdr/media_kit_hdr.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'cinema_appearance.dart';
 import 'cinema_palette.dart';
 import 'desktop_original_playback.dart';
 import 'fullscreen_controller.dart';
@@ -425,12 +426,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<T?> _sidePanel<T>(Widget child, {double width = 490}) {
     _revealControls();
-    return _withPanel(() => showDialog<T>(context: context, barrierColor: Colors.black45,
-      builder: (ctx) => Dialog(alignment: Alignment.centerRight,
-        insetPadding: const EdgeInsets.all(16),
-        backgroundColor: const Color(0xFF171920),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: SizedBox(width: width, height: MediaQuery.sizeOf(ctx).height * .86, child: child))));
+    return _withPanel(() => showDialog<T>(
+      context: context,
+      barrierColor: activeItem.isAudio ? Colors.black45 : Colors.transparent,
+      builder: (_) => DesktopPlaybackPanel(width: width, child: child),
+    ));
   }
 
   Future<void> _showPlaybackInfo() async {
@@ -1290,7 +1290,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         final segment = VideoSegment.at(_segments,
             position.data ?? Duration.zero, player.state.duration);
         if (segment == null) return const SizedBox.shrink();
+        final palette = CinemaAppearanceScope.of(context).palette;
         return FilledButton.tonalIcon(
+          style: FilledButton.styleFrom(
+            foregroundColor: palette.foreground,
+            backgroundColor: MediaQuery.highContrastOf(context)
+                ? palette.surface
+                : palette.surface.withValues(alpha: palette.isDark ? .73 : .77),
+          ),
           icon: const Icon(Icons.skip_next_rounded),
           label: Text(segment.label),
           onPressed: () {
@@ -1442,9 +1449,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           onRevealed: _onEntryRevealed,
         )),
       if (controlFeedback != null) Positioned.fill(child: IgnorePointer(child: Center(
-        child: Container(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-          decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(12)),
-          child: Text(controlFeedback!, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600)))))),
+        child: _feedbackChip(controlFeedback!)))),
       Positioned(top: 0, left: 0, right: 0, child: _controlOverlay('top',
         child: VideoPlaybackHeader(
           title: activeItem.name,
@@ -1509,13 +1514,28 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     ])),
   )));
 
+  Widget _feedbackChip(String message) {
+    final contents = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+      child: Text(message,
+          style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
+    );
+    return activeItem.isAudio
+        ? DecoratedBox(
+            decoration: BoxDecoration(color: Colors.black87,
+                borderRadius: BorderRadius.circular(12)),
+            child: contents)
+        : CinemaThemed(child: DesktopPlaybackGlass(radius: 12, child: contents));
+  }
+
   Widget _controlOverlay(String region, {required Widget child}) => IgnorePointer(
     ignoring: !showControls,
     child: AnimatedOpacity(duration: const Duration(milliseconds: 180),
       opacity: showControls ? 1 : 0,
       child: MouseRegion(
         onEnter: (_) { if (showControls) _holdControls(region, true); },
-        onExit: (_) => _holdControls(region, false), child: child)));
+        onExit: (_) => _holdControls(region, false),
+        child: activeItem.isAudio ? child : CinemaThemed(child: child))));
 
   Future<void> _toggleFullscreen() async {
     _revealControls();

@@ -1,17 +1,13 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import 'cinema_palette.dart';
+import 'cinema_appearance.dart';
+import 'cinema_glass.dart';
 import 'desktop_media_info.dart';
+import 'desktop_page_route.dart';
 import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'video_playback_route.dart';
-
-const _bg = CinemaPalette.background;
-const _panel = CinemaPalette.panel;
-const _accent = CinemaPalette.accent;
-const _line = CinemaPalette.line;
-const _muted = CinemaPalette.muted;
 
 /// Callbacks provided by the app. Detail and episode pages do not own a player.
 class MediaDetailActions {
@@ -39,68 +35,74 @@ class _CollectionPageState extends State<_CollectionPage> {
   late final Future<List<JellyfinItem>> future =
       widget.api.children(widget.item);
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(widget.item.name), backgroundColor: _bg),
-        body: widget.item.type == 'Season'
-            ? EpisodeBrowser(
-                api: widget.api,
-                load: () => widget.api.children(widget.item),
-                onSelect: (episode) => Navigator.of(context).push(
-                    VideoPlaybackRoute(
-                        builder: (_) =>
-                            widget.actions.videoPage(widget.api, episode))))
-            : FutureBuilder<List<JellyfinItem>>(
-                future: future,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState != ConnectionState.done) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  if (snapshot.hasError) {
-                    return Center(child: Text('加载失败：${snapshot.error}'));
-                  }
-                  final children = snapshot.data ?? [];
-                  if (children.isEmpty) {
-                    return const Center(child: Text('这里暂时没有内容'));
-                  }
-                  return ListView.builder(
-                    padding: const EdgeInsets.all(24),
-                    itemCount: children.length,
-                    itemBuilder: (context, index) {
-                      final item = children[index];
-                      return Card(
-                          color: _panel,
-                          child: ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 18, vertical: 8),
-                            leading: Icon(
-                                item.type == 'Audio'
-                                    ? Icons.music_note
-                                    : item.playable
-                                        ? Icons.play_circle_outline
-                                        : Icons.folder_open,
-                                color: _accent),
-                            title: Text(item.name),
-                            subtitle: Text(item.subtitle,
-                                style: const TextStyle(color: Colors.white54)),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () {
-                              if (item.isAudio) {
-                                widget.actions
-                                    .playMusic(widget.api, item, children);
-                              } else {
-                                Navigator.of(context).push(
-                                    MaterialPageRoute<void>(
-                                        builder: (_) => DetailPage(
-                                            api: widget.api,
-                                            item: item,
-                                            actions: widget.actions)));
-                              }
-                            },
-                          ));
-                    },
-                  );
-                }),
-      );
+  Widget build(BuildContext context) =>
+      CinemaThemed(child: Builder(builder: _buildPage));
+
+  Widget _buildPage(BuildContext context) {
+    final palette = CinemaGlassPalette.of(context);
+    return Scaffold(
+      appBar: cinemaPageBar(context, widget.item.name, compact: true),
+      body: widget.item.type == 'Season'
+          ? EpisodeBrowser(
+              api: widget.api,
+              load: () => widget.api.children(widget.item),
+              onSelect: (episode) => Navigator.of(context).push(
+                  VideoPlaybackRoute(
+                      builder: (_) =>
+                          widget.actions.videoPage(widget.api, episode))))
+          : FutureBuilder<List<JellyfinItem>>(
+              future: future,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  return Center(child: Text('加载失败：${snapshot.error}'));
+                }
+                final children = snapshot.data ?? [];
+                if (children.isEmpty) {
+                  return const Center(child: Text('这里暂时没有内容'));
+                }
+                return ListView.builder(
+                  padding: const EdgeInsets.all(24),
+                  itemCount: children.length,
+                  itemBuilder: (context, index) {
+                    final item = children[index];
+                    return Card(
+                        color: palette.surface,
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 18, vertical: 8),
+                          leading: Icon(
+                              item.type == 'Audio'
+                                  ? Icons.music_note
+                                  : item.playable
+                                      ? Icons.play_circle_outline
+                                      : Icons.folder_open,
+                              color: palette.accent),
+                          title: Text(item.name),
+                          subtitle: Text(item.subtitle,
+                              style: TextStyle(color: palette.muted)),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () {
+                            if (item.isAudio) {
+                              widget.actions
+                                  .playMusic(widget.api, item, children);
+                            } else {
+                              pushDesktopPage<void>(
+                                  context,
+                                  (_) => DetailPage(
+                                      api: widget.api,
+                                      item: item,
+                                      actions: widget.actions));
+                            }
+                          },
+                        ));
+                  },
+                );
+              }),
+    );
+  }
 }
 
 class DetailPage extends StatefulWidget {
@@ -130,7 +132,8 @@ class _DetailPageState extends State<DetailPage> {
     });
   }
 
-  Widget _mediaDetail(JellyfinItem item, bool offline) {
+  Widget _mediaDetail(BuildContext context, JellyfinItem item, bool offline) {
+    final palette = CinemaGlassPalette.of(context);
     final episode = item.type == 'Episode';
     final duration = item.runTimeTicks == null
         ? null
@@ -153,7 +156,7 @@ class _DetailPageState extends State<DetailPage> {
       SizedBox(
           height: 340,
           child: Stack(fit: StackFit.expand, children: [
-            const ColoredBox(color: _panel),
+            ColoredBox(color: palette.surface),
             Image.network(
                 widget.api.backdropUrl(item.seriesId ?? item.id).toString(),
                 headers: widget.api.mediaHeaders,
@@ -163,14 +166,22 @@ class _DetailPageState extends State<DetailPage> {
                     headers: widget.api.mediaHeaders,
                     fit: BoxFit.cover,
                     errorBuilder: (context, error, stack) =>
-                        const ColoredBox(color: _panel))),
-            const DecoratedBox(
+                        ColoredBox(color: palette.surface))),
+            DecoratedBox(
                 decoration: BoxDecoration(
                     gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: [Color(0x44101115), Color(0x80101115), _bg],
-                        stops: [0, .40, 1]))),
+                        colors: [
+                  Colors.transparent,
+                  palette.canvas.withValues(alpha: .78),
+                  palette.canvas,
+                ],
+                        stops: const [
+                  0,
+                  .50,
+                  1
+                ]))),
             Positioned(
                 left: 32,
                 right: 32,
@@ -189,9 +200,9 @@ class _DetailPageState extends State<DetailPage> {
                               headers: widget.api.mediaHeaders,
                               fit: BoxFit.cover,
                               errorBuilder: (context, error, stack) =>
-                                  const ColoredBox(
-                                      color: _panel,
-                                      child: Icon(Icons.movie_outlined,
+                                  ColoredBox(
+                                      color: palette.surface,
+                                      child: const Icon(Icons.movie_outlined,
                                           size: 42))))),
                   const SizedBox(width: 24),
                   Expanded(
@@ -203,8 +214,8 @@ class _DetailPageState extends State<DetailPage> {
                           Text(item.seriesName!,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  color: _accent,
+                              style: TextStyle(
+                                  color: palette.accent,
                                   fontWeight: FontWeight.w600,
                                   fontSize: 15)),
                         const SizedBox(height: 6),
@@ -220,8 +231,8 @@ class _DetailPageState extends State<DetailPage> {
                             details.isEmpty
                                 ? item.subtitle
                                 : details.join('  ·  '),
-                            style: const TextStyle(
-                                color: Colors.white70, fontSize: 13)),
+                            style:
+                                TextStyle(color: palette.muted, fontSize: 13)),
                         const SizedBox(height: 18),
                         Wrap(
                             spacing: 10,
@@ -230,8 +241,6 @@ class _DetailPageState extends State<DetailPage> {
                             children: [
                               FilledButton.icon(
                                   style: FilledButton.styleFrom(
-                                      backgroundColor: Colors.white,
-                                      foregroundColor: _bg,
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 24, vertical: 14)),
                                   onPressed: () => _play(item),
@@ -245,17 +254,16 @@ class _DetailPageState extends State<DetailPage> {
                                       try {
                                         final series = await widget.api
                                             .fetchDetail(item.seriesId!);
-                                        if (mounted) {
-                                          await Navigator.of(context).push(
-                                              MaterialPageRoute(
-                                                  builder: (_) => DetailPage(
-                                                      api: widget.api,
-                                                      item: series,
-                                                      actions:
-                                                          widget.actions)));
+                                        if (context.mounted) {
+                                          await pushDesktopPage<void>(
+                                              context,
+                                              (_) => DetailPage(
+                                                  api: widget.api,
+                                                  item: series,
+                                                  actions: widget.actions));
                                         }
                                       } catch (_) {
-                                        if (mounted) {
+                                        if (context.mounted) {
                                           ScaffoldMessenger.of(context)
                                               .showSnackBar(const SnackBar(
                                                   content: Text('暂时无法加载剧集列表')));
@@ -279,15 +287,15 @@ class _DetailPageState extends State<DetailPage> {
                       children: [
                         if (progress != null) ...[
                           Row(children: [
-                            const Icon(Icons.history_rounded,
-                                color: _accent, size: 18),
+                            Icon(Icons.history_rounded,
+                                color: palette.accent, size: 18),
                             const SizedBox(width: 8),
                             Text(
                                 '已观看 ${position.inHours > 0 ? '${position.inHours} 小时 ' : ''}${position.inMinutes.remainder(60)} 分钟',
-                                style: const TextStyle(color: _muted)),
+                                style: TextStyle(color: palette.muted)),
                             const Spacer(),
                             Text('${(progress * 100).round()}%',
-                                style: const TextStyle(color: _muted))
+                                style: TextStyle(color: palette.muted))
                           ]),
                           const SizedBox(height: 10),
                           LinearProgressIndicator(
@@ -296,17 +304,17 @@ class _DetailPageState extends State<DetailPage> {
                               borderRadius: BorderRadius.circular(4)),
                           const SizedBox(height: 24),
                         ] else if (item.played)
-                          const Padding(
-                              padding: EdgeInsets.only(bottom: 18),
+                          Padding(
+                              padding: const EdgeInsets.only(bottom: 18),
                               child: Text('已观看',
-                                  style: TextStyle(color: _accent))),
+                                  style: TextStyle(color: palette.accent))),
                         if (item.genres.isNotEmpty)
                           Wrap(spacing: 8, runSpacing: 6, children: [
                             for (final genre in item.genres)
                               Chip(
                                   label: Text(genre),
-                                  side: const BorderSide(color: _line),
-                                  backgroundColor: _panel)
+                                  side: BorderSide(color: palette.edge),
+                                  backgroundColor: palette.surface)
                           ]),
                         const SizedBox(height: 20),
                         const Text('剧情简介',
@@ -317,64 +325,123 @@ class _DetailPageState extends State<DetailPage> {
                             item.overview?.trim().isNotEmpty == true
                                 ? item.overview!
                                 : '暂无剧情介绍',
-                            style: const TextStyle(
-                                color: Colors.white70,
+                            style: TextStyle(
+                                color: palette.muted,
                                 fontSize: 14,
                                 height: 1.75)),
                         if (offline)
-                          const Padding(
-                              padding: EdgeInsets.only(top: 18),
+                          Padding(
+                              padding: const EdgeInsets.only(top: 18),
                               child: Text('详细信息暂不可用',
-                                  style: TextStyle(color: _muted))),
+                                  style: TextStyle(color: palette.muted))),
                       ])))),
     ]));
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-          title: Text(widget.item.name),
-          backgroundColor: _bg,
-          actions: [
-            if (widget.item.playable)
-              TextButton.icon(
-                label: const Text('媒体信息'),
-                icon: const Icon(Icons.info_outline),
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => DesktopMediaInfoDialog(
-                    api: widget.api, item: widget.item),
-                ),
+  Widget build(BuildContext context) =>
+      CinemaThemed(child: Builder(builder: _buildPage));
+
+  Widget _buildPage(BuildContext context) {
+    final palette = CinemaGlassPalette.of(context);
+    return Scaffold(
+      appBar: cinemaPageBar(
+        context,
+        widget.item.name,
+        compact: true,
+        actions: [
+          if (widget.item.playable)
+            TextButton.icon(
+              label: const Text('媒体信息'),
+              icon: const Icon(Icons.info_outline),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) =>
+                    DesktopMediaInfoDialog(api: widget.api, item: widget.item),
               ),
-            const SizedBox(width: 12),
-          ],
-        ),
-        body: FutureBuilder<JellyfinItem>(
-            future: detail,
-            builder: (context, snapshot) {
-              // An unavailable details endpoint must not prevent opening the item.
-              final item = snapshot.data ?? widget.item;
-              if (item.type == 'Series' || item.type == 'Season') {
-                return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                          padding: const EdgeInsets.fromLTRB(28, 20, 28, 12),
-                          child: Row(children: [
-                            ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: SizedBox(
-                                    width: 76,
-                                    height: 108,
+            ),
+          const SizedBox(width: 12),
+        ],
+      ),
+      body: FutureBuilder<JellyfinItem>(
+          future: detail,
+          builder: (context, snapshot) {
+            // An unavailable details endpoint must not prevent opening the item.
+            final item = snapshot.data ?? widget.item;
+            if (item.type == 'Series' || item.type == 'Season') {
+              return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                        padding: const EdgeInsets.fromLTRB(28, 20, 28, 12),
+                        child: Row(children: [
+                          ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: SizedBox(
+                                  width: 76,
+                                  height: 108,
+                                  child: Image.network(
+                                      widget.api.imageUrl(item.id).toString(),
+                                      headers: widget.api.mediaHeaders,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (context, error, stack) =>
+                                          ColoredBox(
+                                              color: palette.surface,
+                                              child: const Icon(Icons.tv))))),
+                          const SizedBox(width: 18),
+                          Expanded(
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                Text(item.name,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .headlineSmall),
+                                const SizedBox(height: 8),
+                                Text(item.overview ?? item.subtitle,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: palette.muted)),
+                              ])),
+                        ])),
+                    Expanded(
+                        child: EpisodeBrowser(
+                            api: widget.api,
+                            load: () => item.type == 'Series'
+                                ? widget.api.fetchSeriesEpisodes(item.id)
+                                : widget.api.children(item),
+                            onSelect: (episode) => Navigator.of(context).push(
+                                VideoPlaybackRoute(
+                                    builder: (_) => widget.actions
+                                        .videoPage(widget.api, episode))))),
+                  ]);
+            }
+            if (item.playable && !item.isAudio) {
+              return _mediaDetail(context, item, snapshot.hasError);
+            }
+            return SingleChildScrollView(
+                child: Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1000),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                                width: 225,
+                                child: AspectRatio(
+                                    aspectRatio: 2 / 3,
                                     child: Image.network(
                                         widget.api.imageUrl(item.id).toString(),
                                         headers: widget.api.mediaHeaders,
                                         fit: BoxFit.cover,
-                                        errorBuilder: (context, error, stack) =>
-                                            const ColoredBox(
-                                                color: _panel,
-                                                child: Icon(Icons.tv))))),
-                            const SizedBox(width: 18),
+                                        errorBuilder: (context, error,
+                                                stackTrace) =>
+                                            ColoredBox(
+                                                color: palette.surface,
+                                                child: const Icon(Icons.movie,
+                                                    size: 72))))),
+                            const SizedBox(width: 30),
                             Expanded(
                                 child: Column(
                                     crossAxisAlignment:
@@ -383,120 +450,59 @@ class _DetailPageState extends State<DetailPage> {
                                   Text(item.name,
                                       style: Theme.of(context)
                                           .textTheme
-                                          .headlineSmall),
-                                  const SizedBox(height: 8),
-                                  Text(item.overview ?? item.subtitle,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(color: _muted)),
+                                          .headlineMedium),
+                                  const SizedBox(height: 10),
+                                  Text(item.subtitle,
+                                      style: TextStyle(color: palette.muted)),
+                                  if (item.genres.isNotEmpty)
+                                    Padding(
+                                        padding: const EdgeInsets.only(top: 10),
+                                        child: Text(item.genres.join(' · '))),
+                                  const SizedBox(height: 18),
+                                  Text(item.overview?.isNotEmpty == true
+                                      ? item.overview!
+                                      : '暂无剧情介绍'),
+                                  const SizedBox(height: 24),
+                                  if (item.playable)
+                                    FilledButton.icon(
+                                        onPressed: () {
+                                          if (item.isAudio) {
+                                            widget.actions.playMusic(
+                                                widget.api, item, [item]);
+                                          } else {
+                                            Navigator.of(context).push(
+                                                VideoPlaybackRoute<void>(
+                                                    builder: (_) => widget
+                                                        .actions
+                                                        .videoPage(
+                                                            widget.api, item)));
+                                          }
+                                        },
+                                        icon: const Icon(Icons.play_arrow),
+                                        label: Text(
+                                            item.hasResume ? '继续播放' : '立即播放')),
+                                  if (!item.playable)
+                                    FilledButton.icon(
+                                        onPressed: () => pushDesktopPage<void>(
+                                            context,
+                                            (_) => _CollectionPage(
+                                                api: widget.api,
+                                                item: item,
+                                                actions: widget.actions)),
+                                        icon: const Icon(Icons.view_list),
+                                        label: Text(item.type == 'MusicAlbum'
+                                            ? '查看曲目'
+                                            : '浏览内容')),
+                                  if (snapshot.hasError)
+                                    Padding(
+                                        padding: const EdgeInsets.only(top: 12),
+                                        child: Text('详细元数据暂不可用，显示媒体库中的资料',
+                                            style: TextStyle(
+                                                color: palette.warning))),
                                 ])),
-                          ])),
-                      Expanded(
-                          child: EpisodeBrowser(
-                              api: widget.api,
-                              load: () => item.type == 'Series'
-                                  ? widget.api.fetchSeriesEpisodes(item.id)
-                                  : widget.api.children(item),
-                              onSelect: (episode) => Navigator.of(context).push(
-                                  VideoPlaybackRoute(
-                                      builder: (_) => widget.actions
-                                          .videoPage(widget.api, episode))))),
-                    ]);
-              }
-              if (item.playable && !item.isAudio) {
-                return _mediaDetail(item, snapshot.hasError);
-              }
-              return SingleChildScrollView(
-                  child: Padding(
-                      padding: const EdgeInsets.all(28),
-                      child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 1000),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SizedBox(
-                                  width: 225,
-                                  child: AspectRatio(
-                                      aspectRatio: 2 / 3,
-                                      child: Image.network(
-                                          widget.api
-                                              .imageUrl(item.id)
-                                              .toString(),
-                                          headers: widget.api.mediaHeaders,
-                                          fit: BoxFit.cover,
-                                          errorBuilder:
-                                              (context, error, stackTrace) =>
-                                                  const ColoredBox(
-                                                      color: _panel,
-                                                      child: Icon(Icons.movie,
-                                                          size: 72))))),
-                              const SizedBox(width: 30),
-                              Expanded(
-                                  child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                    Text(item.name,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .headlineMedium),
-                                    const SizedBox(height: 10),
-                                    Text(item.subtitle,
-                                        style: const TextStyle(
-                                            color: Colors.white60)),
-                                    if (item.genres.isNotEmpty)
-                                      Padding(
-                                          padding:
-                                              const EdgeInsets.only(top: 10),
-                                          child: Text(item.genres.join(' · '))),
-                                    const SizedBox(height: 18),
-                                    Text(item.overview?.isNotEmpty == true
-                                        ? item.overview!
-                                        : '暂无剧情介绍'),
-                                    const SizedBox(height: 24),
-                                    if (item.playable)
-                                      FilledButton.icon(
-                                          onPressed: () {
-                                            if (item.isAudio) {
-                                              widget.actions.playMusic(
-                                                  widget.api, item, [item]);
-                                            } else {
-                                              Navigator.of(context).push(
-                                                  VideoPlaybackRoute<void>(
-                                                      builder: (_) => widget
-                                                          .actions
-                                                          .videoPage(widget.api,
-                                                              item)));
-                                            }
-                                          },
-                                          icon: const Icon(Icons.play_arrow),
-                                          label: Text(item.hasResume
-                                              ? '继续播放'
-                                              : '立即播放')),
-                                    if (!item.playable)
-                                      FilledButton.icon(
-                                          onPressed: () => Navigator.push(
-                                              context,
-                                              MaterialPageRoute(
-                                                  builder: (_) =>
-                                                      _CollectionPage(
-                                                          api: widget.api,
-                                                          item: item,
-                                                          actions:
-                                                              widget.actions))),
-                                          icon: const Icon(Icons.view_list),
-                                          label: Text(item.type == 'MusicAlbum'
-                                              ? '查看曲目'
-                                              : '浏览内容')),
-                                    if (snapshot.hasError)
-                                      const Padding(
-                                          padding: EdgeInsets.only(top: 12),
-                                          child: Text('详细元数据暂不可用，显示媒体库中的资料',
-                                              style: TextStyle(
-                                                  color: Colors.amber))),
-                                  ])),
-                            ],
-                          ))));
-            }),
-      );
+                          ],
+                        ))));
+          }),
+    );
+  }
 }

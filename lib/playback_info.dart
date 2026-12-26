@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_hdr/media_kit_hdr.dart';
+import 'cinema_glass.dart';
 import 'desktop_media_info.dart';
 import 'jellyfin_api.dart';
 import 'playback_probe.dart';
@@ -238,14 +239,15 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     return '已指定设备（不在当前列表）';
   }
 
+  CinemaGlassPalette get _palette => CinemaGlassPalette.of(context);
+
   Widget _line(String label, Object? value) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           SizedBox(
               width: 116,
               child: Text(label,
-                  style:
-                      const TextStyle(color: Color(0xFFA0A3AD), fontSize: 12))),
+                  style: TextStyle(color: _palette.muted, fontSize: 12))),
           Expanded(
               child: SelectableText(
                   value == null || value.toString().trim().isEmpty
@@ -259,10 +261,10 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
         padding: const EdgeInsets.only(bottom: 18),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(title,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
-                  color: Color(0xFFA9A0FF))),
+                  color: _palette.accent)),
           const SizedBox(height: 7),
           ...rows,
         ]),
@@ -272,7 +274,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
         constraints: const BoxConstraints(minWidth: 108),
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
         decoration: BoxDecoration(
-          color: const Color(0xFF242630),
+          color: _palette.selection,
           borderRadius: BorderRadius.circular(10),
         ),
         child: Column(
@@ -283,7 +285,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
                     const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
             const SizedBox(height: 2),
             Text(label,
-                style: const TextStyle(fontSize: 11, color: Color(0xFFA0A3AD))),
+                style: TextStyle(fontSize: 11, color: _palette.muted)),
           ],
         ),
       );
@@ -309,16 +311,16 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
       Padding(
           padding: const EdgeInsets.fromLTRB(22, 18, 10, 14),
           child: Row(children: [
-            const Expanded(
+            Expanded(
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                  Text('实时播放诊断',
+                  const Text('实时播放诊断',
                       style:
                           TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
-                  SizedBox(height: 4),
+                  const SizedBox(height: 4),
                   Text('片源、解码、输出与性能',
-                      style: TextStyle(fontSize: 12, color: Color(0xFFA0A3AD))),
+                      style: TextStyle(fontSize: 12, color: _palette.muted)),
                 ])),
             IconButton(
                 tooltip: '关闭',
@@ -541,8 +543,8 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
               _number(VideoBufferProfile.property, 'MiB',
                   scale: 1048576, decimals: 0) ?? '未确认'),
         ]),
-        const Text('原始媒体格式不代表实际输出格式。未获取的属性不会用设置值冒充实时数据。',
-            style: TextStyle(color: Color(0xFFA0A3AD), fontSize: 12)),
+        Text('原始媒体格式不代表实际输出格式。未获取的属性不会用设置值冒充实时数据。',
+            style: TextStyle(color: _palette.muted, fontSize: 12)),
       ])),
     ]);
   }

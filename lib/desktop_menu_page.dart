@@ -20,7 +20,8 @@ class DesktopMenuPage extends StatelessWidget {
   Widget build(BuildContext context) => CinemaThemed(
         child: Builder(
             builder: (context) => Scaffold(
-                  appBar: cinemaPageBar(context, title, embedded: embedded),
+                  appBar: cinemaPageBar(context, title,
+                      embedded: embedded, compact: true),
                   body: CinemaGlassCanvas(
                     child: SafeArea(
                       top: false,

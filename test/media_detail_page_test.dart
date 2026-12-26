@@ -2,9 +2,12 @@ import 'dart:convert';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/cinema_appearance.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/media_detail_page.dart';
 
@@ -28,10 +31,11 @@ http.Response _json(Map<String, Object> data) =>
         headers: {'content-type': 'application/json'});
 
 Future<void> _mount(WidgetTester tester, JellyfinApi api, JellyfinItem item,
-    Widget Function(JellyfinApi, JellyfinItem) video) async {
+    Widget Function(JellyfinApi, JellyfinItem) video,
+    {bool light = false}) async {
   await tester.binding.setSurfaceSize(const Size(1000, 675));
   addTearDown(() => tester.binding.setSurfaceSize(null));
-  await tester.pumpWidget(MaterialApp(
+  final app = MaterialApp(
       home: DetailPage(
     api: api,
     item: item,
@@ -40,7 +44,12 @@ Future<void> _mount(WidgetTester tester, JellyfinApi api, JellyfinItem item,
       playMusic: (_, item, queue) =>
           fail('Unexpected music action for ${item.id}'),
     ),
-  )));
+  ));
+  if (light) {
+    FlutterSecureStorage.setMockInitialValues(
+        {'cinema_appearance_v1': 'light'});
+  }
+  await tester.pumpWidget(light ? CinemaAppearanceScope(child: app) : app);
   await tester.pumpAndSettle();
 }
 
@@ -104,7 +113,12 @@ void main() {
               'Container': 'mxf',
               'Bitrate': 460000000,
               'MediaStreams': [
-                {'Type': 'Video', 'Codec': 'prores', 'Width': 3840, 'Height': 2160},
+                {
+                  'Type': 'Video',
+                  'Codec': 'prores',
+                  'Width': 3840,
+                  'Height': 2160
+                },
                 {'Type': 'Audio', 'Codec': 'flac', 'Channels': 6},
               ],
             },
@@ -113,7 +127,12 @@ void main() {
               'Name': 'Alternative',
               'Container': 'mkv',
               'MediaStreams': [
-                {'Type': 'Subtitle', 'Codec': 'ass', 'Language': 'chi', 'IsExternal': true},
+                {
+                  'Type': 'Subtitle',
+                  'Codec': 'ass',
+                  'Language': 'chi',
+                  'IsExternal': true
+                },
               ],
             },
           ],
@@ -121,11 +140,17 @@ void main() {
       }
       return _json({'Id': 'movie', 'Name': 'Test Movie', 'Type': 'Movie'});
     });
-    await _mount(tester, api, _movie, (_, __) => fail('Media info opened a player'));
+    await _mount(
+        tester, api, _movie, (_, __) => fail('Media info opened a player'),
+        light: true);
+    expect(Theme.of(tester.element(find.byType(AppBar))).brightness,
+        Brightness.light);
     expect(metadataRequests, 0);
     await tester.tap(find.text('媒体信息'));
     await tester.pumpAndSettle();
     expect(metadataRequests, 1);
+    expect(tester.widget<AlertDialog>(find.byType(AlertDialog)).backgroundColor,
+        CinemaGlassPalette.light.surface);
     expect(find.textContaining('PRORES · 3840 × 2160'), findsOneWidget);
     expect(find.textContaining('FLAC · 6 声道'), findsOneWidget);
     expect(find.textContaining('总码率  460.00 Mbps'), findsOneWidget);

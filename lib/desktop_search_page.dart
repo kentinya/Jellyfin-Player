@@ -147,6 +147,7 @@ class _DesktopSearchPageState extends State<DesktopSearchPage> {
                         ? '搜索'
                         : '搜索 · ${widget.library!.name}',
                     embedded: widget.embedded,
+                    compact: true,
                   ),
                   body: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,

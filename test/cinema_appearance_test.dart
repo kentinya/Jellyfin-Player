@@ -80,32 +80,53 @@ void main() {
     Brightness appearanceOf(Finder finder) =>
         Theme.of(tester.element(finder)).brightness;
     final dock = find.byType(CinemaDock);
+    Future<void> openTab(Finder control, String tab) async {
+      await tester.tap(control);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 55));
+      final transition = find.byKey(ValueKey('desktop-tab-enter-$tab'));
+      expect(tester.widget<FadeTransition>(transition).opacity.value,
+          inExclusiveRange(.8, 1));
+      expect(
+          tester
+              .widget<SlideTransition>(
+                find
+                    .descendant(
+                        of: transition, matching: find.byType(SlideTransition))
+                    .first,
+              )
+              .position
+              .value
+              .dy,
+          inExclusiveRange(0, .014));
+      await tester.pumpAndSettle();
+    }
 
     await launch();
     expect(appearanceOf(dock), Brightness.dark);
     expect(find.descendant(of: dock, matching: find.byType(BackdropFilter)),
         findsOneWidget);
 
-    await tester.tap(find.byTooltip('设置'));
-    await tester.pumpAndSettle();
+    await openTab(find.byTooltip('设置'), 'settings');
     await tester.tap(find.text('外观主题'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('浅色 · 晨雾玻璃'));
     await tester.pumpAndSettle();
     expect(appearanceOf(find.widgetWithText(AppBar, '设置')), Brightness.light);
-    await tester.tap(find.byKey(const ValueKey('library-home')));
-    await tester.pumpAndSettle();
+    await openTab(find.byKey(const ValueKey('library-home')), 'home');
     expect(appearanceOf(dock), Brightness.light);
     expect(appearanceOf(find.byType(ServerSwitcher)), Brightness.light);
 
-    await tester.tap(find.byKey(const ValueKey('desktop-library-dock')));
-    await tester.pumpAndSettle();
+    await openTab(
+        find.byKey(const ValueKey('desktop-library-dock')), 'libraries');
     expect(appearanceOf(find.widgetWithText(AppBar, '资源库')), Brightness.light);
     final server =
         find.byKey(const ValueKey('server-card-https://example.test'));
     expect(server, findsOneWidget);
     expect(find.descendant(of: server, matching: find.byType(BackdropFilter)),
         findsNothing);
+    await openTab(find.byTooltip('搜索'), 'search');
+    expect(find.widgetWithText(AppBar, '搜索'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();

@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'cinema_appearance.dart';
+import 'cinema_glass.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
 
@@ -22,70 +24,80 @@ class _DesktopMediaInfoDialogState extends State<DesktopMediaInfoDialog> {
   int _selected = 0;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('媒体信息'),
-        content: SizedBox(
-          width: 580,
-          height: math.min(486.0, MediaQuery.sizeOf(context).height * .58),
-          child: FutureBuilder<List<PlaybackPlan>>(
-            future: _sources,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              if (snapshot.hasError) {
-                return Center(
-                    child: TextButton(
-                  onPressed: () => setState(() {
-                    _selected = 0;
-                    _sources = widget.api.fetchMediaSpecifications(widget.item);
-                  }),
-                  child: const Text('媒体信息读取失败，重试'),
-                ));
-              }
-              final sources = snapshot.data ?? const <PlaybackPlan>[];
-              if (sources.isEmpty) {
-                return const Center(child: Text('服务器未报告媒体信息'));
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (sources.length > 1)
-                    DropdownButton<int>(
-                      isExpanded: true,
-                      value: _selected,
-                      onChanged: (value) {
-                        if (value != null) setState(() => _selected = value);
-                      },
-                      items: [
-                        for (final (index, source) in sources.indexed)
-                          DropdownMenuItem(
-                            value: index,
-                            child: Text(
-                                '版本 ${index + 1} · ${source.displayName}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis),
-                          ),
-                      ],
-                    ),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      key: ValueKey(_selected),
-                      child: DesktopMediaDetails(source: sources[_selected]),
-                    ),
+  Widget build(BuildContext context) =>
+      CinemaThemed(child: Builder(builder: _buildDialog));
+
+  Widget _buildDialog(BuildContext context) {
+    final palette = CinemaGlassPalette.of(context);
+    return AlertDialog(
+      backgroundColor: palette.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: palette.edge),
+      ),
+      title: const Text('媒体信息'),
+      content: SizedBox(
+        width: 580,
+        height: math.min(486.0, MediaQuery.sizeOf(context).height * .58),
+        child: FutureBuilder<List<PlaybackPlan>>(
+          future: _sources,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) {
+              return Center(
+                  child: TextButton(
+                onPressed: () => setState(() {
+                  _selected = 0;
+                  _sources = widget.api.fetchMediaSpecifications(widget.item);
+                }),
+                child: const Text('媒体信息读取失败，重试'),
+              ));
+            }
+            final sources = snapshot.data ?? const <PlaybackPlan>[];
+            if (sources.isEmpty) {
+              return const Center(child: Text('服务器未报告媒体信息'));
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (sources.length > 1)
+                  DropdownButton<int>(
+                    isExpanded: true,
+                    value: _selected,
+                    onChanged: (value) {
+                      if (value != null) setState(() => _selected = value);
+                    },
+                    items: [
+                      for (final (index, source) in sources.indexed)
+                        DropdownMenuItem(
+                          value: index,
+                          child: Text('版本 ${index + 1} · ${source.displayName}',
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
                   ),
-                ],
-              );
-            },
-          ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    key: ValueKey(_selected),
+                    child: DesktopMediaDetails(source: sources[_selected]),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
-          ),
-        ],
-      );
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
+  }
 }
 
 class DesktopMediaDetails extends StatelessWidget {

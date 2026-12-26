@@ -208,7 +208,7 @@ LinearGradient _featuredFade(Color shade, {bool edgeToEdge = false}) =>
       begin: Alignment.topCenter,
       end: Alignment.bottomCenter,
       colors: [
-        edgeToEdge ? const Color(0x18000000) : const Color(0x2D000000),
+        edgeToEdge ? const Color(0x18000000) : Colors.transparent,
         Colors.transparent,
         const Color(0x94000000),
         Color.lerp(Colors.black, shade, .29)!.withValues(alpha: .92),

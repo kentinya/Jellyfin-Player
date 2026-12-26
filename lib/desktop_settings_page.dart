@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'cinema_appearance.dart';
 import 'cinema_glass.dart';
 import 'desktop_menu_page.dart';
+import 'desktop_page_route.dart';
 import 'playback_preferences.dart';
 import 'video_buffer_profile.dart';
 
@@ -26,8 +27,7 @@ class _DesktopSettingsPageState extends State<DesktopSettingsPage> {
   bool _signingOut = false;
 
   Future<void> _open(Widget page) async {
-    await Navigator.of(context)
-        .push<void>(MaterialPageRoute(builder: (_) => page));
+    await pushDesktopPage<void>(context, (_) => page);
     if (mounted) setState(() {});
   }
 
@@ -111,13 +111,15 @@ class _HardwareDecodePageState extends State<_HardwareDecodePage> {
   Widget build(BuildContext context) => DesktopMenuPage(
         title: '硬件解码',
         children: [
-          SwitchListTile(
-            title: const Text('启用硬件解码'),
-            subtitle: const Text('切换后对新播放生效'),
-            value: PlaybackPreferences.hardwareAcceleration,
-            onChanged: (value) => setState(
-                () => PlaybackPreferences.hardwareAcceleration = value),
-          ),
+          CinemaSettingsGroup(children: [
+            SwitchListTile(
+              title: const Text('启用硬件解码'),
+              subtitle: const Text('切换后对新播放生效'),
+              value: PlaybackPreferences.hardwareAcceleration,
+              onChanged: (value) => setState(
+                  () => PlaybackPreferences.hardwareAcceleration = value),
+            ),
+          ]),
         ],
       );
 }
@@ -134,27 +136,28 @@ class _VideoAudioPageState extends State<_VideoAudioPage> {
   Widget build(BuildContext context) => DesktopMenuPage(
         title: '视频音频输出',
         children: [
-          for (final mode in VideoAudioAccess.values)
-            ListTile(
-              title: Text(mode.label),
-              subtitle: Text(mode == VideoAudioAccess.exclusive
-                  ? 'PCM 独占请求；下一次打开视频生效'
-                  : 'PCM 共享模式；不切换直通开关'),
-              selected: PlaybackPreferences.videoAudioAccess == mode,
-              trailing: PlaybackPreferences.videoAudioAccess == mode
-                  ? const Icon(Icons.check_rounded)
-                  : null,
-              onTap: () =>
-                  setState(() => PlaybackPreferences.videoAudioAccess = mode),
+          CinemaSettingsGroup(children: [
+            for (final mode in VideoAudioAccess.values)
+              ListTile(
+                title: Text(mode.label),
+                subtitle: Text(mode == VideoAudioAccess.exclusive
+                    ? 'PCM 独占请求；下一次打开视频生效'
+                    : 'PCM 共享模式；不切换直通开关'),
+                selected: PlaybackPreferences.videoAudioAccess == mode,
+                trailing: PlaybackPreferences.videoAudioAccess == mode
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () =>
+                    setState(() => PlaybackPreferences.videoAudioAccess = mode),
+              ),
+            SwitchListTile(
+              title: const Text('HDMI 码流直通'),
+              subtitle: const Text('仅推荐用于支持的功放或回音壁；下次打开视频生效'),
+              value: PlaybackPreferences.videoHdmiPassthrough,
+              onChanged: (value) => setState(
+                  () => PlaybackPreferences.videoHdmiPassthrough = value),
             ),
-          const Divider(),
-          SwitchListTile(
-            title: const Text('HDMI 码流直通'),
-            subtitle: const Text('仅推荐用于支持的功放或回音壁；下次打开视频生效'),
-            value: PlaybackPreferences.videoHdmiPassthrough,
-            onChanged: (value) => setState(
-                () => PlaybackPreferences.videoHdmiPassthrough = value),
-          ),
+          ]),
         ],
       );
 }
@@ -191,24 +194,29 @@ class _VideoCachePageState extends State<_VideoCachePage> {
   Widget build(BuildContext context) => DesktopMenuPage(
         title: '高码率缓存',
         children: [
-          Form(
-            key: _form,
-            child: TextFormField(
-              controller: _size,
-              autofocus: true,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: '预读缓存上限（MiB）',
-                helperText: '1–1024 MiB，下次打开视频生效',
+          CinemaSettingsGroup(children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Form(
+                key: _form,
+                child: TextFormField(
+                  controller: _size,
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: const InputDecoration(
+                    labelText: '预读缓存上限（MiB）',
+                    helperText: '1–1024 MiB，下次打开视频生效',
+                  ),
+                  validator: (value) =>
+                      VideoBufferProfile.isValid(int.tryParse(value ?? ''))
+                          ? null
+                          : '请输入 1–1024 的整数',
+                  onFieldSubmitted: (_) => _submit(),
+                ),
               ),
-              validator: (value) =>
-                  VideoBufferProfile.isValid(int.tryParse(value ?? ''))
-                      ? null
-                      : '请输入 1–1024 的整数',
-              onFieldSubmitted: (_) => _submit(),
             ),
-          ),
+          ]),
           const SizedBox(height: 16),
           Wrap(
             spacing: 8,

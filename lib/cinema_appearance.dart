@@ -99,8 +99,7 @@ class _AppearanceBinding extends InheritedWidget {
       appearance != oldWidget.appearance;
 }
 
-/// Apply the new browsing appearance to a route without recoloring the player
-/// or its overlays, which use their own dark treatment for readability.
+/// Apply the selected palette to UI without changing the media surface.
 class CinemaThemed extends StatelessWidget {
   const CinemaThemed({super.key, required this.child});
 

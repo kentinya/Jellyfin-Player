@@ -10,7 +10,9 @@ import 'cinema_browse.dart';
 import 'cinema_glass.dart';
 import 'cinema_home_atmosphere.dart';
 import 'cinema_palette.dart';
+import 'desktop_page_route.dart';
 import 'desktop_search_page.dart';
+import 'desktop_server_avatar.dart';
 import 'desktop_settings_page.dart';
 import 'jellyfin_api.dart';
 import 'music_library_view.dart';
@@ -51,7 +53,8 @@ class LibraryPage extends StatefulWidget {
   State<LibraryPage> createState() => _LibraryPageState();
 }
 
-class _LibraryPageState extends State<LibraryPage> {
+class _LibraryPageState extends State<LibraryPage>
+    with SingleTickerProviderStateMixin {
   late final _initialApi = widget.api ?? JellyfinApi();
   late JellyfinApi api = _initialApi;
   late final _servers = ServerSessions(widget.sessionStore);
@@ -60,6 +63,16 @@ class _LibraryPageState extends State<LibraryPage> {
   final _shellFocus = FocusNode();
   final _searchFocus = FocusNode();
   var _tab = CinemaTab.home;
+  late final _tabEnter = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 230),
+    value: 1,
+  );
+  late final _tabEase = _tabEnter.drive(CurveTween(curve: Curves.easeOutCubic));
+  late final _tabFade = _tabEase.drive(Tween<double>(begin: .80, end: 1));
+  late final _tabOffset = _tabEase.drive(
+    Tween<Offset>(begin: const Offset(0, .014), end: Offset.zero),
+  );
   var _homeRefreshIndicator = GlobalKey<RefreshIndicatorState>();
   Object? _homeRefreshRequest;
   bool rememberLogin = true;
@@ -223,6 +236,7 @@ class _LibraryPageState extends State<LibraryPage> {
     _homeScroll.dispose();
     _shellFocus.dispose();
     _searchFocus.dispose();
+    _tabEnter.dispose();
     super.dispose();
   }
 
@@ -347,16 +361,15 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     final music = item.type == 'MusicAlbum';
     final connection = api;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => music
-            ? MusicAlbumPage(
-                api: connection,
-                album: item,
-                onPlay: (track, queue) =>
-                    widget.playMusic(connection, track, queue))
-            : widget.openMediaDetails(connection, item),
-      ),
+    await pushDesktopPage<void>(
+      context,
+      (_) => music
+          ? MusicAlbumPage(
+              api: connection,
+              album: item,
+              onPlay: (track, queue) =>
+                  widget.playMusic(connection, track, queue))
+          : widget.openMediaDetails(connection, item),
     );
     if (mounted &&
         identical(api, connection) &&
@@ -506,10 +519,19 @@ class _LibraryPageState extends State<LibraryPage> {
   void _selectTab(CinemaTab tab) {
     if (tab != _tab) {
       _shellFocus.requestFocus();
+      _animateTab();
       setState(() => _tab = tab);
     } else if (tab == CinemaTab.home && _homeScroll.hasClients) {
       unawaited(_homeScroll.animateTo(0,
           duration: const Duration(milliseconds: 220), curve: Curves.easeOut));
+    }
+  }
+
+  void _animateTab() {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _tabEnter.value = 1;
+    } else {
+      _tabEnter.forward(from: 0);
     }
   }
 
@@ -544,28 +566,39 @@ class _LibraryPageState extends State<LibraryPage> {
             dockKey: const ValueKey('desktop-cinema-dock'),
             homeKey: const ValueKey('library-home'),
             librariesKey: const ValueKey('desktop-library-dock'),
-            page: (_, tab) => switch (tab) {
-              CinemaTab.home => _homePage(),
-              CinemaTab.libraries => _serverLibraryPage(embedded: true),
-              CinemaTab.settings => DesktopSettingsPage(
-                  windows: Platform.isWindows,
-                  onSignOut: signOut,
-                  embedded: true,
+            page: (_, tab) => ClipRect(
+              child: FadeTransition(
+                key: ValueKey('desktop-tab-enter-${tab.name}'),
+                opacity: _tabFade,
+                child: SlideTransition(
+                  position: _tabOffset,
+                  child: switch (tab) {
+                    CinemaTab.home => _homePage(),
+                    CinemaTab.libraries => _serverLibraryPage(embedded: true),
+                    CinemaTab.settings => DesktopSettingsPage(
+                        windows: Platform.isWindows,
+                        onSignOut: signOut,
+                        embedded: true,
+                      ),
+                    CinemaTab.search => DesktopSearchPage(
+                        api: api,
+                        onOpen: openItem,
+                        onPlay: _playMusic,
+                        embedded: true,
+                        inputFocus: _searchFocus,
+                      ),
+                  },
                 ),
-              CinemaTab.search => DesktopSearchPage(
-                  api: api,
-                  onOpen: openItem,
-                  onPlay: _playMusic,
-                  embedded: true,
-                  inputFocus: _searchFocus,
-                ),
-            },
+              ),
+            ),
           ),
         ),
       );
 
   Widget _homePage() {
     final notices = [error, dashboardWarning].nonNulls;
+    final serverName =
+        api.serverName ?? Uri.tryParse(api.baseUrl)?.host ?? 'Jellyfin';
     return CinemaHomeAtmosphere(
       child: Stack(
         fit: StackFit.expand,
@@ -598,13 +631,13 @@ class _LibraryPageState extends State<LibraryPage> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: ServerSwitcher(
-                currentName: api.serverName ??
-                    Uri.tryParse(api.baseUrl)?.host ??
-                    'Jellyfin',
+                currentName: serverName,
                 activeUrl: _servers.activeUrl,
                 servers: _servers.servers,
                 onSelect: (entry) => unawaited(_changeServer(entry)),
                 onManage: _browseServers,
+                avatar: DesktopServerAvatar(key: ObjectKey(api), api: api),
+                tooltip: '切换 Jellyfin 服务器 · $serverName',
               ),
             ),
           ),
@@ -619,6 +652,7 @@ class _LibraryPageState extends State<LibraryPage> {
         onAdd: () => unawaited(_changeServer()),
         onSelect: (entry) => unawaited(_changeServer(entry)),
         embedded: embedded,
+        compactHeader: embedded,
       );
 
   void _browseServers() {
@@ -626,9 +660,10 @@ class _LibraryPageState extends State<LibraryPage> {
     if (libraries != null) {
       _selectTab(CinemaTab.libraries);
     } else {
-      unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
-        builder: (_) => _serverLibraryPage(),
-      )));
+      unawaited(pushDesktopPage<void>(
+        context,
+        (_) => _serverLibraryPage(),
+      ));
     }
   }
 
@@ -700,6 +735,7 @@ class _LibraryPageState extends State<LibraryPage> {
       server.text = target.baseUrl;
       username.text = target.username ?? '';
       password.clear();
+      _animateTab();
       setState(() {
         api = target;
         _tab = CinemaTab.home;

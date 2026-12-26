@@ -2,15 +2,69 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_universal_player/cinema_appearance.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/video_playback_chrome.dart';
 
-Widget _scene(Widget child) => MaterialApp(home: Scaffold(body: child));
+Widget _scene(Widget child, {ThemeData? theme}) =>
+    MaterialApp(theme: theme, home: Scaffold(body: child));
 
 Finder _button(String label) => find.byWidgetPredicate(
     (widget) => widget is IconButton && widget.tooltip == label);
 
 void main() {
+  testWidgets('video controls use local translucent light and dark surfaces',
+      (tester) async {
+    final harness = _ControlsHarness();
+    addTearDown(harness.close);
+    for (final palette in [CinemaGlassPalette.light, CinemaGlassPalette.dark]) {
+      await tester.pumpWidget(harness.bar(theme: palette.theme));
+      await tester.pumpAndSettle();
+      final glass = find.byKey(const ValueKey('desktop-video-timeline-glass'));
+      final material =
+          find.descendant(of: glass, matching: find.byType(Material)).first;
+      expect(tester.widget<Material>(material).color,
+          palette.surface.withValues(alpha: palette.isDark ? .73 : .77));
+      expect(find.descendant(of: glass, matching: find.byType(BackdropFilter)),
+          findsNothing);
+      final play = tester.widget<IconButton>(_button('播放 (Space)'));
+      expect(play.style?.backgroundColor?.resolve({}),
+          palette.accent.withValues(alpha: .78));
+      expect(play.style?.foregroundColor?.resolve({}),
+          palette.theme.colorScheme.onPrimary);
+      expect(
+          SliderTheme.of(tester.element(find.byType(Slider).first))
+              .activeTrackColor,
+          palette.accent);
+    }
+  });
+
+  testWidgets('playback side panels follow the selected light appearance',
+      (tester) async {
+    FlutterSecureStorage.setMockInitialValues(
+        {'cinema_appearance_v1': 'light'});
+    await tester.pumpWidget(const CinemaAppearanceScope(
+      child: MaterialApp(
+        home: Scaffold(
+          body: DesktopPlaybackPanel(width: 490, child: Text('播放设置')),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final contents = find.text('播放设置');
+    expect(Theme.of(tester.element(contents)).brightness, Brightness.light);
+    expect(tester.widget<Dialog>(find.byType(Dialog)).backgroundColor,
+        Colors.transparent);
+    final glass = find.byKey(const ValueKey('desktop-video-panel-glass'));
+    final material =
+        find.descendant(of: glass, matching: find.byType(Material)).first;
+    expect(tester.widget<Material>(material).color,
+        CinemaGlassPalette.light.surface.withValues(alpha: .88));
+    expect(find.byType(BackdropFilter), findsNothing);
+  });
+
   testWidgets('title, play method and info reflect supplied state',
       (tester) async {
     final actions = <String>[];
@@ -138,43 +192,46 @@ class _ControlsHarness {
     bool isEpisode = true,
     bool canControl = true,
     bool fullscreen = false,
+    ThemeData? theme,
   }) =>
-      _scene(VideoPlaybackControlBar(
-        ready: true,
-        error: null,
-        syncError: null,
-        canControl: canControl,
-        isAudio: false,
-        isEpisode: isEpisode,
-        fullscreen: fullscreen,
-        timelineKey: const ValueKey('episode-a'),
-        timelineOffset: const Duration(seconds: 10),
-        position: (
-          stream: position.stream,
-          initial: const Duration(seconds: 20)
-        ),
-        duration: (
-          stream: const Stream.empty(),
-          initial: const Duration(seconds: 120)
-        ),
-        playing: (stream: playing.stream, initial: false),
-        volumeStream: volume.stream,
-        readVolume: () => 65,
-        format: (value) => '${value.inSeconds}',
-        onSeek: seeks.add,
-        onScrubbing: (held) => actions.add('seek:$held'),
-        onVolume: (value) => actions.add('volume:$value'),
-        onAdjustingVolume: (held) => actions.add('volume-hold:$held'),
-        onRetry: () => actions.add('retry'),
-        onRewind: () => actions.add('rewind'),
-        onForward: () => actions.add('forward'),
-        onTogglePlaying: () => actions.add('play'),
-        onMute: () => actions.add('mute'),
-        onNext: () => actions.add('next'),
-        onChooseEpisode: () => actions.add('episode'),
-        onChooseAudioTrack: () => actions.add('audio'),
-        onChooseSubtitleTrack: () => actions.add('subtitles'),
-        onSettings: () => actions.add('settings'),
-        onFullscreen: () => actions.add('fullscreen'),
-      ));
+      _scene(
+          VideoPlaybackControlBar(
+            ready: true,
+            error: null,
+            syncError: null,
+            canControl: canControl,
+            isAudio: false,
+            isEpisode: isEpisode,
+            fullscreen: fullscreen,
+            timelineKey: const ValueKey('episode-a'),
+            timelineOffset: const Duration(seconds: 10),
+            position: (
+              stream: position.stream,
+              initial: const Duration(seconds: 20)
+            ),
+            duration: (
+              stream: const Stream.empty(),
+              initial: const Duration(seconds: 120)
+            ),
+            playing: (stream: playing.stream, initial: false),
+            volumeStream: volume.stream,
+            readVolume: () => 65,
+            format: (value) => '${value.inSeconds}',
+            onSeek: seeks.add,
+            onScrubbing: (held) => actions.add('seek:$held'),
+            onVolume: (value) => actions.add('volume:$value'),
+            onAdjustingVolume: (held) => actions.add('volume-hold:$held'),
+            onRetry: () => actions.add('retry'),
+            onRewind: () => actions.add('rewind'),
+            onForward: () => actions.add('forward'),
+            onTogglePlaying: () => actions.add('play'),
+            onMute: () => actions.add('mute'),
+            onNext: () => actions.add('next'),
+            onChooseEpisode: () => actions.add('episode'),
+            onChooseAudioTrack: () => actions.add('audio'),
+            onChooseSubtitleTrack: () => actions.add('subtitles'),
+            onSettings: () => actions.add('settings'),
+            onFullscreen: () => actions.add('fullscreen'),
+          ),
+          theme: theme);
 }

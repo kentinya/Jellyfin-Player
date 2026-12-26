@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/desktop_server_avatar.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/library_page.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
@@ -21,6 +22,7 @@ void main() {
     const store = SecureSessionStore();
     var loginRequests = 0;
     var musicStops = 0;
+    final avatars = <String>[];
     var firstAvailable = true;
     final client = MockClient((request) async {
       final host = request.url.host;
@@ -40,6 +42,17 @@ void main() {
       expect(auth, contains('Token="${host.split('.').first}-token"'));
       if (host == 'first.test' && !firstAvailable) {
         return http.Response('', 403);
+      }
+      if (request.url.path.endsWith('/Images/Primary')) {
+        avatars.add(host);
+        return host == 'first.test'
+            ? http.Response.bytes(
+                base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe'
+                    'AAAADElEQVR4nGMwaDkFAAJmAX/+3OX+AAAAAElFTkSuQmCC'),
+                200,
+                headers: {'content-type': 'image/png'},
+              )
+            : http.Response('', 404);
       }
       final isViews = request.url.path.endsWith('/UserViews');
       return http.Response(
@@ -74,6 +87,13 @@ void main() {
     }
 
     await launch();
+    final avatar = find.byType(DesktopServerAvatar);
+    final avatarImage =
+        find.descendant(of: avatar, matching: find.byType(Image));
+    expect(tester.getSize(avatar), const Size(44, 44));
+    expect(avatarImage, findsOneWidget);
+    expect(find.text('first.test'), findsNothing);
+    expect(avatars, ['first.test']);
     expect(find.text('First films'), findsWidgets);
     await tester.tap(find.byKey(const ValueKey('desktop-library-dock')));
     await tester.pumpAndSettle();
@@ -88,9 +108,15 @@ void main() {
     await tester.enterText(fields.at(2), 'not-saved-password');
     await tester.tap(find.widgetWithText(FilledButton, '登录'));
     await tester.pumpAndSettle();
-    expect(find.text('Second server'), findsOneWidget);
+    expect(find.text('Second server'), findsNothing);
     expect(find.text('Second films'), findsWidgets);
     expect(find.text('First films'), findsNothing);
+    expect(avatarImage, findsNothing);
+    expect(
+        find.descendant(
+            of: avatar, matching: find.byIcon(Icons.person_rounded)),
+        findsOneWidget);
+    expect(avatars, ['first.test', 'second.test']);
     expect(loginRequests, 1);
     expect(musicStops, 1);
 
@@ -112,12 +138,13 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('library-home')));
     await tester.pumpAndSettle();
     firstAvailable = true;
-    await tester.tap(find.byTooltip('切换 Jellyfin 服务器'));
+    await tester.tap(find.byTooltip('切换 Jellyfin 服务器 · Second server'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('first.test'));
     await tester.pumpAndSettle();
     expect(find.text('First films'), findsWidgets);
     expect(find.text('Second films'), findsNothing);
+    expect(avatarImage, findsOneWidget);
     expect(loginRequests, 1);
     expect(musicStops, 2);
 

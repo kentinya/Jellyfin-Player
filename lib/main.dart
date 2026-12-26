@@ -211,25 +211,19 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
         if (!fullscreen)
           SizedBox(
             height: 40,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: palette.canvas,
-                border: Border(bottom: BorderSide(color: palette.edge)),
-              ),
-              child: WindowCaption(
-                backgroundColor: palette.canvas,
-                brightness: palette.brightness,
-                title: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.play_circle_outline_rounded,
-                      color: palette.accent, size: 18),
-                  const SizedBox(width: 9),
-                  Text('Jellyfin Cinema · $appVersion',
-                      style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: palette.muted)),
-                ]),
-              ),
+            child: WindowCaption(
+              backgroundColor: palette.canvas,
+              brightness: palette.brightness,
+              title: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.play_circle_outline_rounded,
+                    color: palette.accent, size: 18),
+                const SizedBox(width: 9),
+                Text('Jellyfin Cinema · $appVersion',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: palette.muted)),
+              ]),
             ),
           ),
         Expanded(child: widget.child),

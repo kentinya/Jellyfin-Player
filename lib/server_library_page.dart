@@ -22,6 +22,7 @@ class ServerSwitcher extends StatelessWidget {
     required this.onSelect,
     required this.onManage,
     this.avatar,
+    this.tooltip,
   });
 
   final String currentName;
@@ -30,12 +31,13 @@ class ServerSwitcher extends StatelessWidget {
   final ValueChanged<SavedSession> onSelect;
   final VoidCallback onManage;
   final Widget? avatar;
+  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
     final palette = CinemaGlassPalette.of(context);
     final button = PopupMenuButton<String>(
-      tooltip: '切换 Jellyfin 服务器',
+      tooltip: tooltip ?? '切换 Jellyfin 服务器',
       splashRadius: 24,
       offset: Offset(0, avatar == null ? 6 : 3),
       position: PopupMenuPosition.under,

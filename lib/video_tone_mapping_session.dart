@@ -55,8 +55,9 @@ class VideoToneMappingSession {
         reading = true;
         final state = await snapshot();
         reading = false;
-        if (stream.hasListener && !stream.isClosed && current())
+        if (stream.hasListener && !stream.isClosed && current()) {
           stream.add(state);
+        }
       }
     }
 
@@ -156,8 +157,9 @@ class VideoToneMappingSession {
         if (choice == null || !current()) return true;
         try {
           final path = await readPath();
-          if (current() && !path.choices.contains(choice))
+          if (current() && !path.choices.contains(choice)) {
             return await _restore();
+          }
         } catch (_) {
           // A transport error is not a confirmed path change.
         }

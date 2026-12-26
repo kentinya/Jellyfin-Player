@@ -1,11 +1,23 @@
 import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
-/// Android only declares which HDR formats the active display/mode accepts.
+import 'mobile_hdr_luminance.dart';
+
+/// Android declares capabilities, not the active output or measured brightness.
 class AndroidHdrDisplayCapabilities {
-  AndroidHdrDisplayCapabilities._(this.types, this.modeSpecific);
+  AndroidHdrDisplayCapabilities._(
+    this.types,
+    this.modeSpecific,
+    this.desiredMaxLuminance,
+    this.desiredMaxAverageLuminance,
+    this.desiredMinLuminance,
+  );
   final Set<int> types;
   final bool modeSpecific;
+  // Display-wide desired content luminance in cd/m², including on API 34+.
+  final double? desiredMaxLuminance;
+  final double? desiredMaxAverageLuminance;
+  final double? desiredMinLuminance;
 
   static const _channel = MethodChannel(
     'app.jellyfincinema/android_video_capabilities',
@@ -19,10 +31,34 @@ class AndroidHdrDisplayCapabilities {
     }
     final raw = snap['types'] as List;
     if (raw.any((n) => n is! int || n < 1)) return null;
+    final peak = raw.isEmpty ? null : _luminance(snap['desiredMaxLuminance']);
+    final average =
+        raw.isEmpty ? null : _luminance(snap['desiredMaxAverageLuminance']);
+    final minimum = raw.isEmpty
+        ? null
+        : _luminance(snap['desiredMinLuminance'], allowZero: true);
     return AndroidHdrDisplayCapabilities._(
       Set.unmodifiable(raw.cast<int>()),
       snap['modeSpecific'] as bool,
+      peak != null &&
+              MobileHdrTargetPeak.isValid(peak) &&
+              (average == null || average <= peak) &&
+              (minimum == null || minimum < peak)
+          ? peak
+          : null,
+      average,
+      minimum,
     );
+  }
+
+  static double? _luminance(Object? value, {bool allowZero = false}) {
+    if (value is! num ||
+        !value.isFinite ||
+        value > MobileHdrTargetPeak.maxNits ||
+        !(value > 0 || allowZero && value == 0)) {
+      return null;
+    }
+    return value.toDouble();
   }
 
   /// Read on demand: the active display can change when casting or docking.
@@ -37,6 +73,15 @@ class AndroidHdrDisplayCapabilities {
   }
 
   bool get supportsHdr10 => types.contains(2);
+
+  String? get luminanceLabel {
+    final values = [
+      if (desiredMaxLuminance case final nits?) '峰值 $nits nit',
+      if (desiredMaxAverageLuminance case final nits?) '最大帧均值 $nits nit',
+      if (desiredMinLuminance case final nits?) '最小值 $nits nit',
+    ];
+    return values.isEmpty ? null : values.join(' · ');
+  }
 
   String get label {
     final scope = modeSpecific ? '当前显示模式' : '当前屏幕';
@@ -58,7 +103,6 @@ enum MobileHdrSurfacePath {
   flutterTexture('MediaKit → Flutter 纹理（非屏幕回读）'),
   nativeDirect('MediaCodec → Android SurfaceView（非屏幕回读）'),
   vidzerGpu('Vidzer libmpv gpu-next → Android EGL 窗口（非屏幕回读）'),
-  mpvGpuToPq('libmpv GPU → HDR 转换 → Android EGL 窗口（非屏幕回读）'),
   media3Dolby('Media3 → Dolby Vision 解码器 → Android SurfaceView（非屏幕回读）'),
   media3Hdr10Base('Media3 → HEVC Main 10 → Android SurfaceView（非屏幕回读）');
 
@@ -137,6 +181,8 @@ class MobileHdrDiagnostics {
     '安卓视频表面',
     '窗口输出',
     '当前屏幕支持的 HDR 格式',
+    '系统报告的 HDR 亮度',
+    'HDR 渲染目标峰值（mpv）',
     '屏幕实际输出',
   ];
 
@@ -204,6 +250,7 @@ class MobileHdrDiagnostics {
         '链路观察': chainObservation,
         '安卓视频表面': surface.label,
         '当前屏幕支持的 HDR 格式': display?.label ?? unknown,
+        if (display?.luminanceLabel case final label?) '系统报告的 HDR 亮度': label,
         // These are mpv internal parameters and Android capability declarations,
         // not proof of compositor/display signalling or an HDMI output mode.
         '屏幕实际输出': '未确认（未取得安卓显示链路状态）',

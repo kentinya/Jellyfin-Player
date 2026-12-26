@@ -2,6 +2,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/video_picture_option.dart';
 
 void main() {
+  test('only confirmed inherited scalers interpret blank values as settings',
+      () {
+    for (final scaler in [
+      VideoPictureOption.chroma,
+      VideoPictureOption.downscale
+    ]) {
+      expect(scaler.normalize(''), isNull);
+      expect(scaler.normalize('', optionType: 'Choice'), '');
+      expect(scaler.normalize('n/a', optionType: 'Choice'), isNull);
+      expect(scaler.normalize('mitchell'), 'mitchell');
+    }
+    expect(
+        VideoPictureOption.gamut.normalize('', optionType: 'Choice'), isNull);
+    expect(VideoPictureOption.gamut.normalize(' perceptual '), 'perceptual');
+    expect(VideoPictureOption.dither.normalize('0'), 'auto');
+  });
+
   test('restore original accepts an empty cscale value as valid', () async {
     String? applied;
     String? remembered;

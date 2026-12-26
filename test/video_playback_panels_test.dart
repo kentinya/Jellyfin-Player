@@ -8,9 +8,12 @@ import 'package:jellyfin_universal_player/video_chroma_scaling.dart';
 import 'package:jellyfin_universal_player/video_debanding.dart';
 import 'package:jellyfin_universal_player/video_dithering.dart';
 import 'package:jellyfin_universal_player/video_downscaling.dart';
+import 'package:jellyfin_universal_player/video_gamut_mapping.dart';
 import 'package:jellyfin_universal_player/video_picture_preset.dart';
 import 'package:jellyfin_universal_player/video_playback_panels.dart';
 import 'package:jellyfin_universal_player/video_tone_mapping.dart';
+import 'package:jellyfin_universal_player/video_tone_mapping_path.dart';
+import 'package:jellyfin_universal_player/video_tone_mapping_session.dart';
 import 'package:jellyfin_universal_player/video_upscaling.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -60,9 +63,18 @@ void main() {
   testWidgets('picture presets expose four named choices', (tester) async {
     VideoPicturePreset? chosen;
     await _open<VideoPicturePreset>(
-        tester, buildPlaybackPicturePresets, (value) => chosen = value);
+        tester, (ctx) => buildPlaybackPicturePresets(ctx,
+            windows: true, active: VideoPicturePreset.balanced),
+        (value) => chosen = value);
+    expect(find.text('同时调整六项画质设置'), findsOneWidget);
     expect(find.text('轻量'), findsOneWidget);
     expect(find.text('均衡'), findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.ancestor(
+                of: find.text('均衡'), matching: find.byType(InkWell)),
+            matching: find.byIcon(Icons.check_circle_rounded)),
+        findsOneWidget);
     await tester.tap(find.text('细节'));
     await tester.pumpAndSettle();
     expect(chosen, VideoPicturePreset.detail);
@@ -316,35 +328,94 @@ void main() {
     expect(find.text('EWA Lanczos'), findsNothing);
   });
 
-  test('tone mapping options require a reported gpu-next renderer', () {
-    expect(VideoToneMapping.fromEngine('gpu-next', 'auto'),
-        VideoToneMapping.automatic);
-    expect(VideoToneMapping.fromEngine('gpu-next', 'bt.2390'),
-        VideoToneMapping.bt2390);
-    expect(VideoToneMapping.fromEngine('gpu-next', 'spline'),
-        VideoToneMapping.spline);
-    expect(VideoToneMapping.fromEngine('libmpv', 'auto'), isNull);
-    expect(VideoToneMapping.fromEngine('gpu-next', 'unexpected'), isNull);
+  testWidgets('picture panel returns a typed HDR10+ tone mapping option',
+      (tester) async {
+    const path = (
+      input: VideoRenderTransfer.pq,
+      target: VideoRenderTransfer.pq,
+      gpuNext: true,
+      dolby: false,
+      compatibleBase: false,
+      hdr10Plus: true,
+      hdr10Input: true,
+      hdr10Target: true,
+    );
+    VideoToneMappingSelection? choice;
+    await _open<VideoToneMappingSelection>(
+        tester,
+        (ctx) => buildPlaybackPicturePanel(ctx,
+            tone: const VideoToneMappingSnapshot(path, 'auto', 'auto')),
+        (value) => choice = value);
+    await tester.scrollUntilVisible(find.text('ST 2094-40'), 100);
+    await tester.tap(find.text('ST 2094-40'));
+    await tester.pumpAndSettle();
+    expect(choice, (choice: VideoToneMapping.st2094_40, path: path));
   });
 
-  testWidgets('picture panel returns a typed tone mapping option',
+  testWidgets('Windows chroma panel offers Mitchell as a distinct choice',
       (tester) async {
-    VideoToneMapping? choice;
-    await _open<VideoToneMapping>(
+    VideoChromaScaling? choice;
+    await _open<VideoChromaScaling>(
         tester,
-        (ctx) =>
-            buildPlaybackPicturePanel(ctx, current: VideoToneMapping.automatic),
+        (ctx) => buildPlaybackChromaPanel(
+            ctx, original: '', current: '', windows: true),
         (value) => choice = value);
-    await tester.tap(find.text('BT.2390'));
+    await tester.tap(find.text('Mitchell'));
     await tester.pumpAndSettle();
-    expect(choice, VideoToneMapping.bt2390);
+    expect(choice, VideoChromaScaling.mitchell);
+    expect(choice?.mpvValue, 'mitchell');
+  });
+
+  testWidgets('Windows picture center opens the independent gamut control',
+      (tester) async {
+    VideoPictureControl? opened;
+    await _open<VideoPictureControl>(
+        tester,
+        (ctx) => buildPlaybackPictureCenter(ctx, windows: true, current: const {
+              VideoPictureControl.tone: 'BT.2446A',
+              VideoPictureControl.gamut: '感知映射',
+            }),
+        (option) => opened = option);
+    await tester.scrollUntilVisible(find.text('感知映射'), 100);
+    await tester.tap(find.text('色域映射'));
+    await tester.pumpAndSettle();
+    expect(opened, VideoPictureControl.gamut);
+  });
+
+  testWidgets('Windows gamut control is disabled without a runtime readback',
+      (tester) async {
+    await _open<VideoPictureControl>(
+        tester,
+        (ctx) => buildPlaybackPictureCenter(ctx, windows: true, current: const {
+              VideoPictureControl.tone: 'BT.2446A',
+            }), (_) {});
+    await tester.scrollUntilVisible(find.text('色域映射'), 100);
+    final row = find.ancestor(
+        of: find.text('色域映射'), matching: find.byType(ListTile));
+    expect(tester.widget<ListTile>(row).enabled, isFalse);
+  });
+
+  testWidgets('gamut panel returns a typed strategy', (tester) async {
+    VideoGamutMapping? chosen;
+    await _open<VideoGamutMapping>(
+        tester,
+        (ctx) => buildPlaybackGamutMappingPanel(ctx, current: 'auto'),
+        (value) => chosen = value);
+    await tester.tap(find.text('感知映射'));
+    await tester.pumpAndSettle();
+    expect(chosen, VideoGamutMapping.perceptual);
+    expect(chosen?.mpvValue, 'perceptual');
+    expect(VideoGamutMapping.original.resolve('absolute'), 'absolute');
   });
 
   testWidgets('unsupported picture path does not offer switches',
       (tester) async {
-    await _open<VideoToneMapping>(
-        tester, (ctx) => buildPlaybackPicturePanel(ctx, current: null), (_) {});
-    expect(find.text('当前渲染路径不支持手动切换色调映射'), findsOneWidget);
+    await _open<VideoToneMappingSelection>(
+        tester,
+        (ctx) => buildPlaybackPicturePanel(ctx, tone: const VideoToneMappingSnapshot(
+            videoToneMappingUnavailable, null, null)),
+        (_) {});
+    expect(find.text(videoToneMappingUnavailable.unavailableReason), findsOneWidget);
     expect(find.text('BT.2390'), findsNothing);
   });
 

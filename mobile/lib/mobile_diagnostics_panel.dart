@@ -147,6 +147,8 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
       '渲染目标色彩（mpv）',
       '安卓视频表面',
       '当前屏幕支持的 HDR 格式',
+      '系统报告的 HDR 亮度',
+      'HDR 渲染目标峰值（mpv）',
       '屏幕实际输出',
     ],
     '缓存': ['视频缓存策略', '播放器前向缓存上限', '前向缓存', '已缓冲播放时长（Media3）'],

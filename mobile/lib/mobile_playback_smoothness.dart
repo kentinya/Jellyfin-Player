@@ -10,8 +10,18 @@ import 'package:jellyfin_universal_player/video_stutter_sample.dart';
 import 'mobile_player_panel.dart';
 
 class AndroidDisplayTiming {
-  const AndroidDisplayTiming({this.refreshHz, this.modeHz});
-  final double? refreshHz, modeHz;
+  const AndroidDisplayTiming({this.refreshHz, this.modeHz, this.requestedHz});
+  final double? refreshHz, modeHz, requestedHz;
+
+  Map<String, String> get rows {
+    String format(double? hz) =>
+        hz == null ? '未报告' : '${hz.toStringAsFixed(3)} Hz';
+    return {
+      '安卓报告的当前刷新率': format(refreshHz),
+      if (modeHz != null) '当前显示模式标称刷新率': format(modeHz),
+      if (requestedHz != null) '请求的刷新率（不代表已切换）': format(requestedHz),
+    };
+  }
 
   static const _channel = MethodChannel(
     'app.jellyfincinema/android_video_capabilities',
@@ -25,7 +35,10 @@ class AndroidDisplayTiming {
 
     return value is Map
         ? AndroidDisplayTiming(
-            refreshHz: rate(value['refreshHz']), modeHz: rate(value['modeHz']))
+            refreshHz: rate(value['refreshHz']),
+            modeHz: rate(value['modeHz']),
+            requestedHz: rate(value['requestedHz']),
+          )
         : const AndroidDisplayTiming();
   }
 
@@ -82,8 +95,6 @@ class MobilePlaybackSmoothness {
   Map<String, String> rows(MobilePlaybackSmoothness? previous) {
     final counters = VideoStutterSample(probe, previous: previous?.probe);
     final sync = VideoAudioTiming.milliseconds(probe.read('avsync'));
-    String format(double? hz) =>
-        hz == null ? '未报告' : '${hz.toStringAsFixed(3)} Hz';
     String drop(String key, int? delta) {
       final total = int.tryParse(probe.read(key) ?? '');
       if (total == null || total < 0) return '未报告';
@@ -100,8 +111,7 @@ class MobilePlaybackSmoothness {
     return {
       '视频标称帧率': legalFps('container-fps') ?? '未报告',
       '滤镜输出估算帧率': legalFps('estimated-vf-fps') ?? '未报告',
-      '安卓报告的当前刷新率': format(display.refreshHz),
-      if (display.modeHz != null) '当前显示模式标称刷新率': format(display.modeHz),
+      ...display.rows,
       '理论刷新节奏': cadence,
       '缓存等待': counters.cacheStatus,
       '前向缓存': probe.number('demuxer-cache-duration', '秒') ?? '未报告',
@@ -274,7 +284,7 @@ class _MobileSmoothnessPanelState extends State<MobileSmoothnessPanel> {
             ),
           ),
           if (_details) ...[
-            const Text('每秒读取。刷新节奏是理论对照，不会切换屏幕刷新率。',
+            const Text('每秒读取。理论刷新节奏不是实际出帧测量；显示模式是否切换由系统决定。',
                 style: TextStyle(fontSize: 11, color: MobilePlayerGlass.muted)),
             for (final entry in rows.entries)
               _readingRow(entry.key, entry.value),

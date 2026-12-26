@@ -1,3 +1,41 @@
+import 'video_debanding.dart';
+import 'video_dithering.dart';
+
+enum VideoPictureOption {
+  scale('scale'),
+  chroma('cscale', inheritsScale: true),
+  deband('deband'),
+  downscale('dscale', inheritsScale: true),
+  dither('dither-depth'),
+  tone('tone-mapping'),
+  gamut('gamut-mapping-mode');
+
+  const VideoPictureOption(this.mpvName, {this.inheritsScale = false});
+
+  final String mpvName;
+  final bool inheritsScale;
+  String get property => 'options/$mpvName';
+
+  String? normalize(String raw, {String? optionType}) {
+    final value = raw.trim();
+    if (value.isEmpty) {
+      // media_kit also returns an empty string for an unavailable property.
+      return inheritsScale && optionType?.trim().toLowerCase() == 'choice'
+          ? ''
+          : null;
+    }
+    if (const {'unknown', 'unavailable', '(null)', 'n/a'}
+        .contains(value.toLowerCase())) {
+      return null;
+    }
+    return switch (this) {
+      deband => VideoDebanding.fromEngine(value)?.mpvValue,
+      dither => VideoDithering.normalize(value),
+      _ => value,
+    };
+  }
+}
+
 /// Shared read/choose/apply/verify flow for a single rendering option.
 /// The caller supplies side-panel UI and an entry-generation guard so a stale
 /// dialog cannot change a different video.

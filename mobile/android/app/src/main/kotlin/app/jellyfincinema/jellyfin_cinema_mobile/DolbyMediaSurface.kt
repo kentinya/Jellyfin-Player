@@ -14,7 +14,6 @@ import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
-import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.accessibility.CaptioningManager
@@ -117,12 +116,6 @@ private class DolbyMediaSurface(
     private val anonymousHttps = http.newBuilder().followRedirects(true).build()
     private var expectedProfile: Int? = null
     @Volatile private var strictSurface = false
-    @Volatile private var processingSdr = false
-    @Volatile private var pqBridge: SdrPqBridge? = null
-    private var pqHolderCallback: SurfaceHolder.Callback? = null
-    private var pqShown = false
-    private var pqFailed = false
-    @Volatile private var sdrInputExplicitlyTagged = false
     private var expectHdr10Base = false
     @Volatile private var hdr10PlusMime: String? = null
     @Volatile private var frameHdr10Plus = false
@@ -387,11 +380,9 @@ private class DolbyMediaSurface(
         if (Build.VERSION.SDK_INT < 24 || !firstFrame) return false
         val types = view.display?.hdrCapabilities?.supportedHdrTypes ?: return false
         if (shownDolby() && Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION in types) return true
-        if (processingSdr && !pqShown) return false
         // Prefer the decoder's frame format. Some decoders do not report a
         // transfer, so use Media3's input color info only when it's absent.
-        val transfer = if (pqShown) MediaFormat.COLOR_TRANSFER_ST2084
-            else verifiedTransfer ?: inputCaptionTransfer
+        val transfer = verifiedTransfer ?: inputCaptionTransfer
         return when (transfer) {
             MediaFormat.COLOR_TRANSFER_ST2084 ->
                 Display.HdrCapabilities.HDR_TYPE_HDR10 in types ||
@@ -515,15 +506,6 @@ private class DolbyMediaSurface(
                     runCatching { it.getInteger(MediaFormat.KEY_COLOR_STANDARD) }.getOrNull()
                 } else null
             }
-            if (processingSdr) {
-                val transfer = frameOutputTransfer
-                if (transfer != null && transfer != MediaFormat.COLOR_TRANSFER_SDR_VIDEO) {
-                    pqBridge?.revokeSdr()
-                    main.post { failPq() }
-                } else if (sdrInputExplicitlyTagged) {
-                    pqBridge?.confirmSdr()
-                }
-            }
         }
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onVideoInputFormatChanged(
@@ -550,17 +532,6 @@ private class DolbyMediaSurface(
                         ?.let { false }
                 }
                 videoFrameRate = format.frameRate.takeIf { it.isFinite() && it > 0f }
-                if (processingSdr) {
-                    val color = format.colorInfo
-                    sdrInputExplicitlyTagged = color != null &&
-                        color.colorSpace == C.COLOR_SPACE_BT709 &&
-                        (color.colorTransfer == C.COLOR_TRANSFER_SDR ||
-                            color.colorTransfer == C.COLOR_TRANSFER_GAMMA_2_2)
-                    if (!sdrInputExplicitlyTagged) {
-                        pqBridge?.revokeSdr()
-                        if (color != null) failPq()
-                    }
-                }
                 publish()
             }
 
@@ -755,9 +726,7 @@ private class DolbyMediaSurface(
                             require(url.scheme == "https" && !url.host.isNullOrEmpty() &&
                                 url.userInfo == null)
                         }
-                        closePq()
                         strictSurface = call.argument<Boolean>("strictSurface") == true
-                        processingSdr = strictSurface && call.argument<Boolean>("sdrToHdr") == true
                         expectedTransfer = when (call.argument<String>("expectedTransfer")) {
                             "pq" -> MediaFormat.COLOR_TRANSFER_ST2084
                             "hlg" -> MediaFormat.COLOR_TRANSFER_HLG
@@ -767,9 +736,6 @@ private class DolbyMediaSurface(
                         preserveOriginalTracks = call.argument<Boolean>("originalLocalTracks") == true
                         subtitleRetried = false
                         videoUnsupportedSent = false
-                        pqFailed = false
-                        pqShown = false
-                        sdrInputExplicitlyTagged = false
                         diagnoseVideo = call.argument<Boolean>("diagnoseVideo") == true
                         val audioAttributes = playbackAudioAttributes(context)
                         player.setAudioAttributes(audioAttributes, true)
@@ -782,7 +748,7 @@ private class DolbyMediaSurface(
                             else -> null
                         }
                         require(verifyHdr10Plus == (hdr10PlusMime != null))
-                        expectedProfile = if (expectHdr10Base || processingSdr) null else when (call.argument<Int>("dvProfile")) {
+                        expectedProfile = if (expectHdr10Base) null else when (call.argument<Int>("dvProfile")) {
                             4 -> CodecProfileLevel.DolbyVisionProfileDvheDtr
                             5 -> CodecProfileLevel.DolbyVisionProfileDvheStn
                             7 -> CodecProfileLevel.DolbyVisionProfileDvheDtb
@@ -867,13 +833,8 @@ private class DolbyMediaSurface(
                             result.success(null)
                             return@setMethodCallHandler
                         }
-                        if (processingSdr) {
-                            attachPq(requireNotNull(videoSurface),
-                                call.argument<Boolean>("pictureProcessing") == true, startPlayer)
-                        } else {
-                            if (strictSurface) player.setVideoSurfaceView(requireNotNull(videoSurface))
-                            startPlayer()
-                        }
+                        if (strictSurface) player.setVideoSurfaceView(requireNotNull(videoSurface))
+                        startPlayer()
                         main.removeCallbacks(tick)
                         main.post(tick)
                     }
@@ -969,80 +930,10 @@ private class DolbyMediaSurface(
         }
     }
 
-    private fun attachPq(
-        surfaceView: SurfaceView, pictureProcessing: Boolean, startPlayer: () -> Unit,
-    ) {
-        player.clearVideoSurfaceView(surfaceView)
-        val holder = surfaceView.holder
-        val generation = openGeneration
-        val callback = object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                if (disposed || generation != openGeneration || pqFailed ||
-                    pqBridge != null || !holder.surface.isValid) return
-                val display = surfaceView.display
-                if (display == null) {
-                    failPq()
-                    return
-                }
-                pqBridge = SdrPqBridge(
-                    output = holder.surface,
-                    display = display,
-                    pictureProcessing = pictureProcessing,
-                    onInput = { input ->
-                        if (!disposed && generation == openGeneration && !pqFailed) {
-                            player.setVideoSurface(input)
-                            startPlayer()
-                        }
-                    },
-                    onFirstPqFrame = {
-                        if (!disposed && generation == openGeneration && !pqFailed) {
-                            pqShown = true
-                            publish()
-                        }
-                    },
-                    onFailure = { if (generation == openGeneration) failPq() },
-                )
-            }
-
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                // The bridge queries the current EGL width and height per frame.
-            }
-
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                if (generation == openGeneration && !disposed) failPq()
-            }
-        }
-        pqHolderCallback = callback
-        holder.addCallback(callback)
-        if (holder.surface.isValid) callback.surfaceCreated(holder)
-    }
-
     private fun isConfirmedExtractorFailure(error: Throwable): Boolean {
         val cause = (error as? Loader.UnexpectedLoaderException)?.cause ?: return false
         return (cause is IllegalArgumentException || cause is IllegalStateException) &&
             cause.stackTrace.any { it.className.startsWith("androidx.media3.extractor.") }
-    }
-
-    private fun failPq() {
-        if (!processingSdr || pqFailed || disposed) return
-        pqFailed = true
-        pqShown = false
-        player.pause()
-        closePq()
-        channel.invokeMethod("failure", "hdrProcessing")
-    }
-
-    private fun closePq() {
-        pqHolderCallback?.let {
-            (view.videoSurfaceView as? SurfaceView)?.holder?.removeCallback(it)
-        }
-        pqHolderCallback = null
-        val bridge = pqBridge
-        pqBridge = null
-        if (bridge != null) {
-            player.clearVideoSurface()
-            bridge.close()
-        }
     }
 
     private fun suspendRecoveryTimers() {
@@ -1335,7 +1226,7 @@ private class DolbyMediaSurface(
                 ?.contains(Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS) == true
         val surfaceReady = strictSurface &&
             (!softwareVideo || videoDecoderHardware == false) &&
-            (if (processingSdr) pqShown else firstFrame) &&
+            firstFrame &&
             (expectedTransfer == null || verifiedTransfer == expectedTransfer) &&
             player.videoSize.width > 0 && player.videoSize.height > 0
         val recoveredPicture = when {
@@ -1387,7 +1278,6 @@ private class DolbyMediaSurface(
                 MediaFormat.COLOR_STANDARD_BT601_NTSC, MediaFormat.COLOR_STANDARD_BT601_PAL -> "bt601"
                 else -> null
             } else null,
-            "pqSurfaceSubmitted" to (processingSdr && pqShown),
             "captionRendering" to when {
                 hasBitmapCaption -> "bitmap"
                 !hasDialogue -> "none"
@@ -1397,9 +1287,7 @@ private class DolbyMediaSurface(
                 else -> "text"
             },
             "captionTargetNits" to Media3CaptionPq.whiteNits,
-            "outputTransfer" to if (processingSdr) {
-                if (pqShown) "pq" else null
-            } else if (firstFrame) when (verifiedTransfer) {
+            "outputTransfer" to if (firstFrame) when (verifiedTransfer) {
                 MediaFormat.COLOR_TRANSFER_ST2084 -> "pq"
                 MediaFormat.COLOR_TRANSFER_HLG -> "hlg"
                 MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> "sdr"
@@ -1425,7 +1313,6 @@ private class DolbyMediaSurface(
         if (Build.VERSION.SDK_INT >= 34) hdrDialogueLayer?.close()
         captionWorker.shutdown()
         main.removeCallbacks(tick)
-        closePq()
         view.player = null
         player.release()
         channel.setMethodCallHandler(null)

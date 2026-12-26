@@ -1,8 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:jellyfin_universal_player/video_tone_mapping_path.dart';
+import 'package:jellyfin_universal_player/video_tone_mapping_session.dart';
 
+import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
+import 'mobile_hdr_luminance.dart';
 import 'mobile_mpv_hdr_subtitles.dart';
 import 'mobile_network_recovery.dart';
 import 'mobile_startup_failure.dart';
@@ -12,6 +16,12 @@ import 'mobile_startup_timing.dart';
 /// single attempt, and restores the original output before falling back.
 class MobileDolbyQuality {
   static const compatibleBaseLimit = Duration(seconds: 4);
+  static const _sdrToHdrOptions = {
+    'options/tone-mapping': 'spline',
+    'options/inverse-tone-mapping': 'yes',
+    'options/target-prim': 'bt.2020',
+    'options/target-trc': 'pq',
+  };
 
   MobileDolbyQuality({
     required this.channel,
@@ -51,8 +61,25 @@ class MobileDolbyQuality {
   static bool hasNativeHandle(int handle) => handle != 0;
 
   String? outputTransfer;
+  MobileHdrTargetPeak? _hdrTargetPeak;
+  MobileHdrTargetPeak? get hdrTargetPeak => _hdrTargetPeak;
   bool usedCompatibleBase = false;
   bool filtersEnabled = false;
+  bool _gpuNext = false;
+  late final toneMapping = VideoToneMappingSession(
+    readPath: () async {
+      final target = outputTransfer;
+      if (!_gpuNext || target == null || !await hasLiveSurface()) {
+        return videoToneMappingUnavailable;
+      }
+      return readVideoToneMappingPath(read,
+          gpuNextSurface: true,
+          windowTarget: target,
+          compatibleBase: usedCompatibleBase);
+    },
+    read: read,
+    write: write,
+  );
   MobileMpvHdrSubtitles? _hdrSubtitles;
   bool get nativeHdrSubtitles => _hdrSubtitles?.active == true;
 
@@ -96,7 +123,18 @@ class MobileDolbyQuality {
     MobileHdrFormat? compatibleDolbyBase,
     bool verifyInputTransfer = false,
     bool declaredBt2020Pq = false,
+    bool sdrToHdr = false,
+    int? hdrPeakOverrideNits,
   }) async {
+    if (sdrToHdr &&
+        (!gpuNext ||
+            input != MobileHdrFormat.sdrBase ||
+            dolbyProfile != null)) {
+      return (
+        kind: MobileStartupFailure.outputChainUnavailable,
+        message: 'SDR 转 HDR 需要 SDR 输入和 gpu-next。',
+      );
+    }
     if (!gpuNext &&
         !const {MobileHdrFormat.hdr10, MobileHdrFormat.hlg}.contains(input)) {
       return (
@@ -104,12 +142,14 @@ class MobileDolbyQuality {
         message: '没有适用的画质输出。',
       );
     }
+    final modes = sdrToHdr ? const ['pq'] : displayModes;
     var kind = MobileStartupFailure.surfaceUnavailable;
     var failure = '未取得画质渲染窗口';
     MobileStartupIssue failed() => (
           kind: _lost ? MobileStartupFailure.surfaceUnavailable : kind,
           message: _lost ? '画质渲染窗口已丢失' : failure,
         );
+    _gpuNext = gpuNext;
     filtersEnabled = gpuNext && pictureOptions.isNotEmpty;
     final startupClock = Stopwatch()..start();
     var stage = 'acquire-window';
@@ -146,7 +186,7 @@ class MobileDolbyQuality {
         _leaseRequested = true;
         final acquired = await channel.invokeMethod<Object?>('acquireMpvPq', {
           'handle': handle,
-          'modes': displayModes,
+          'modes': modes,
           'gpuNext': gpuNext,
           if (diagnostic != null) 'diagnose': true,
         }).timeout(const Duration(milliseconds: 450));
@@ -154,13 +194,27 @@ class MobileDolbyQuality {
           failure = '系统显示窗口或 gpu-next 初始化失败';
           return failed();
         }
-        if (acquired is String && displayModes.contains(acquired)) {
+        if (acquired is String && modes.contains(acquired)) {
           diagnostic?.call(
               'libmpv renderer-acquired gpuNext=$gpuNext output=$acquired');
           final hdrOutput = acquired != 'sdr';
           outputTransfer = acquired;
           kind = MobileStartupFailure.outputChainUnavailable;
-          final settings = {
+          final hdrPeak = hdrOutput
+              ? MobileHdrTargetPeak.resolve(
+                  manualNits: hdrPeakOverrideNits,
+                  systemNits: MobileHdrTargetPeak.isValid(hdrPeakOverrideNits)
+                      ? null
+                      : (await AndroidHdrDisplayCapabilities.read())
+                          ?.desiredMaxLuminance,
+                )
+              : null;
+          final targetPeak = hdrPeak?.nits.toString() ?? '100';
+          final sdrToHdrOptions = {
+            ..._sdrToHdrOptions,
+            'options/target-peak': targetPeak,
+          };
+          final settings = <String, String>{
             'options/vo': 'libmpv',
             // Media Kit initializes vid=no; our render API surface doesn't
             // attach its VideoController, which normally enables video.
@@ -171,11 +225,14 @@ class MobileDolbyQuality {
             'options/hwdec-software-fallback': software ? 'yes' : 'no',
             'options/target-prim': hdrOutput ? 'bt.2020' : 'bt.709',
             'options/target-trc': hdrOutput ? acquired : 'srgb',
-            'options/target-peak': hdrOutput ? '1000' : '100',
             if (!gpuNext || dolbyBaseOnly)
               'options/vf': 'format=dolbyvision=no',
             for (final entry in pictureOptions.entries)
               'options/${entry.key}': entry.value,
+            if (sdrToHdr)
+              ...sdrToHdrOptions
+            else
+              'options/target-peak': targetPeak,
             'mute': 'yes',
           };
           for (final setting in settings.entries) {
@@ -185,6 +242,19 @@ class MobileDolbyQuality {
             _saved[setting.key] = await read(setting.key);
             await write(setting.key, setting.value);
           }
+          if (sdrToHdr) {
+            // libmpv's render API does not expose video-target-params here.
+            // Confirm the configured target, then require an EGL submission.
+            for (final option in sdrToHdrOptions.entries) {
+              stage = 'verify:${option.key}';
+              if (!_live) return failed();
+              if ((await read(option.key)).trim() != option.value) {
+                failure = 'SDR 转 HDR 参数未生效（${option.key}）';
+                return failed();
+              }
+            }
+          }
+          _hdrTargetPeak = hdrPeak;
           if (!_live) return failed();
           stage = 'verify-decoder-options';
           kind = MobileStartupFailure.decoderOrNoFrame;
@@ -285,8 +355,10 @@ class MobileDolbyQuality {
               await Future<void>.delayed(poll);
               continue;
             }
-            final baseSignal =
-                !verifyInputTransfer || hasBaseTransfer(input, '${state[2]}');
+            final matrix = '${state[4]}'.trim().toLowerCase();
+            final baseSignal = sdrToHdr
+                ? _isSdrTransfer('${state[2]}') && matrix != 'dolbyvision'
+                : !verifyInputTransfer || hasBaseTransfer(input, '${state[2]}');
             if (declaredBt2020Pq &&
                 !baseSignal &&
                 framesBeforePqRepair == null &&
@@ -343,7 +415,6 @@ class MobileDolbyQuality {
                 diagnostic?.call('libmpv GPU first-frame submitted');
               }
             }
-            final matrix = '${state[4]}'.trim().toLowerCase();
             final baseReady = compatibleDolbyBase != null &&
                 matrix.isNotEmpty &&
                 matrix != 'dolbyvision' &&
@@ -399,7 +470,9 @@ class MobileDolbyQuality {
                 ),
               (_, _, true) when !baseSignal => (
                   MobileStartupFailure.outputChainUnavailable,
-                  '画面未通过所选 HDR 输出的色彩验收',
+                  sdrToHdr
+                      ? '视频帧未报告 SDR 色彩，未通过 SDR 转 HDR 验收'
+                      : '画面未通过所选 HDR 输出的色彩验收',
                 ),
               (_, _, true) => (
                   MobileStartupFailure.decoderOrNoFrame,
@@ -460,6 +533,18 @@ class MobileDolbyQuality {
     return RegExp(r'^[A-Za-z0-9_.+-]{1,24}$').hasMatch(value) ? value : '未报告';
   }
 
+  static bool _isSdrTransfer(String value) => const {
+        'bt.1886',
+        'srgb',
+        'gamma1.8',
+        'gamma2.0',
+        'gamma2.2',
+        'gamma2.4',
+        'gamma2.6',
+        'gamma2.8',
+        'prophoto',
+      }.contains(value.trim().toLowerCase());
+
   static bool acceptsProcessedFrame(int? profile, String vo, String hwdec,
           String pixelFormat, String colorMatrix,
           {bool localDolbyProcessing = false, bool software = false}) =>
@@ -516,10 +601,23 @@ class MobileDolbyQuality {
         is10Bit420(pixelFormat);
   }
 
+  Future<bool> hasLiveSurface() async {
+    if (!_live || outputTransfer == null) return false;
+    try {
+      return await channel
+                  .invokeMethod<bool>('mpvValid')
+                  .timeout(const Duration(milliseconds: 450)) ==
+              true &&
+          _live;
+    } on Exception {
+      return false;
+    }
+  }
+
   Future<bool> close() => _close ??= _shutdown();
 
   Future<bool> _shutdown() async {
-    bool ok = true;
+    bool ok = await toneMapping.reset();
     try {
       if (_opened) await stop();
     } on Exception catch (error) {

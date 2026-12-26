@@ -80,12 +80,165 @@ void main() {
           expect(values['options/hwdec'], 'mediacodec-copy');
           expect(values['options/hwdec-software-fallback'], 'no');
           expect(values['options/vf'], 'format=dolbyvision=no');
-        }, gpuNext: true, displayModes: const ['sdr'], dolbyBaseOnly: true),
+          expect(values['options/inverse-tone-mapping'], isNull);
+          expect(values['options/target-peak'], '100');
+          expect(quality.hdrTargetPeak, isNull);
+        },
+            gpuNext: true,
+            displayModes: const ['sdr'],
+            dolbyBaseOnly: true,
+            hdrPeakOverrideNits: 900),
         isNull);
     expect(await quality.close(), isTrue);
     expect(quality.nativeHdrSubtitles, isFalse);
     expect(values.containsKey('options/sub-hdr-peak'), isFalse);
     expect(values['vid'], 'no');
+  });
+
+  for (final (software, manual, system, peak, source) in [
+    (false, 800, 650.5, 800, '手动校准'),
+    (true, null, 650.5, 651, '系统报告'),
+    (false, null, -1.0, 1000, '兼容默认'),
+  ]) {
+    test(
+        'SDR to HDR uses $source peak (software=$software) and restores options',
+        () async {
+      const channel = MethodChannel('sdr-pq-quality-test');
+      const displayChannel =
+          MethodChannel('app.jellyfincinema/android_video_capabilities');
+      final messenger =
+          TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+      var displayReads = 0;
+      messenger.setMockMethodCallHandler(displayChannel, (call) async {
+        expect(call.method, 'displayHdrSnapshot');
+        displayReads++;
+        return {
+          'types': [2],
+          'modeSpecific': true,
+          'desiredMaxLuminance': system,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(displayChannel, null));
+      final checkedFirstFrame = Completer<void>();
+      var submitted = false;
+      var released = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'acquireMpvPq':
+            expect(call.arguments['gpuNext'], isTrue);
+            expect(call.arguments['modes'], ['pq']);
+            return 'pq';
+          case 'pqShown':
+            final shown = submitted;
+            if (!checkedFirstFrame.isCompleted) checkedFirstFrame.complete();
+            return shown;
+          case 'releaseMpvPq':
+            released = true;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final values = <String, String>{
+        'current-vo': 'libmpv',
+        'hwdec-current': software ? 'no' : 'mediacodec-copy',
+        'video-out-params/gamma': 'bt.1886',
+        'video-out-params/colormatrix': 'bt.709',
+        'video-out-params/pixelformat': 'nv12',
+        'options/scale': 'bilinear',
+        'options/tone-mapping': 'auto',
+        'options/inverse-tone-mapping': 'no',
+        'options/target-trc': 'auto',
+        'options/target-prim': 'auto',
+        'options/target-peak': 'auto',
+        'mute': 'no',
+      };
+      final quality = MobileDolbyQuality(
+        channel: channel,
+        handle: 1,
+        read: (key) async => values[key] ?? '',
+        write: (key, value) async => values[key] = value,
+        stop: () async {},
+        current: () => true,
+        onLost: () {},
+        loadSubtitleFont: () async => null,
+      );
+      final opening = quality
+          .start(MobileHdrFormat.sdrBase, {if (!software) 'scale': 'lanczos'},
+              () async {
+        expect(values['options/vo'], 'libmpv');
+        expect(values['options/hwdec'], software ? 'no' : 'mediacodec-copy');
+        expect(
+            values['options/hwdec-software-fallback'], software ? 'yes' : 'no');
+        expect(values['options/scale'], software ? 'bilinear' : 'lanczos');
+        expect(values['options/tone-mapping'], 'spline');
+        expect(values['options/inverse-tone-mapping'], 'yes');
+        expect(values['options/target-trc'], 'pq');
+        expect(values['options/target-prim'], 'bt.2020');
+        expect(values['options/target-peak'], '$peak');
+        expect(quality.hdrTargetPeak?.label, '$peak nit（$source）');
+      },
+              gpuNext: true,
+              sdrToHdr: true,
+              software: software,
+              hdrPeakOverrideNits: manual);
+
+      await checkedFirstFrame.future.timeout(const Duration(seconds: 2));
+      expect(values['mute'], 'yes');
+      submitted = true;
+      expect(await opening, isNull);
+      expect(displayReads, manual == null ? 1 : 0);
+      expect(quality.outputTransfer, 'pq');
+      expect(values['mute'], 'no');
+      expect(await quality.close(), isTrue);
+      expect(released, isTrue);
+      expect(values['options/scale'], 'bilinear');
+      expect(values['options/tone-mapping'], 'auto');
+      expect(values['options/inverse-tone-mapping'], 'no');
+      expect(values['options/target-trc'], 'auto');
+      expect(values['options/target-prim'], 'auto');
+      expect(values['options/target-peak'], 'auto');
+    });
+  }
+
+  test(
+      'a PQ window submission does not qualify an HDR frame for SDR conversion',
+      () async {
+    const channel = MethodChannel('sdr-pq-input-check');
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => switch (call.method) {
+        'acquireMpvPq' => 'pq',
+        'pqShown' => true,
+        _ => null,
+      },
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final values = <String, String>{
+      'current-vo': 'libmpv',
+      'hwdec-current': 'mediacodec-copy',
+      'video-out-params/gamma': 'pq',
+      'video-out-params/colormatrix': 'bt.2020-ncl',
+      'video-out-params/pixelformat': 'p010',
+    };
+    final quality = MobileDolbyQuality(
+      channel: channel,
+      handle: 1,
+      read: (key) async => values[key] ?? '',
+      write: (key, value) async => values[key] = value,
+      stop: () async {},
+      current: () => true,
+      onLost: () {},
+      loadSubtitleFont: () async => null,
+      verifyLimit: const Duration(milliseconds: 100),
+      poll: const Duration(milliseconds: 5),
+    );
+    final issue = await quality.start(MobileHdrFormat.sdrBase, {}, () async {},
+        gpuNext: true, sdrToHdr: true);
+    expect(issue?.kind, MobileStartupFailure.outputChainUnavailable);
+    expect(values['mute'], 'yes');
+    expect(await quality.close(), isTrue);
   });
 
   test('an ARM64 tagged handle survives the signed method-channel round trip',
@@ -171,7 +324,12 @@ void main() {
   testWidgets('HDR10 software rendering accepts a submitted PQ 4:2:2 frame',
       (tester) async {
     const channel = MethodChannel('prores-quality-test');
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    const displayChannel =
+        MethodChannel('app.jellyfincinema/android_video_capabilities');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(displayChannel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(displayChannel, null));
+    messenger.setMockMethodCallHandler(
       channel,
       (call) async => switch (call.method) {
         'acquireMpvPq' => 'pq',
@@ -214,6 +372,7 @@ void main() {
           expect(values['options/hwdec'], 'no');
           expect(values['options/hwdec-software-fallback'], 'yes');
           expect(values['options/target-trc'], 'pq');
+          expect(values['options/target-peak'], '1000');
           expect(values['options/sub-hdr-peak'], '300');
           expect(quality.nativeHdrSubtitles, isTrue);
         }, gpuNext: true, software: true, verifyInputTransfer: true),

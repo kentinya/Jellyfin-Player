@@ -25,6 +25,7 @@ enum VideoDownscaling {
 
   static String? settingLabel(String? value) {
     if (value == null) return null;
+    if (value.isEmpty) return '跟随画面放大';
     for (final choice in values) {
       if (choice.mpvValue == value) return choice.label;
     }

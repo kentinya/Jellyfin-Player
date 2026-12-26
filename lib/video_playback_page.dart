@@ -31,6 +31,7 @@ import 'video_dithering.dart';
 import 'video_downscaling.dart';
 import 'video_decode_recovery.dart';
 import 'video_first_picture.dart';
+import 'video_gamut_mapping.dart';
 import 'video_pcm_recovery.dart';
 import 'video_picture_diagnostic.dart';
 import 'video_picture_geometry.dart';
@@ -48,6 +49,8 @@ import 'video_trickplay.dart';
 import 'video_playback_reporting.dart';
 import 'video_playback_session.dart';
 import 'video_tone_mapping.dart';
+import 'video_tone_mapping_path.dart';
+import 'video_tone_mapping_session.dart';
 import 'video_upscaling.dart';
 import 'windows_video_handoff.dart';
 
@@ -107,17 +110,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool nativeSurface = false;
   bool textureSurface = false;
   bool nativeUnavailable = false;
-  bool _applyingPicturePreset = false;
+  bool _changingPictureSettings = false;
+  late final VideoToneMappingSession? _toneMapping = _createToneMapping();
   bool _savingStartupPicturePreset = false;
   bool _loadedStartupPicturePreset = false;
   static const _picturePresetStore = VideoPicturePresetStore();
-  String? _originalUpscaling;
-  String? _originalDownscaling;
+  final _originalPictureOptions = <VideoPictureOption, String>{};
   VideoDownscaling _lastDownscalingChoice = VideoDownscaling.original;
-  String? _originalChroma;
   VideoChromaScaling _lastChromaChoice = VideoChromaScaling.original;
-  VideoDebanding? _originalDebanding;
-  String? _originalDitherDepth;
   VideoDithering _lastDitheringChoice = VideoDithering.original;
   bool _entryPictureShown = false;
   bool _returning = false;
@@ -253,7 +253,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await _configureHdmiPassthrough();
     // The native surface controller sets the hint per actual video transfer function.
     if (!nativeSurface) await _setEngineProperty('target-colorspace-hint', 'no');
-    await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue);
+    await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue!);
     await _setEngineProperty('audio-channels',
       PlaybackPreferences.multichannelAudio ? 'auto' : 'stereo');
     await _setEngineProperty('sub-font-provider', 'auto');
@@ -568,25 +568,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _useTexture() async {
     nativeUnavailable = true;
-    final baseline = _originalUpscaling;
-    _originalUpscaling = null;
-    if (baseline != null) await _setEngineProperty('scale', baseline);
-    final downscaling = _originalDownscaling;
-    _originalDownscaling = null;
+    await _toneMapping?.reset();
+    final baseline = Map.of(_originalPictureOptions);
+    _originalPictureOptions.clear();
     _lastDownscalingChoice = VideoDownscaling.original;
-    if (downscaling != null) await _setEngineProperty('dscale', downscaling);
-    final chroma = _originalChroma;
-    _originalChroma = null;
     _lastChromaChoice = VideoChromaScaling.original;
-    if (chroma != null) await _setEngineProperty('cscale', chroma);
-    final deband = _originalDebanding;
-    _originalDebanding = null;
-    if (deband != null) await _setEngineProperty('deband', deband.mpvValue);
-    final ditherDepth = _originalDitherDepth;
-    _originalDitherDepth = null;
     _lastDitheringChoice = VideoDithering.original;
-    if (ditherDepth != null) await _setEngineProperty('dither-depth', ditherDepth);
-    await _setEngineProperty('tone-mapping', VideoToneMapping.automatic.mpvValue);
+    for (final setting in baseline.entries) {
+      await _setEngineProperty(setting.key.property, setting.value);
+    }
     final controller = hdrController;
     if (controller != null) await _detachVideoHost(controller);
     hdrController = null;
@@ -786,6 +776,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     openingPlaybackError = null;
     if (mounted) setState(() { ready = false; error = null; });
     try {
+      await _toneMapping?.reset();
+      if (!_currentEntry(entryAttempt)) return;
       rendererStarting = true;
       final native = await _prepareOutput();
       if (disposed || stopReported || _host.isClosing) return;
@@ -936,6 +928,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   @override
   void dispose() {
     disposed = true;
+    _toneMapping?.stopWatching();
     WidgetsBinding.instance.removeObserver(this);
     cinemaFullscreen.removeListener(_fullscreenChanged);
     if (!_host.isClosing && (cinemaFullscreen.value || cinemaFullscreen.transitioning)) unawaited(_leaveFullscreen());

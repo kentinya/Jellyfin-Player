@@ -24,33 +24,46 @@ MediaTrackInfo video(String range, {int? profile, int? base}) =>
     });
 
 void main() {
-  test('SDR uses confirmed hardware or system software and obeys PQ support',
+  test('only eligible SDR conversion bypasses Media3 decoder probing',
       () async {
-    for (final (hardware, soft, displays) in [
-      (true, true, {2}),
-      (false, true, {2}),
-      (false, true, <int>{}),
-      (false, false, <int>{}),
+    for (final displays in [
+      <int>{},
+      {2},
+      {3, 4}
     ]) {
-      final original = video('SDR');
-      final media3 = await media3OriginalOutput(original,
-          displays: displays,
-          convertSdr: true,
-          software: !hardware,
-          supportsMedia3Software: (_) async => soft,
-          supportsHardwareVideo: () async => hardware,
-          supportsHardwareHdr: (_) async => false);
-      if (!hardware && !soft) {
-        expect(media3, isNull);
-      } else {
-        expect(media3?.software, !hardware);
-        expect(media3?.sdrToHdr, displays.contains(2));
+      for (final convertSdr in [false, true]) {
+        for (final software in [false, true]) {
+          final expectedConversion = convertSdr && displays.contains(2);
+          var decoderProbes = 0;
+          Future<bool> supported() async {
+            decoderProbes++;
+            return true;
+          }
+
+          final original = video('SDR');
+          final media3 = await media3OriginalOutput(original,
+              displays: displays,
+              convertSdr: convertSdr,
+              software: software,
+              supportsMedia3Software: (format) {
+                expect(format, isNull);
+                return supported();
+              },
+              supportsHardwareVideo: supported,
+              supportsHardwareHdr: (_) async => fail('Not an HDR source'));
+          expect(decoderProbes, expectedConversion ? 0 : 1);
+          if (expectedConversion) {
+            expect(media3, isNull);
+          } else {
+            expect(media3?.software, software);
+            expect(media3?.sdrToHdr, isFalse);
+          }
+          final mpv = mpvOriginalOutput(original,
+              displays: displays, convertSdr: convertSdr, software: software);
+          expect(mpv?.sdrToHdr, expectedConversion);
+          expect(mpv?.software, software);
+        }
       }
-      expect(
-          mpvOriginalOutput(original,
-                  displays: displays, convertSdr: true, software: false)
-              ?.sdrToHdr,
-          displays.contains(2));
     }
   });
 
@@ -98,9 +111,11 @@ void main() {
       );
       expect(output?.hdr?.output, format);
       expect(output?.software, isTrue);
-      expect(checked, format == MobileHdrFormat.hdr10
-          ? [MobileHdrFormat.dolby8, MobileHdrFormat.hdr10Plus, format]
-          : [format]);
+      expect(
+          checked,
+          format == MobileHdrFormat.hdr10
+              ? [MobileHdrFormat.dolby8, MobileHdrFormat.hdr10Plus, format]
+              : [format]);
     }
   });
 
@@ -114,7 +129,8 @@ void main() {
             displays: displays,
             convertSdr: true,
             software: software,
-            supportsMedia3Software: (format) async => software && format == MobileHdrFormat.hdr10,
+            supportsMedia3Software: (format) async =>
+                software && format == MobileHdrFormat.hdr10,
             supportsHardwareVideo: () async => false,
             supportsHardwareHdr: (format) async => supported.contains(format));
     const supported = {

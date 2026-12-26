@@ -47,6 +47,31 @@ class _Engine extends PlatformPlayer {
   }
 }
 
+class _MpvEngine extends Fake implements NativePlayer {
+  final _engine = _Engine();
+  List<Object> get calls => _engine.calls;
+
+  @override
+  Future<int> get handle async => 1;
+
+  @override
+  PlayerStream get stream => _engine.stream;
+
+  @override
+  Future<void> setProperty(String key, String value,
+      {bool waitForInitialization = true}) async {
+    calls.add((key, value));
+  }
+
+  @override
+  Future<void> open(Playable playable,
+          {bool play = true, bool synchronized = true}) =>
+      _engine.open(playable, play: play);
+
+  @override
+  Future<void> dispose({bool synchronized = true}) => _engine.dispose();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('test/unified_dolby');
@@ -56,6 +81,22 @@ void main() {
   const target = Duration(seconds: 101);
   final url = Uri.parse('https://example.test/original.mkv');
   const headers = {'Authorization': 'test-token'};
+
+  test('mpv enables automatic output dithering before opening video', () async {
+    final primary = _MpvEngine();
+    final session = MobilePlaybackSession(Player(platformPlayer: primary));
+    addTearDown(session.dispose);
+
+    await session.openSource(
+        url: url, headers: headers, start: start, play: false);
+
+    expect(primary.calls.take(2), [
+      ('options/dither-depth', 'auto'),
+      ('options/dither', 'fruit'),
+    ]);
+    expect(primary.calls, hasLength(3));
+    expect((primary.calls.last as (Media, bool)).$1.uri, url.toString());
+  });
 
   test('one UI subscription observes both engines and the same commands',
       () async {

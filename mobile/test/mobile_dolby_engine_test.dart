@@ -46,20 +46,13 @@ void main() {
   });
 
   test(
-      'an unsubmitted PQ frame and missing HDR10+ metadata are distinguishable',
+      'missing HDR10+ metadata and an unavailable surface are distinguishable',
       () async {
     Future<DolbyStartup> startup() => engine.waitForStartup(
           timeout: Duration.zero,
           inputTimeout: Duration.zero,
           reportFirstFrameTimeout: true,
         );
-    await engine.dispose();
-    engine = MobileDolbyEngine(channel, sdrToHdr: true, strictSurface: true);
-    await engine.open(Media('https://example.test/pq.mkv'));
-    await event(
-        'state', {'renderedFirstFrame': true, 'pqSurfaceSubmitted': false});
-    expect(await startup(), DolbyStartup.notPresented);
-
     await engine.dispose();
     engine = MobileDolbyEngine(channel, strictSurface: true);
     await engine.open(Media('https://example.test/hdr10plus.mkv',
@@ -222,18 +215,6 @@ void main() {
     expect(engine.dolbyDecoderConfirmed, isFalse);
   });
 
-  test('explicit SDR conversion stops on missing HDR output', () async {
-    await engine.dispose();
-    calls.clear();
-    engine = MobileDolbyEngine(channel, strictSurface: true, sdrToHdr: true);
-    await engine.open(Media('https://example.test/original.mkv'));
-    expect(calls.single.arguments['sdrToHdr'], true);
-    await event('failure', 'hdrProcessing');
-    expect(
-        await engine.waitForStartup(), DolbyStartup.hdrProcessingUnavailable);
-    expect(calls.map((item) => item.method), isNot(contains('unmute')));
-  });
-
   test('HDR10 base waits for both the video frame and audio readiness',
       () async {
     await engine.open(Media('https://example.test/original.mkv',
@@ -300,6 +281,15 @@ void main() {
     calls.clear();
     await engine.open(Media('https://example.test/other.mkv'));
     expect(calls.single.arguments.containsKey('diagnoseVideo'), isFalse);
+  });
+
+  test('frame rate for display matching retains Media3 fractional timing',
+      () async {
+    final fps = 24000 / 1001;
+    await event('state', {'videoFrameRate': fps});
+    expect(engine.videoFrameRate, fps);
+    await event('state', {});
+    expect(engine.videoFrameRate, isNull);
   });
 
   test('strict SurfaceView for TrueHD waits for HEVC base and PCM', () async {

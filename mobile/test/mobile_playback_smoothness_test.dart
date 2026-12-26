@@ -11,10 +11,11 @@ MobilePlaybackSmoothness _sample(Map<String, String> values, {double? hz}) =>
 
 void main() {
   test('Android reports fractional Hz separately from the nominal mode', () {
-    final display =
-        AndroidDisplayTiming.parse({'refreshHz': 59.94, 'modeHz': 120.0});
+    final display = AndroidDisplayTiming.parse(
+        {'refreshHz': 59.94, 'modeHz': 120.0, 'requestedHz': 47.952});
     expect(display.refreshHz, 59.94);
     expect(display.modeHz, 120);
+    expect(display.rows['请求的刷新率（不代表已切换）'], '47.952 Hz');
     expect(
         AndroidDisplayTiming.parse({'refreshHz': double.nan, 'modeHz': '120'})
             .modeHz,

@@ -9,8 +9,8 @@ import android.opengl.GLES30
 import android.view.Surface
 
 /**
- * PQ window target for the opt-in SDR processor. Call on the render
- * thread with an initialized EGL display. Null means there is no PQ route.
+ * Window target for the libmpv render API. Call on the render thread with
+ * an initialized EGL display. Null means the requested output is unavailable.
  * The caller must independently check display HDR10 support and native layer
  * composition before reporting physical screen output.
  */
@@ -22,7 +22,7 @@ internal object SdrPqSurface {
 
     data class Target(val config: EGLConfig, val surface: EGLSurface, val bits: Int)
 
-    fun create(display: EGLDisplay, output: Surface, transfer: String = "pq"): Target? {
+    fun create(display: EGLDisplay, output: Surface, transfer: String): Target? {
         val extensions = EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS)
             ?.split(' ')?.toSet() ?: return null
         if (!output.isValid) return null

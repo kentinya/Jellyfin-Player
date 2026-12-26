@@ -19,6 +19,16 @@
 - Android 文档：[HDR 播放与输出表面](https://developer.android.com/media/grow/hdr-playback)；[Display.Mode](https://developer.android.com/reference/android/view/Display.Mode)。
 - mpv 手册：[video-target-params](https://mpv.io/manual/master/#properties)。
 
+## 按渲染路径显示色调映射
+
+「播放设置 → 画质」在本地 gpu-next 路径按渲染输入和已建立的 EGL 窗口目标列出曲线，不要求先开启缩放／色度预设。用 HDR10 样片验证 SDR 目标能对比 BT.2446A，而 PQ 目标不显示该项；HDR10+ 仅在读到场景元数据且目标为 HDR10 时显示 ST 2094-40。原生 Media3、旧 GPU 路径和 SDR 转 HDR 的既有配置不受此功能影响。
+
+## SDR 转 HDR
+
+在「视频输出设置」开启「SDR 转 HDR」后重新打开 SDR 原片。若当前屏幕支持 HDR10，播放器直接使用 libmpv 的 [gpu-next 反向色调映射](https://mpv.io/manual/stable/#options-inverse-tone-mapping)，由同一个渲染器做可选的缩放、色度处理和 BT.2020 PQ 输出，再提交到 10 位 EGL 窗口。不使用中间 SDR 表面或服务端转码。未检测到 HDR10 支持时仍按原路径播放 SDR；若屏幕声明支持但无法建立所需窗口，则报告起播失败。
+
+用同一 SDR 样片在 HDR10 屏上分别关闭、开启「画质处理」，确认两次均走 gpu-next，诊断显示「窗口输出：SDR 转 HDR · BT.2020 PQ 10-bit」。另测手动软解、SDR 屏回退、关闭转换后重开，以及开启转换时播放 HDR10 和 Dolby Vision 原片。窗口提交不是屏幕回读；实际 HDR 信号与画质仍需真机确认。
+
 ## HDR10 原片试播
 
 影片详情选择「HDR10 试播」（剧集在该集右侧菜单），确认后只试播该文件。试播从头开始，不发送播放进度、播放开始或结束上报；不请求重封装或转码、不修改保存的播放策略。仅放行服务器确认的静态 HEVC Main 10/10-bit HDR10 并核对实际尺寸、帧率和当前显示设备，不把 HLG、HDR10+、含 Dolby Vision 元数据或信息不明的影片作为 HDR10 试播。

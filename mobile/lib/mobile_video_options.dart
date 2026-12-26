@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_chapters.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
+import 'package:jellyfin_universal_player/video_tone_mapping_session.dart';
 
 import 'mobile_diagnostics_panel.dart';
 import 'mobile_media_info.dart';
@@ -34,6 +35,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
     this.readSmoothness,
     this.setAudioDelay,
     this.pictureQuality,
+    this.toneMapping,
   });
 
   final double Function() readRate;
@@ -48,6 +50,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
   final Future<MobilePlaybackSmoothness?> Function()? readSmoothness;
   final Future<bool> Function(int)? setAudioDelay;
   final MobilePictureQuality? Function()? pictureQuality;
+  final VideoToneMappingSession? Function()? toneMapping;
 
   Widget _option(IconData icon, String name, VoidCallback select,
           [String? value]) =>
@@ -209,8 +212,10 @@ class MobileVideoOptionsButton extends StatelessWidget {
                 anchor: anchor,
                 title: '画质',
                 icon: Icons.tune_rounded,
-                builder: (_) =>
-                    MobilePicturePanel(tuning: pictureQuality?.call()),
+                builder: (_) => MobilePicturePanel(
+                  tuning: pictureQuality?.call(),
+                  toneMapping: toneMapping?.call(),
+                ),
               );
             } else if (choice == 'media-info') {
               final plan = readMediaInfo?.call();

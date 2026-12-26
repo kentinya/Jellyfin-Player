@@ -1,5 +1,12 @@
 # Jellyfin Cinema changelog
 
+## [1.1.11](docs/releases/v1.1.11.md)
+
+- Show HDR tone-mapping choices for the current local gpu-next render path on Windows and Android. The default curve is unchanged.
+- Add independent gamut-mapping controls on Windows. Windows picture presets leave manual HDR tone mapping alone.
+- Add opt-in Android refresh-rate matching, libmpv HDR peak-luminance calibration, and local Shader loading for the highest picture preset.
+- Render Android SDR-to-HDR directly through libmpv gpu-next on supported 10-bit PQ windows, and report the selected output path in playback diagnostics.
+
 ## [1.1.10](docs/releases/v1.1.10.md)
 
 - Open Libraries, Settings, and Search as separate pages on Windows and Android. Refresh Home by pulling down instead of using a refresh button.

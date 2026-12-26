@@ -54,11 +54,9 @@ class MobileNativeHdrView extends StatelessWidget {
     super.key,
     required this.aspect,
     required this.onReady,
-    this.pq = false,
   });
 
   final double aspect;
-  final bool pq;
   final ValueChanged<MethodChannel> onReady;
 
   @override
@@ -72,7 +70,7 @@ class MobileNativeHdrView extends StatelessWidget {
               id: create.id,
               viewType: nativeHdrSurfaceType,
               layoutDirection: TextDirection.ltr,
-              creationParams: <String, Object>{'pq': pq},
+              creationParams: const <String, Object>{'mpvRender': true},
               creationParamsCodec: const StandardMessageCodec(),
               onFocus: () => create.onFocusChanged(true),
             )
@@ -101,9 +99,6 @@ class MobileNativeHdrSession {
     required this.decodedFrame,
     required this.onLost,
     this.codec = 'hevc',
-    this.pq = false,
-    this.manualSoftware = false,
-    this.pictureOptions = const [],
     this.receivedBytes,
     this.acquireLimit = MobileStartupTiming.surfaceLimit,
     this.inputLimit = MobileStartupTiming.inputIdleLimit,
@@ -124,8 +119,6 @@ class MobileNativeHdrSession {
   final int? Function()? receivedBytes;
   final VoidCallback onLost;
   final String codec;
-  final bool pq, manualSoftware;
-  final List<(String, String)> pictureOptions;
   String? _savedVideoTrack;
   final Duration acquireLimit, inputLimit, verifyLimit, poll;
 
@@ -141,15 +134,10 @@ class MobileNativeHdrSession {
       if (_closing || _lost) return;
       if (call.method == 'surfaceLost') {
         _lost = true;
-        startupIssue = call.arguments == 'pq-bridge-failed'
-            ? (
-                kind: MobileStartupFailure.outputChainUnavailable,
-                message: '无法建立 10-bit PQ 输出'
-              )
-            : (
-                kind: MobileStartupFailure.surfaceUnavailable,
-                message: '原生显示窗口已丢失'
-              );
+        startupIssue = (
+          kind: MobileStartupFailure.surfaceUnavailable,
+          message: '原生显示窗口已丢失',
+        );
         onLost();
       } else if (call.method == 'surfaceSize') {
         final size = call.arguments;
@@ -182,7 +170,7 @@ class MobileNativeHdrSession {
       }
       if (!_live ||
           surface == null ||
-          (!pq && !const {'hevc', 'av1', 'vp9'}.contains(codec))) {
+          !const {'hevc', 'av1', 'vp9'}.contains(codec)) {
         return false;
       }
 
@@ -191,10 +179,7 @@ class MobileNativeHdrSession {
         message: '未能建立所需的原生显示输出',
       );
       _lastSize = (surface.width, surface.height);
-      final options = pq
-          ? mpvPictureToHdrOptions(surface, pictureOptions,
-              manualSoftware: manualSoftware)
-          : nativeHdrOptions(surface, codec: codec);
+      final options = nativeHdrOptions(surface, codec: codec);
       _savedVideoTrack = (await read('options/vid')).trim();
       for (final (key, value) in options) {
         if (!_live) return false;
@@ -202,18 +187,14 @@ class MobileNativeHdrSession {
       }
       if (!_live ||
           int.tryParse((await read('options/wid')).trim()) != surface.window ||
-          (await read('options/vo')).trim() !=
-              (pq ? 'gpu' : 'mediacodec_embed') ||
+          (await read('options/vo')).trim() != 'mediacodec_embed' ||
           await bridge
                   .invokeMethod<bool>('valid')
                   .timeout(const Duration(milliseconds: 450)) !=
               true) {
         return false;
       }
-      if ((await read('options/vid')).trim() != 'auto' ||
-          (pq &&
-              manualSoftware &&
-              (await read('options/hwdec')).trim() != 'no')) {
+      if ((await read('options/vid')).trim() != 'auto') {
         return false;
       }
       await write('mute', 'yes');
@@ -241,19 +222,8 @@ class MobileNativeHdrSession {
       while (_live && verifying.elapsed < verifyLimit) {
         final vo = await read('current-vo');
         final hwdec = await read('hwdec-current');
-        final ready = pq
-            ? vo.trim() == 'gpu' &&
-                (manualSoftware
-                    ? const {'', 'no'}.contains(hwdec.trim())
-                    : hwdec.trim() == 'mediacodec-copy') &&
-                await bridge
-                        .invokeMethod<bool>('pqShown')
-                        .timeout(const Duration(milliseconds: 450)) ==
-                    true
-            : isNativeHdrPath(vo, hwdec);
-        final decoded = pq
-            ? (await read('video-params/pixelformat')).trim().isNotEmpty
-            : decodedFrame();
+        final ready = isNativeHdrPath(vo, hwdec);
+        final decoded = decodedFrame();
         if (decoded && !frameSeen) {
           frameSeen = true;
           verifying.reset();
@@ -265,28 +235,10 @@ class MobileNativeHdrSession {
           _queueResize();
           return _live;
         }
-        if (decoded &&
-            pq &&
-            vo.trim() == 'gpu' &&
-            (manualSoftware
-                ? const {'', 'no'}.contains(hwdec.trim())
-                : hwdec.trim() == 'mediacodec-copy')) {
-          startupIssue = (
-            kind: MobileStartupFailure.notPresented,
-            message: '已出帧，GPU 未提交 PQ 画面',
-          );
-        }
         await Future<void>.delayed(poll);
       }
     } on Exception catch (error) {
       debugPrint('Native video startup failed: ${error.runtimeType}');
-      if (error is PlatformException &&
-          error.code == 'pq_surface_unavailable') {
-        startupIssue = (
-          kind: MobileStartupFailure.outputChainUnavailable,
-          message: '无法建立 10-bit PQ 输出'
-        );
-      }
       startupIssue = (
         kind: startupIssue.kind,
         message: '${startupIssue.message}（${error.runtimeType}）',

@@ -195,6 +195,18 @@ class MobilePlaybackSession extends PlatformPlayer {
       }
       if (!sameSource()) return;
       try {
+        if (engine is NativePlayer) {
+          // Media Kit disables the dither algorithm at initialization.
+          // Re-enable it and let mpv match the actual render target's depth.
+          await engine.handle;
+          if (!sameSource()) return;
+          await engine.setProperty('options/dither-depth', 'auto',
+              waitForInitialization: false);
+          if (!sameSource()) return;
+          await engine.setProperty('options/dither', 'fruit',
+              waitForInitialization: false);
+          if (!sameSource()) return;
+        }
         if (engine is NativePlayer &&
             playable is Media &&
             playable.extras?['lanRelay'] == true) {

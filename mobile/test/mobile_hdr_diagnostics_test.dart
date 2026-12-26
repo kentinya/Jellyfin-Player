@@ -29,6 +29,66 @@ void main() {
         'HDR10 / HDR10+ / HLG / Dolby Vision');
   });
 
+  test('HDR snapshots accept optional desired luminance in cd/m²', () {
+    final caps = AndroidHdrDisplayCapabilities.parse({
+      'types': [2, 3],
+      'modeSpecific': true,
+      'desiredMaxLuminance': 725.5,
+      'desiredMaxAverageLuminance': 400,
+      'desiredMinLuminance': 0,
+    })!;
+    expect(caps.desiredMaxLuminance, 725.5);
+    expect(caps.desiredMaxAverageLuminance, 400);
+    expect(caps.desiredMinLuminance, 0);
+    expect(caps.luminanceLabel, contains('峰值 725.5 nit'));
+
+    final legacy = AndroidHdrDisplayCapabilities.parse({
+      'types': [2],
+      'modeSpecific': false,
+    })!;
+    expect(legacy.supportsHdr10, isTrue);
+    expect(legacy.luminanceLabel, isNull);
+  });
+
+  test('unusable luminance does not invalidate the reported HDR formats', () {
+    for (final value in [
+      null,
+      -1,
+      0,
+      double.nan,
+      double.infinity,
+      '800',
+      9,
+      10001,
+    ]) {
+      final caps = AndroidHdrDisplayCapabilities.parse({
+        'types': [2],
+        'modeSpecific': false,
+        'desiredMaxLuminance': value,
+        'desiredMaxAverageLuminance': -1,
+        'desiredMinLuminance': double.nan,
+      })!;
+      expect(caps.supportsHdr10, isTrue);
+      expect(caps.luminanceLabel, isNull, reason: 'value=$value');
+    }
+    for (final field in ['desiredMaxAverageLuminance', 'desiredMinLuminance']) {
+      final caps = AndroidHdrDisplayCapabilities.parse({
+        'types': [3],
+        'modeSpecific': true,
+        'desiredMaxLuminance': 500,
+        field: 600,
+      })!;
+      expect(caps.types, {3});
+      expect(caps.desiredMaxLuminance, isNull);
+    }
+    final sdr = AndroidHdrDisplayCapabilities.parse({
+      'types': [],
+      'modeSpecific': true,
+      'desiredMaxLuminance': 800,
+    })!;
+    expect(sdr.desiredMaxLuminance, isNull);
+  });
+
   test(
       'original DV, decoded SDR, renderer PQ and display support are not combined',
       () async {

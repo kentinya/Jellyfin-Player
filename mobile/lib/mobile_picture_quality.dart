@@ -1,4 +1,9 @@
+import 'dart:async';
 import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+
+import 'mobile_picture_shader.dart';
 
 enum MobilePictureField {
   upscale('scale', '放大', {
@@ -17,31 +22,63 @@ enum MobilePictureField {
     'ewa_lanczos': 'EWA Lanczos',
   }),
   deband('deband', '去色带', {'no': '关', 'yes': '开'}),
-  dither('dither-depth', '输出抖动', {'no': '关', '8': '8-bit 抖动'});
+  dither('dither-depth', '输出抖动', {'auto': '跟随输出'}),
+  hdrPeak('hdr-compute-peak', 'HDR 动态峰值检测', {
+    'no': '关',
+    'auto': '自动',
+    'yes': '开',
+  });
 
   const MobilePictureField(this.option, this.label, this.choices);
   final String option, label;
   final Map<String, String> choices;
+
+  static const manual = [upscale, downscale, chroma, deband];
 }
 
 enum MobilePicturePreset {
-  balanced('均衡', 'Lanczos 放大，Mitchell 缩小，低开销色度重建', {
-    MobilePictureField.upscale: 'lanczos',
-    MobilePictureField.downscale: 'mitchell',
+  powerSaving('省电', '双线性放大和色度重建，关闭去色带与 HDR 动态峰值检测', {
+    MobilePictureField.upscale: 'bilinear',
+    MobilePictureField.downscale: 'hermite',
     MobilePictureField.chroma: 'bilinear',
     MobilePictureField.deband: 'no',
+    MobilePictureField.dither: 'auto',
+    MobilePictureField.hdrPeak: 'no',
   }),
-  detail('细节', 'EWA Lanczos、去色带和 8-bit 抖动，更耗 GPU', {
+  balanced('均衡', 'Lanczos 放大，Mitchell 缩小和色度重建，关闭去色带', {
+    MobilePictureField.upscale: 'lanczos',
+    MobilePictureField.downscale: 'mitchell',
+    MobilePictureField.chroma: 'mitchell',
+    MobilePictureField.deband: 'no',
+    MobilePictureField.dither: 'auto',
+    MobilePictureField.hdrPeak: 'auto',
+  }),
+  highQuality('高画质', 'EWA Lanczos 放大和色度重建，开启去色带', {
+    MobilePictureField.upscale: 'ewa_lanczos',
+    MobilePictureField.downscale: 'mitchell',
+    MobilePictureField.chroma: 'ewa_lanczos',
+    MobilePictureField.deband: 'yes',
+    MobilePictureField.dither: 'auto',
+    MobilePictureField.hdrPeak: 'auto',
+  }),
+  ultimate('极致', '在高画质基础上改用 Lanczos 缩小，可选本地 Shader', {
     MobilePictureField.upscale: 'ewa_lanczos',
     MobilePictureField.downscale: 'lanczos',
     MobilePictureField.chroma: 'ewa_lanczos',
     MobilePictureField.deband: 'yes',
-    MobilePictureField.dither: '8',
+    MobilePictureField.dither: 'auto',
+    MobilePictureField.hdrPeak: 'auto',
   });
 
   const MobilePicturePreset(this.label, this.description, this.options);
   final String label, description;
-  final Map<MobilePictureField, String> options;
+  final MobilePictureOptions options;
+
+  Map<String, String> get mpvOptions =>
+      options.map((field, value) => MapEntry(field.option, value));
+
+  bool matches(MobilePictureOptions actual) =>
+      options.entries.every((entry) => actual[entry.key] == entry.value);
 }
 
 typedef MobilePictureSize = ({int width, int height});
@@ -76,12 +113,15 @@ class MobilePictureSnapshot {
   final MobilePictureOptions actual, original;
   final MobilePictureSize? target;
   bool get unchanged => original.entries.every((e) => actual[e.key] == e.value);
+  MobilePicturePreset? get preset => MobilePicturePreset.values
+      .where((preset) => preset.matches(actual))
+      .firstOrNull;
 }
 
 enum MobilePictureResult { applied, unsupported, rolledBack, uncertain }
 
-/// Video-only renderer transaction. It can change scaling or shader options
-/// but never changes video/audio decoding, HDR tone mapping or server policy.
+/// Video-only renderer transaction. It never changes decoding, output format,
+/// the HDR tone mapping algorithm or server policy.
 class MobilePictureQuality {
   MobilePictureQuality({
     required this.current,
@@ -92,6 +132,9 @@ class MobilePictureQuality {
     required this.resize,
     this.renderer = 'gpu',
     this.resizeTexture = true,
+    this.changeShader,
+    this.shaderCurrent,
+    this.onShaderFailure,
   });
 
   final bool Function() current;
@@ -101,17 +144,31 @@ class MobilePictureQuality {
   final Future<bool> Function(MobilePictureSize) resize;
   final String renderer;
   final bool resizeTexture;
+  final Future<bool> Function(String path, bool enabled)? changeShader;
+  final bool Function()? shaderCurrent;
+  final void Function(MobilePictureResult)? onShaderFailure;
 
   MobilePictureOptions? _baseline;
   MobilePictureSize? _target;
   bool _sizing = false, _busy = false;
+  bool _disposed = false, _shaderFailed = false;
+  MobilePictureShader? _shader;
+  final _shaderName = ValueNotifier<String?>(null);
 
   bool get alignsTexture => _sizing;
+  bool get supportsShader => changeShader != null;
+  ValueListenable<String?> get shaderName => _shaderName;
 
-  Future<MobilePictureSnapshot?> snapshot() async {
-    if (!current()) return null;
+  bool get _canChangeShader => !_disposed && (shaderCurrent ?? current)();
+
+  Future<MobilePictureSnapshot?> snapshot() => _snapshot(current);
+
+  Future<MobilePictureSnapshot?> _snapshot(bool Function() active) async {
+    if (_disposed || !active()) return null;
     try {
-      if ((await read('current-vo')).trim() != renderer || !current()) return null;
+      if ((await read('current-vo')).trim() != renderer || !active()) {
+        return null;
+      }
       final options = Map<MobilePictureField, String>.fromEntries(
         await Future.wait(MobilePictureField.values.map(
           (field) async =>
@@ -120,10 +177,14 @@ class MobilePictureQuality {
       );
       // Empty is valid for mpv's inherited dscale/cscale defaults. Reject an
       // unknown mandatory setting rather than inventing a baseline.
-      if (!current() ||
+      if (_disposed ||
+          !active() ||
           options[MobilePictureField.upscale]!.isEmpty ||
-          !const {'no', 'yes'}.contains(options[MobilePictureField.deband]) ||
-          options[MobilePictureField.dither]!.isEmpty) {
+          !MobilePictureField.deband.choices
+              .containsKey(options[MobilePictureField.deband]) ||
+          options[MobilePictureField.dither]!.isEmpty ||
+          !MobilePictureField.hdrPeak.choices
+              .containsKey(options[MobilePictureField.hdrPeak])) {
         return null;
       }
       return MobilePictureSnapshot(Map.unmodifiable(options),
@@ -131,6 +192,99 @@ class MobilePictureQuality {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<bool> _setShader(MobilePictureShader shader, bool enabled) async {
+    if (!_canChangeShader) return false;
+    try {
+      return await changeShader?.call(shader.path, enabled) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _forgetShader(MobilePictureShader shader) async {
+    if (!identical(_shader, shader)) return;
+    _shader = null;
+    _shaderFailed = false;
+    if (!_disposed) _shaderName.value = null;
+    await shader.release();
+  }
+
+  /// Consumes the staged file, including on rejection. Readback confirms list
+  /// membership, not compilation: conditional hooks may only run much later.
+  Future<MobilePictureResult> installShader(MobilePictureShader shader) async {
+    if (!supportsShader || _busy || !_canChangeShader || _shader != null) {
+      await shader.release();
+      return MobilePictureResult.unsupported;
+    }
+    _busy = true;
+    try {
+      final before = await _snapshot(() => _canChangeShader);
+      if (before?.preset != MobilePicturePreset.ultimate || !_canChangeShader) {
+        await shader.release();
+        return MobilePictureResult.unsupported;
+      }
+      _shader = shader;
+      final enabled = await _setShader(shader, true);
+      if (!_canChangeShader) return MobilePictureResult.unsupported;
+      if (enabled && !_shaderFailed) {
+        _shaderName.value = shader.name;
+        return MobilePictureResult.applied;
+      }
+      if (await _setShader(shader, false)) {
+        await _forgetShader(shader);
+        return MobilePictureResult.rolledBack;
+      }
+      if (!_disposed) _shaderName.value = shader.name;
+      return MobilePictureResult.uncertain;
+    } finally {
+      _finishChange();
+    }
+  }
+
+  Future<MobilePictureResult> removeShader() async {
+    final shader = _shader;
+    if (shader == null || _busy || !_canChangeShader) {
+      return MobilePictureResult.unsupported;
+    }
+    _busy = true;
+    try {
+      if (!await _setShader(shader, false)) {
+        return MobilePictureResult.uncertain;
+      }
+      await _forgetShader(shader);
+      return MobilePictureResult.applied;
+    } finally {
+      // Errors logged while stopping this hook must not repeatedly retry an
+      // unconfirmed removal in the background.
+      _shaderFailed = false;
+      _finishChange();
+    }
+  }
+
+  void reportShaderFailure() {
+    if (_disposed || _shader == null) return;
+    _shaderFailed = true;
+    if (!_busy) _finishChange();
+  }
+
+  void _finishChange() {
+    _busy = false;
+    if (_shaderFailed && _canChangeShader) {
+      _shaderFailed = false;
+      unawaited(removeShader().then((result) {
+        if (!_disposed) onShaderFailure?.call(result);
+      }));
+    }
+  }
+
+  /// The owner calls this after the playback engine releases its shaders.
+  Future<void> dispose() async {
+    _disposed = true;
+    _shaderName.dispose();
+    final shader = _shader;
+    if (shader != null) await _forgetShader(shader);
   }
 
   Future<bool> _writeChecked(MobilePictureField field, String value) async {
@@ -154,7 +308,9 @@ class MobilePictureQuality {
 
   Future<MobilePictureResult> apply(MobilePictureOptions requested,
       {bool restoreDefault = false}) async {
-    if (_busy || !current()) return MobilePictureResult.unsupported;
+    if (_disposed || _busy || !current()) {
+      return MobilePictureResult.unsupported;
+    }
     _busy = true;
     try {
       final before = await snapshot();
@@ -176,9 +332,9 @@ class MobilePictureQuality {
       }
       final applied = <MobilePictureField>[];
       bool resized = false;
-      Future<MobilePictureResult> undo() async {
+      Future<MobilePictureResult> undo({bool shaderRestored = true}) async {
         if (!current()) return MobilePictureResult.unsupported;
-        var okay = true;
+        var okay = shaderRestored;
         for (final item in applied.reversed) {
           if (!await _writeChecked(item, before.actual[item]!)) okay = false;
         }
@@ -208,16 +364,25 @@ class MobilePictureQuality {
         }
       }
       if (!current()) return MobilePictureResult.unsupported;
+      final shader = _shader;
+      if (shader != null &&
+          (restoreDefault || !MobilePicturePreset.ultimate.matches(wanted))) {
+        if (!await _setShader(shader, false)) {
+          return await undo(shaderRestored: await _setShader(shader, true));
+        }
+        await _forgetShader(shader);
+      }
+      if (!current()) return MobilePictureResult.unsupported;
       _sizing = scale;
       _target = scale ? nextSize : null;
       return MobilePictureResult.applied;
     } finally {
-      _busy = false;
+      _finishChange();
     }
   }
 
   Future<void> updateViewport() async {
-    if (!_sizing || _busy || !current()) return;
+    if (_disposed || !_sizing || _busy || !current()) return;
     final next = targetSize();
     final previous = _target;
     if (next == null || previous == null || next == previous) return;
@@ -235,7 +400,7 @@ class MobilePictureQuality {
         } catch (_) {}
       }
     } finally {
-      _busy = false;
+      _finishChange();
     }
   }
 }

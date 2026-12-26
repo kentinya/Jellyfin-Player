@@ -36,18 +36,17 @@ void main() {
     expect(fields.keys.any((key) => key.contains('mpv')), isFalse);
   });
 
-  test('no metric is invented; PQ submission is different from decoder colors', () {
+  test('missing Media3 metrics do not imply a different renderer', () {
     final fields = MobileMedia3Diagnostics.fromState({
       'videoDecoderName': 'https://example.test/?token=secret',
       'videoDroppedBuffers': -1,
       'decoderTransfer': 'sdr',
-      'pqSurfaceSubmitted': true,
     }).values;
     expect(fields.containsKey('视频解码器'), isFalse);
     expect(fields.containsKey('解码视频丢帧'), isFalse);
     expect(fields.containsKey('当前硬解'), isFalse);
     expect(fields['解码后色彩（MediaCodec）'], 'SDR');
-    expect(fields['安卓视频表面'], '应用提交 BT.2020 PQ（10 位）');
+    expect(fields['安卓视频表面'], 'MediaCodec → SurfaceView');
     expect(fields['屏幕实际输出'], '未回读');
   });
 

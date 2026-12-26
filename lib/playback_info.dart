@@ -14,6 +14,8 @@ import 'video_buffer_profile.dart';
 import 'video_chroma_scaling.dart';
 import 'video_dithering.dart';
 import 'video_downscaling.dart';
+import 'video_gamut_mapping.dart';
+import 'video_picture_option.dart';
 import 'track_labels.dart';
 import 'video_delivery.dart';
 import 'video_picture_geometry.dart';
@@ -84,7 +86,7 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
     'cache-buffering-state',
     'tone-mapping',
     'scale',
-    'dscale',
+    'options/dscale',
     'options/cscale',
     'deband',
     'dither-depth',
@@ -140,7 +142,13 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
       final systemReadings = _readPlatformPerformance();
       final keys = [
         ...properties,
-        if (widget.nativeSurface) ...VideoPictureGeometry.properties,
+        if (Platform.isWindows && widget.nativeSurface)
+          'options/gamut-mapping-mode',
+        if (widget.nativeSurface) ...[
+          ...VideoPictureGeometry.properties,
+          'option-info/cscale/type',
+          'option-info/dscale/type',
+        ],
       ];
       final entries = await Future.wait(keys.map((key) async {
         String value;
@@ -209,6 +217,13 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
   String _frames(int? count) => count == null ? '未确认' : '$count 帧';
 
   String? _read(String key) => probe.read(key);
+
+  String? _readScaler(VideoPictureOption option) {
+    final raw = probe.values[option.property];
+    if (raw == null) return null;
+    return option.normalize(raw,
+        optionType: _read('option-info/${option.mpvName}/type'));
+  }
 
   String? _number(String key, String unit,
           {double scale = 1, int decimals = 1}) =>
@@ -437,10 +452,14 @@ class _PlaybackInfoPanelState extends State<PlaybackInfoPanel> {
           _line('视频码率', _number('video-bitrate', 'Mbps', scale: 1000000)),
           _line('渲染器', _read('current-vo')),
           _line('色调映射设置', _read('tone-mapping')),
+          if (Platform.isWindows && widget.nativeSurface)
+            _line('色域映射设置', VideoGamutMapping.settingLabel(
+                _read(VideoPictureOption.gamut.property))),
           _line('放大算法设置', _read('scale')),
-          _line('缩小算法设置', VideoDownscaling.settingLabel(_read('dscale'))),
+          _line('缩小算法设置',
+              VideoDownscaling.settingLabel(_readScaler(VideoPictureOption.downscale))),
           _line('色度重建设置',
-              VideoChromaScaling.settingLabel(_read('options/cscale'))),
+              VideoChromaScaling.settingLabel(_readScaler(VideoPictureOption.chroma))),
           _line('输出抖动设置', VideoDithering.settingLabel(_read('dither-depth'))),
           _line('去色带设置', switch (_read('deband')) {
             'yes' => '开启',

@@ -1,6 +1,7 @@
 package app.jellyfincinema.jellyfin_cinema_mobile
 
 import android.opengl.EGL14
+import android.opengl.EGLExt
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -41,6 +42,8 @@ internal class MpvPqRenderer(
     private var transfer = "sdr"
     private var bitDepth = 8
     private val size = IntArray(2)
+    private var canTimestamp = false
+    private var hasEglTimestamp = false
     // Use the EGL worker's Looper so a slow swap cannot queue up more ticks.
     private var choreographer: Choreographer? = null
     private var lastVsyncAtMs = 0L
@@ -52,7 +55,7 @@ internal class MpvPqRenderer(
                 usingWatchdog = false
                 if (diagnostic) Log.i("CinemaMpvSurface", "vsync-resumed")
             }
-            if (tick() && !closing.get()) choreographer?.postFrameCallback(this)
+            if (tick(frameTimeNanos) && !closing.get()) choreographer?.postFrameCallback(this)
             else stopFrameScheduling()
         }
     }
@@ -82,7 +85,10 @@ internal class MpvPqRenderer(
     }
 
     private external fun createRender(player: Long, gpuNext: Boolean): Long
-    private external fun drawRender(render: Long, width: Int, height: Int, bitDepth: Int): Int
+    private external fun pollFrame(render: Long, player: Long): Long
+    private external fun drawRender(
+        render: Long, width: Int, height: Int, bitDepth: Int, timestamped: Boolean,
+    ): Int
     private external fun reportSwap(render: Long)
     private external fun freeRender(render: Long)
     private external fun createEventClient(player: Long): Long
@@ -122,6 +128,8 @@ internal class MpvPqRenderer(
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
         check(gl != EGL14.EGL_NO_CONTEXT && EGL14.eglMakeCurrent(egl, window, window, gl))
         check(SdrPqSurface.verifyBound(egl, gl, target))
+        canTimestamp = EGL14.eglQueryString(egl, EGL14.EGL_EXTENSIONS)
+            ?.split(' ')?.contains("EGL_ANDROID_presentation_time") == true
         render = createRender(player, gpuNext)
         check(render != 0L)
         if (diagnostic) {
@@ -140,7 +148,26 @@ internal class MpvPqRenderer(
         return display.hdrCapabilities?.supportedHdrTypes?.contains(type) == true
     }
 
-    private fun tick(): Boolean {
+    private fun setFrameTimestamp(targetNanos: Long): Boolean {
+        if (targetNanos > 0) {
+            if (EGLExt.eglPresentationTimeANDROID(egl, window, targetNanos)) {
+                hasEglTimestamp = true
+                return true
+            }
+            val error = EGL14.eglGetError()
+            if (diagnostic) Log.w("CinemaMpvSurface", "egl-presentation-time-failed error=$error")
+            canTimestamp = false
+        }
+        // Override a previous deadline with a timestamp already due; EGL state can persist.
+        if (hasEglTimestamp) {
+            hasEglTimestamp = !EGLExt.eglPresentationTimeANDROID(egl, window, 0L)
+            if (hasEglTimestamp) EGL14.eglGetError()
+        }
+        return false
+    }
+
+    @Suppress("DEPRECATION")
+    private fun tick(frameTimeNanos: Long? = null): Boolean {
         if (closing.get()) return false
         if (events != 0L) logPlaybackEvents(events)
         var stage = "surface-validity"
@@ -149,24 +176,36 @@ internal class MpvPqRenderer(
             stage = "eglQuerySurface"
             check(EGL14.eglQuerySurface(egl, window, EGL14.EGL_WIDTH, size, 0) &&
                 EGL14.eglQuerySurface(egl, window, EGL14.EGL_HEIGHT, size, 1))
-            if (size[0] > 0 && size[1] > 0) {
-                stage = "mpv-render"
-                val draw = drawRender(render, size[0], size[1], bitDepth)
-                check(draw >= 0)
-                if (draw == 1) {
-                    stage = "eglSwapBuffers"
-                    check(EGL14.eglSwapBuffers(egl, window))
-                    // Acknowledge submission to mpv; this does not report a presentation timestamp.
-                    stage = "mpv-report-swap"
-                    reportSwap(render)
-                    submittedFrames++
-                    if (first) {
-                        first = false
-                        if (diagnostic) Log.i("CinemaMpvSurface",
-                            "first-swap output=$transfer bits=$bitDepth window=${size[0]}x${size[1]}")
-                        main.post { if (!closing.get()) shown() }
-                    }
+            if (size[0] <= 0 || size[1] <= 0) return@runCatching
+            stage = "mpv-frame-info"
+            val targetNanos = pollFrame(render, if (canTimestamp && frameTimeNanos != null) player else 0L)
+            if (targetNanos < 0) return@runCatching
+            var presentationNanos = 0L
+            if (frameTimeNanos != null && targetNanos > 0 && targetNanos > System.nanoTime()) {
+                val refreshHz = display.refreshRate.toDouble()
+                if (refreshHz.isFinite() && refreshHz > 0) {
+                    // Queue at most two refresh periods ahead, leaving time for GPU work
+                    // and composition. Re-poll mpv on the next VSync instead of caching a frame.
+                    val renderLeadNanos = (2_000_000_000.0 / refreshHz).toLong()
+                    if (targetNanos - frameTimeNanos > renderLeadNanos) return@runCatching
+                    presentationNanos = targetNanos
                 }
+            }
+            stage = "egl-presentation-time"
+            val timestamped = setFrameTimestamp(presentationNanos)
+            stage = "mpv-render"
+            check(drawRender(render, size[0], size[1], bitDepth, timestamped) >= 0)
+            stage = "eglSwapBuffers"
+            check(EGL14.eglSwapBuffers(egl, window))
+            // Acknowledge buffer submission, not actual display presentation.
+            stage = "mpv-report-swap"
+            reportSwap(render)
+            submittedFrames++
+            if (first) {
+                first = false
+                if (diagnostic) Log.i("CinemaMpvSurface",
+                    "first-swap output=$transfer bits=$bitDepth window=${size[0]}x${size[1]}")
+                main.post { if (!closing.get()) shown() }
             }
         }.onFailure {
             if (diagnostic) Log.w("CinemaMpvSurface",

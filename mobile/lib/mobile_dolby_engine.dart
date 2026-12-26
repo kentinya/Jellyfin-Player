@@ -65,13 +65,11 @@ enum DolbyStartup {
   firstFrameTimeout,
   pageLeft,
   surfaceUnavailable,
-  notPresented,
   outputUnavailable,
   mediaFormat,
   network,
   sourceRejected,
   audioUnsupported,
-  hdrProcessingUnavailable,
 }
 
 enum _StartupPhase { input, decode, output }
@@ -102,13 +100,7 @@ MobileStartupIssue? media3StartupIssue(DolbyStartup status) => switch (status) {
           kind: MobileStartupFailure.surfaceUnavailable,
           message: '未取得可用的 Android 渲染窗口。',
         ),
-      DolbyStartup.notPresented => (
-          kind: MobileStartupFailure.notPresented,
-          message: '已解码视频帧，GPU 未提交所需画面。',
-        ),
-      DolbyStartup.outputUnavailable ||
-      DolbyStartup.hdrProcessingUnavailable =>
-        (
+      DolbyStartup.outputUnavailable => (
           kind: MobileStartupFailure.outputChainUnavailable,
           message: '无法确认所需的 HDR 显示输出。',
         ),
@@ -134,8 +126,6 @@ class MobileDolbyEngine extends PlatformPlayer {
     this.onRecoveryChanged,
     this.hdmiAudio = false,
     this.strictSurface = false,
-    this.sdrToHdr = false,
-    this.pictureProcessing = false,
     this.originalLocalTracks = false,
     this.expectedTransfer,
     this.onTrackNotice,
@@ -148,9 +138,10 @@ class MobileDolbyEngine extends PlatformPlayer {
   final ValueChanged<String>? onTrackNotice;
   final bool originalLocalTracks;
   final String? expectedTransfer;
-  final bool hdmiAudio, strictSurface, sdrToHdr, pictureProcessing;
+  final bool hdmiAudio, strictSurface;
   String? audioOutputMode;
   String? outputTransfer;
+  double? videoFrameRate;
   MobileMedia3Diagnostics diagnostics = const MobileMedia3Diagnostics.empty();
   final _startup = Completer<DolbyStartup>();
   int? _startupBufferedUntil;
@@ -164,12 +155,10 @@ class MobileDolbyEngine extends PlatformPlayer {
     bool inputFormat,
     bool firstFrame,
     bool? surfaceAvailable,
-    bool? pqSubmitted
   }) _observation = (
     inputFormat: false,
     firstFrame: false,
     surfaceAvailable: null,
-    pqSubmitted: null
   );
   bool _expectHdr10Base = false;
   bool _expectHdr10Plus = false;
@@ -230,9 +219,6 @@ class MobileDolbyEngine extends PlatformPlayer {
       if (_expectHdr10Plus && !hdr10PlusConfirmed) {
         return DolbyStartup.outputUnavailable;
       }
-      if (sdrToHdr && _observation.pqSubmitted == false) {
-        return DolbyStartup.notPresented;
-      }
       if (expectedTransfer != null && outputTransfer != expectedTransfer) {
         return DolbyStartup.outputUnavailable;
       }
@@ -268,7 +254,6 @@ class MobileDolbyEngine extends PlatformPlayer {
         'videoDecoder' => DolbyStartup.videoDecoder,
         'surface' => DolbyStartup.surfaceUnavailable,
         'audio' => DolbyStartup.audioUnsupported,
-        'hdrProcessing' => DolbyStartup.hdrProcessingUnavailable,
         _ => DolbyStartup.unsupported,
       };
       terminalFailure = result;
@@ -280,7 +265,6 @@ class MobileDolbyEngine extends PlatformPlayer {
           DolbyStartup.network => 'network connection failed',
           DolbyStartup.sourceRejected => 'network source refused (HTTP)',
           DolbyStartup.audioUnsupported => mobileDolbyAudioError,
-          DolbyStartup.hdrProcessingUnavailable => '当前设备未能建立 SDR 转 HDR 输出。',
           _ => strictSurface ? 'Android 直出无法继续解码' : 'Dolby Vision 播放器无法继续解码',
         });
       }
@@ -294,7 +278,6 @@ class MobileDolbyEngine extends PlatformPlayer {
       inputFormat: _observation.inputFormat || data['videoCodec'] is String,
       firstFrame: _observation.firstFrame || data['renderedFirstFrame'] == true,
       surfaceAvailable: data['surfaceAvailable'] as bool?,
-      pqSubmitted: data['pqSurfaceSubmitted'] as bool?,
     );
     actualVideoHardware = data['videoHardware'] as bool?;
     final videos = (data['width'] as int? ?? 0, data['height'] as int? ?? 0);
@@ -389,6 +372,8 @@ class MobileDolbyEngine extends PlatformPlayer {
     hdr10BaseConfirmed = data['hdr10Base'] == true;
     hdr10PlusConfirmed = data['hdr10Plus'] == true;
     outputTransfer = data['outputTransfer'] as String?;
+    final fps = data['videoFrameRate'];
+    videoFrameRate = fps is num ? fps.toDouble() : null;
     diagnostics = MobileMedia3Diagnostics.fromState(data);
     playingController.add(state.playing);
     completedController.add(state.completed);
@@ -443,8 +428,6 @@ class MobileDolbyEngine extends PlatformPlayer {
       if (strictSurface) 'strictSurface': true,
       if (originalLocalTracks) 'originalLocalTracks': true,
       if (expectedTransfer != null) 'expectedTransfer': expectedTransfer,
-      if (sdrToHdr) 'sdrToHdr': true,
-      if (sdrToHdr && pictureProcessing) 'pictureProcessing': true,
       'dvProfile': playable.extras?['dvProfile'],
       if (_expectHdr10Base) 'hdr10Base': true,
       if (_expectHdr10Plus) 'hdr10PlusCodec': hdr10PlusCodec,

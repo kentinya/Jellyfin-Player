@@ -24,27 +24,42 @@ import java.io.ByteArrayOutputStream
 class MainActivity : FlutterActivity() {
     private var videoPip: VideoPictureInPicture? = null
     private var videoLevels: VideoGestureLevels? = null
+    private var videoRefreshRate: VideoRefreshRate? = null
 
     private var videoAudioFocus: VideoAudioFocus? = null
-    private var subtitlePick: MethodChannel.Result? = null
+    private enum class PlaybackDocument(
+        val channel: String,
+        val errorPrefix: String,
+        val formats: Set<String>,
+        val maxBytes: Int,
+        val invalidMessage: String,
+    ) {
+        SUBTITLE("app.jellyfincinema/subtitle_picker", "subtitle",
+            setOf("srt", "ass", "ssa", "vtt", "webvtt"), Media3ExternalCaption.maxBytes,
+            "Choose a text subtitle under 2 MB"),
+        SHADER("app.jellyfincinema/shader_picker", "shader",
+            setOf("glsl", "hook"), 1024 * 1024, "Choose a GLSL Shader up to 1 MB"),
+    }
+
+    private var documentPick: Pair<PlaybackDocument, MethodChannel.Result>? = null
 
     @Suppress("DEPRECATION")
-    private fun pickSubtitle(result: MethodChannel.Result) {
-        if (subtitlePick != null) {
-            result.error("subtitle_picker_busy", "The subtitle picker is already open", null)
+    private fun pickPlaybackDocument(document: PlaybackDocument, result: MethodChannel.Result) {
+        if (documentPick != null) {
+            result.error("${document.errorPrefix}_picker_busy", "The file picker is already open", null)
             return
         }
-        subtitlePick = result
+        documentPick = document to result
         try {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                // Providers often advertise .ass / .srt as octet-stream.
+                // Providers often advertise subtitles and GLSL as octet-stream.
                 type = "*/*"
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }, 7042)
         } catch (_: Exception) {
-            subtitlePick = null
-            result.error("subtitle_picker_unavailable", "Unable to open the file picker", null)
+            documentPick = null
+            result.error("${document.errorPrefix}_picker_unavailable", "Unable to open the file picker", null)
         }
     }
 
@@ -52,8 +67,8 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != 7042) return
-        val callback = subtitlePick ?: return
-        subtitlePick = null
+        val (document, callback) = documentPick ?: return
+        documentPick = null
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null || uri.scheme != "content") {
             callback.success(null)
@@ -67,20 +82,20 @@ class MainActivity : FlutterActivity() {
                     uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
                 )?.use { cursor ->
                     if (cursor.moveToFirst()) cursor.getString(0) else null
-                } ?: error("No subtitle filename")
+                } ?: error("No document filename")
                 val format = name.substringAfterLast('.', "").lowercase()
-                require(format in setOf("srt", "ass", "ssa", "vtt", "webvtt"))
+                require(format in document.formats)
                 val bytes = contentResolver.openInputStream(uri)?.use { input ->
                     val output = ByteArrayOutputStream()
                     val buffer = ByteArray(8192)
                     while (true) {
                         val size = input.read(buffer)
                         if (size == -1) break
-                        require(output.size() + size <= Media3ExternalCaption.maxBytes)
+                        require(output.size() + size <= document.maxBytes)
                         output.write(buffer, 0, size)
                     }
                     output.toByteArray()
-                } ?: error("Unable to read subtitle")
+                } ?: error("Unable to read document")
                 require(bytes.isNotEmpty())
                 mapOf("name" to name.take(120), "format" to format, "data" to bytes)
             }
@@ -88,7 +103,7 @@ class MainActivity : FlutterActivity() {
                 file.fold(
                     onSuccess = { callback.success(it) },
                     onFailure = { callback.error(
-                        "subtitle_file_invalid", "Choose a text subtitle under 2 MB", null,
+                        "${document.errorPrefix}_file_invalid", document.invalidMessage, null,
                     ) },
                 )
             }
@@ -98,16 +113,24 @@ class MainActivity : FlutterActivity() {
     override fun onPictureInPictureModeChanged(active: Boolean, configuration: Configuration) {
         super.onPictureInPictureModeChanged(active, configuration)
         if (active) videoLevels?.restoreBrightness()
+        videoRefreshRate?.windowModeChanged()
         videoPip?.modeChanged(active)
+    }
+
+    override fun onMultiWindowModeChanged(active: Boolean, configuration: Configuration) {
+        super.onMultiWindowModeChanged(active, configuration)
+        videoRefreshRate?.windowModeChanged()
     }
 
     override fun onStart() {
         super.onStart()
+        videoRefreshRate?.onStart()
         videoPip?.activityStarted()
     }
 
     override fun onStop() {
         videoLevels?.restoreBrightness()
+        videoRefreshRate?.onStop()
         videoPip?.activityStopped()
         super.onStop()
     }
@@ -149,14 +172,28 @@ class MainActivity : FlutterActivity() {
         // not an arbitrary external screen or the device's default display.
         val active: Display = window.decorView.display ?: return null
         val modeSpecific = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val capabilities = runCatching { active.hdrCapabilities }.getOrNull()
         val types = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             active.mode.supportedHdrTypes
         } else {
-            active.hdrCapabilities?.supportedHdrTypes ?: return null
+            capabilities?.supportedHdrTypes ?: return null
         }
         // Capability only. Android does not expose mpv's current HDR output
-        // through this API and we do not change the Window color mode.
-        return mapOf("types" to types.toList(), "modeSpecific" to modeSpecific)
+        // through this API. Luminance is display-wide, even when types are mode-specific.
+        return buildMap {
+            put("types", types.toList())
+            put("modeSpecific", modeSpecific)
+            if (capabilities != null && types.isNotEmpty()) {
+                fun putLuminance(key: String, value: Float, allowZero: Boolean = false) {
+                    if (value.isFinite() && (value > 0f || allowZero && value == 0f)) {
+                        put(key, value.toDouble())
+                    }
+                }
+                putLuminance("desiredMaxLuminance", capabilities.desiredMaxLuminance)
+                putLuminance("desiredMaxAverageLuminance", capabilities.desiredMaxAverageLuminance)
+                putLuminance("desiredMinLuminance", capabilities.desiredMinLuminance, allowZero = true)
+            }
+        }
     }
 
     private fun displayTimingSnapshot(): Map<String, Double>? {
@@ -166,6 +203,7 @@ class MainActivity : FlutterActivity() {
             // nominal refresh may differ. Neither measures presentation.
             val appRate = active.refreshRate.toDouble()
             if (appRate.isFinite() && appRate > 0) put("refreshHz", appRate)
+            videoRefreshRate?.requestedHz?.let { put("requestedHz", it) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 val modeRate = active.mode.refreshRate.toDouble()
                 if (modeRate.isFinite() && modeRate > 0) put("modeHz", modeRate)
@@ -214,13 +252,16 @@ class MainActivity : FlutterActivity() {
         videoAudioFocus = VideoAudioFocus(this, flutterEngine.dartExecutor.binaryMessenger)
         videoPip = VideoPictureInPicture(this, flutterEngine.dartExecutor.binaryMessenger)
         videoLevels = VideoGestureLevels(this, flutterEngine.dartExecutor.binaryMessenger)
+        videoRefreshRate = VideoRefreshRate(this, flutterEngine.dartExecutor.binaryMessenger)
         MusicSystemBridge.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         LanNetworkProbe.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         PlaybackMetrics.bind(flutterEngine.dartExecutor.binaryMessenger)
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger, "app.jellyfincinema/subtitle_picker",
-        ).setMethodCallHandler { call, result ->
-            if (call.method == "pick") pickSubtitle(result) else result.notImplemented()
+        for (document in PlaybackDocument.entries) {
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, document.channel)
+                .setMethodCallHandler { call, result ->
+                    if (call.method == "pick") pickPlaybackDocument(document, result)
+                    else result.notImplemented()
+                }
         }
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "app.jellyfincinema/dolby_surface",
@@ -355,13 +396,16 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        videoRefreshRate?.dispose()
+        videoRefreshRate = null
         videoAudioFocus?.dispose()
         videoAudioFocus = null
-        subtitlePick?.success(null)
-        subtitlePick = null
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger, "app.jellyfincinema/subtitle_picker",
-        ).setMethodCallHandler(null)
+        documentPick?.second?.success(null)
+        documentPick = null
+        for (document in PlaybackDocument.entries) {
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, document.channel)
+                .setMethodCallHandler(null)
+        }
         videoLevels?.dispose()
         videoLevels = null
         videoPip?.dispose()

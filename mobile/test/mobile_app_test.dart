@@ -206,7 +206,14 @@ void main() {
     await tester.tap(find.text('视频输出设置'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, '视频输出设置'), findsOneWidget);
-    expect(find.byType(SwitchListTile), findsNWidgets(2));
+    expect(find.widgetWithText(SwitchListTile, '开启画质处理'), findsOneWidget);
+    expect(find.widgetWithText(SwitchListTile, 'SDR 转 HDR'), findsOneWidget);
+    expect(
+        tester
+            .widget<SwitchListTile>(
+                find.widgetWithText(SwitchListTile, '匹配视频刷新率'))
+            .value,
+        isFalse);
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('高级音频'));

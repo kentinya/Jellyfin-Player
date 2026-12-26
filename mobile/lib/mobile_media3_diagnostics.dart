@@ -25,7 +25,6 @@ class MobileMedia3Diagnostics {
     final buffered = _count(state['bufferedMs']);
     final codec = _identifier(state['videoCodec']);
     final frameRate = state['videoFrameRate'];
-    final reportedSurface = state['pqSurfaceSubmitted'] == true;
     final nativeDolby = state['dolby'] == true;
     final captionTarget = _count(state['captionTargetNits']);
     final captionRendering = switch (state['captionRendering']) {
@@ -52,9 +51,8 @@ class MobileMedia3Diagnostics {
       if (codec != null) '视频编码': _videoCodec(codec),
       if (frameRate is num && frameRate.isFinite && frameRate > 0)
         '视频轨帧率': '${frameRate.toStringAsFixed(2)} fps',
-      '当前渲染器': reportedSurface ? 'GPU → Android SurfaceView' : 'Android SurfaceView',
-      '安卓视频表面': reportedSurface ? '应用提交 BT.2020 PQ（10 位）' :
-          nativeDolby ? 'MediaCodec 杜比解码 → SurfaceView' :
+      '当前渲染器': 'Android SurfaceView',
+      '安卓视频表面': nativeDolby ? 'MediaCodec 杜比解码 → SurfaceView' :
           software ? '$decoderPath → SurfaceView' : 'MediaCodec → SurfaceView',
       if (color.isNotEmpty) '解码后色彩（MediaCodec）': color.join(' · '),
       if (captionRendering != null) '当前字幕渲染': captionRendering,

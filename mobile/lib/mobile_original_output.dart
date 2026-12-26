@@ -9,28 +9,29 @@ typedef MobileOriginalOutput = ({
   bool sdrToHdr,
 });
 
+bool _requestsSdrToHdr(bool convertSdr, Set<int> displays) =>
+    convertSdr && displays.contains(MobileHdrFormat.hdr10.displayType);
+
 Future<MobileOriginalOutput?> media3OriginalOutput(
   MediaTrackInfo video, {
   required Set<int> displays,
   required bool convertSdr,
   required bool software,
-  required Future<bool> Function(MobileHdrFormat? output) supportsMedia3Software,
+  required Future<bool> Function(MobileHdrFormat? output)
+      supportsMedia3Software,
   required Future<bool> Function() supportsHardwareVideo,
   required Future<bool> Function(MobileHdrFormat) supportsHardwareHdr,
 }) async {
   final kind = hdrSourceKind(video);
   if (kind == null) {
     if (video.isHdr || video.isDolbyVision) return null;
+    // SDR-to-PQ belongs to gpu-next. Skip Media3 before probing its decoders.
+    if (_requestsSdrToHdr(convertSdr, displays)) return null;
     final supported = software
         ? await supportsMedia3Software(null)
         : await supportsHardwareVideo();
     if (!supported) return null;
-    return (
-      hdr: null,
-      software: software,
-      sdrToHdr:
-          convertSdr && displays.contains(MobileHdrFormat.hdr10.displayType)
-    );
+    return (hdr: null, software: software, sdrToHdr: false);
   }
   final candidates = hdrOutputOrder(kind,
           codec: mobileHdrCodec(video),
@@ -70,8 +71,7 @@ MobileOriginalOutput? mpvOriginalOutput(
     return (
       hdr: null,
       software: software,
-      sdrToHdr:
-          convertSdr && displays.contains(MobileHdrFormat.hdr10.displayType)
+      sdrToHdr: _requestsSdrToHdr(convertSdr, displays)
     );
   }
   if (mobileLocalDolbyProfile(kind) != null) {

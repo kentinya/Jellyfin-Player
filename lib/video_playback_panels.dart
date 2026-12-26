@@ -13,8 +13,11 @@ import 'video_chapters.dart';
 import 'video_debanding.dart';
 import 'video_dithering.dart';
 import 'video_downscaling.dart';
+import 'video_gamut_mapping.dart';
 import 'video_picture_preset.dart';
 import 'video_tone_mapping.dart';
+import 'video_tone_mapping_path.dart';
+import 'video_tone_mapping_session.dart';
 import 'video_upscaling.dart';
 
 const _accent = CinemaPalette.accent;
@@ -409,6 +412,7 @@ enum VideoPictureControl {
   preset('画质预设', Icons.auto_awesome_outlined),
   startup('下次播放预设', Icons.bookmark_border_rounded),
   tone('HDR 色调映射', Icons.tonality_rounded),
+  gamut('色域映射', Icons.palette_outlined),
   scale('画面放大', Icons.zoom_in_rounded),
   downscale('画面缩小', Icons.zoom_out_rounded),
   chroma('色度重建', Icons.color_lens_outlined),
@@ -424,7 +428,9 @@ enum VideoPictureControl {
 Widget buildPlaybackPictureCenter(
   BuildContext ctx, {
   required Map<VideoPictureControl, String?> current,
+  VideoToneMappingSnapshot? tone,
   VideoPicturePreset? startup,
+  bool windows = false,
 }) =>
     _trackSheet(ctx, title: '画质中心', subtitle: '本地渲染', children: [
       if (current.values.every((value) => value == null))
@@ -440,13 +446,21 @@ Widget buildPlaybackPictureCenter(
       }),
       _pictureControlTile(ctx, VideoPictureControl.diagnostic, '复制到剪贴板，不含账号或媒体地址'),
       _trackSection('色彩与清晰度'),
+      if (tone?.path.label case final path?)
+        ListTile(title: Text('当前路径：$path')),
       for (final option in [
         VideoPictureControl.tone,
+        if (windows) VideoPictureControl.gamut,
         VideoPictureControl.scale,
         VideoPictureControl.chroma,
         VideoPictureControl.downscale,
       ])
-        _pictureControlTile(ctx, option, current[option]),
+        if (option == VideoPictureControl.tone && tone != null)
+          _pictureControlTile(ctx, option,
+              tone.choices.isEmpty ? null : VideoToneMapping.settingLabel(tone.actual),
+              unavailable: tone.unavailableReason)
+        else
+          _pictureControlTile(ctx, option, current[option]),
       _trackSection('渐变处理'),
       for (final option in [
         VideoPictureControl.deband,
@@ -458,35 +472,43 @@ Widget buildPlaybackPictureCenter(
 Widget _pictureControlTile(
   BuildContext ctx,
   VideoPictureControl option,
-  String? current,
-) =>
+  String? current, {
+  String unavailable = '当前不可调',
+}) =>
     ListTile(
       leading: Icon(option.icon),
       title: Text(option.label),
-      subtitle: Text(current ?? '当前不可调'),
+      subtitle: Text(current ?? unavailable),
       enabled: current != null,
       trailing: current == null ? null : const Icon(Icons.chevron_right),
       onTap: current == null ? null : () => Navigator.pop(ctx, option),
     );
 
-Widget buildPlaybackPicturePresets(BuildContext ctx) =>
+Widget buildPlaybackPicturePresets(
+  BuildContext ctx, {
+  bool windows = false,
+  VideoPicturePreset? active,
+}) =>
     _trackSheet(ctx, title: '画质预设', subtitle: '只影响本次播放', children: [
-      const ListTile(
-        title: Text('同时调整放大、色度重建和去色带'),
-        subtitle: Text('保留当前 HDR 色调映射和输出抖动。各档用于比较，不代表画质评级。'),
+      ListTile(
+        title: Text(windows ? '同时调整六项画质设置' : '同时调整放大、色度重建和去色带'),
+        subtitle: Text(windows
+            ? '包含放大、缩小、色度重建、去色带、输出抖动和色域映射，不更改 HDR 色调映射。'
+            : '保留当前 HDR 色调映射和输出抖动。各档用于比较，不代表画质评级。'),
       ),
       for (final preset in VideoPicturePreset.values)
         _trackOption(ctx,
             title: preset.label,
-            detail: preset.description,
+            detail: preset.description(windows: windows),
             icon: Icons.tune_rounded,
-            selected: false,
+            selected: preset == active,
             onTap: () => Navigator.pop(ctx, preset)),
     ]);
 
 Widget buildPlaybackStartupPicturePreset(
   BuildContext ctx, {
   required VideoPicturePreset saved,
+  bool windows = false,
 }) =>
     _trackSheet(ctx, title: '下次播放预设', subtitle: '仅在本机保存', children: [
       const ListTile(
@@ -498,7 +520,7 @@ Widget buildPlaybackStartupPicturePreset(
             title: preset == VideoPicturePreset.original ? '不自动应用' : preset.label,
             detail: preset == VideoPicturePreset.original
                 ? '清除已保存的预设，下次使用播放器原始设置'
-                : preset.description,
+                : preset.description(windows: windows),
             icon: Icons.bookmark_border_rounded,
             selected: saved == preset,
             onTap: () => Navigator.pop(ctx, preset)),
@@ -506,22 +528,46 @@ Widget buildPlaybackStartupPicturePreset(
 
 Widget buildPlaybackPicturePanel(
   BuildContext ctx, {
-  required VideoToneMapping? current,
+  required VideoToneMappingSnapshot tone,
 }) =>
     _trackSheet(ctx, title: 'HDR 画质', subtitle: '色调映射 · 本次播放', children: [
-      if (current == null)
-        const ListTile(title: Text('当前渲染路径不支持手动切换色调映射'))
+      if (tone.path.label case final path?)
+        ListTile(title: Text('当前路径：$path')),
+      if (tone.choices.isEmpty)
+        ListTile(title: Text(tone.unavailableReason))
       else ...[
         const ListTile(
             title: Text('仅影响播放器本地映射'),
             subtitle: Text('不改变直放、服务器转码或系统 HDR 开关。画面无需映射时，切换算法可能没有可见差异。')),
-        for (final option in VideoToneMapping.values)
+        for (final option in tone.choices)
           _trackOption(ctx,
               title: option.label,
               detail: option.description,
               icon: Icons.tonality_rounded,
-              selected: option == current,
-              onTap: () async => Navigator.pop(ctx, option)),
+              selected: tone.selected(option),
+              onTap: () => Navigator.pop(ctx, (choice: option, path: tone.path))),
+      ],
+    ]);
+
+Widget buildPlaybackGamutMappingPanel(
+  BuildContext ctx, {
+  required String? current,
+}) =>
+    _trackSheet(ctx, title: '色域映射', subtitle: 'Gamut Mapping · 本次播放', children: [
+      if (current == null)
+        const ListTile(title: Text('当前渲染路径不支持手动切换色域映射'))
+      else ...[
+        ListTile(
+          title: Text('当前设置：${VideoGamutMapping.settingLabel(current)}'),
+          subtitle: const Text('控制超出目标色域的颜色如何处理，不改变 HDR 色调映射、系统 HDR 或显示器色域。'),
+        ),
+        for (final option in VideoGamutMapping.values)
+          _trackOption(ctx,
+              title: option.label,
+              detail: option.description,
+              icon: Icons.palette_outlined,
+              selected: option.mpvValue == current,
+              onTap: () => Navigator.pop(ctx, option)),
       ],
     ]);
 
@@ -613,6 +659,7 @@ Widget buildPlaybackChromaPanel(
   required String? original,
   required String? current,
   VideoChromaScaling lastChoice = VideoChromaScaling.original,
+  bool windows = false,
 }) =>
     _trackSheet(ctx, title: '色度重建', subtitle: '彩色边缘 · 本次播放', children: [
       if (original == null || current == null)
@@ -621,7 +668,7 @@ Widget buildPlaybackChromaPanel(
         ListTile(
             title: Text('当前设置：${VideoChromaScaling.settingLabel(current)}'),
             subtitle: const Text('对 4:2:0 等色度子采样源生效，不改变画面放大设置。')),
-        for (final option in VideoChromaScaling.values)
+        for (final option in VideoChromaScaling.choices(windows: windows))
           _trackOption(ctx,
               title: option.label,
               detail: option.description,

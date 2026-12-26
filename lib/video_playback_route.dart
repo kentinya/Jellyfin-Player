@@ -9,17 +9,17 @@ Future<T?> pushVideoPlayback<T>(BuildContext context, WidgetBuilder builder) =>
       reduceMotion: MediaQuery.disableAnimationsOf(context),
     ));
 
-/// Fade only the covered route. A live native video window must neither be
-/// snapped nor passed through a Flutter opacity/transform layer.
+/// Slide only the covered route. Never slide or snapshot an attached native
+/// video surface: it attaches after entrance and detaches before return.
 class VideoPlaybackRoute<T> extends PageRouteBuilder<T> {
   VideoPlaybackRoute(
       {required WidgetBuilder builder, bool reduceMotion = false})
       : super(
           pageBuilder: (context, _, __) => builder(context),
           transitionDuration:
-              reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
+              reduceMotion ? Duration.zero : const Duration(milliseconds: 260),
           reverseTransitionDuration:
-              reduceMotion ? Duration.zero : const Duration(milliseconds: 190),
+              reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
           allowSnapshotting: false,
         );
 
@@ -48,17 +48,22 @@ class VideoPlaybackRoute<T> extends PageRouteBuilder<T> {
   @override
   Widget buildTransitions(BuildContext context, Animation<double> animation,
           Animation<double> secondaryAnimation, Widget child) =>
-      AnimatedBuilder(
-        animation: animation,
-        child: child,
-        builder: (context, child) {
-          final fade =
-              animation.status == AnimationStatus.forward || _coveredReturn;
-          return Opacity(
-            key: const ValueKey('video-route-opacity'),
-            opacity: fade ? Curves.easeOutCubic.transform(animation.value) : 1,
-            child: child,
-          );
-        },
+      ClipRect(
+        child: AnimatedBuilder(
+          animation: animation,
+          child: child,
+          builder: (context, child) {
+            final slide =
+                animation.status == AnimationStatus.forward || _coveredReturn;
+            final offset = slide
+                ? 1 - Curves.easeOutCubic.transform(animation.value)
+                : 0.0;
+            return FractionalTranslation(
+              key: const ValueKey('video-route-slide'),
+              translation: Offset(offset, 0),
+              child: child,
+            );
+          },
+        ),
       );
 }

@@ -5,7 +5,7 @@ import 'package:window_manager/window_manager.dart';
 
 abstract class FullscreenWindow {
   Future<bool> isFullScreen();
-  Future<void> setFullScreen(bool value);
+  Future<void> setFullScreen(bool value, {bool animate = false});
   Future<void> setForeground(bool focused);
 }
 
@@ -18,9 +18,10 @@ class NativeFullscreenWindow implements FullscreenWindow {
       : windowManager.isFullScreen();
 
   @override
-  Future<void> setFullScreen(bool value) => Platform.isWindows
-      ? CinemaWindow.setFullScreen(value)
-      : windowManager.setFullScreen(value);
+  Future<void> setFullScreen(bool value, {bool animate = false}) =>
+      Platform.isWindows
+          ? CinemaWindow.setFullScreen(value, animate: animate)
+          : windowManager.setFullScreen(value);
 
   @override
   Future<void> setForeground(bool focused) => Platform.isWindows
@@ -32,7 +33,8 @@ class NativeFullscreenWindow implements FullscreenWindow {
 /// the monitor. All transitions and focus updates use the same queue.
 class CinemaFullscreen extends ValueNotifier<bool> {
   CinemaFullscreen({FullscreenWindow? window})
-      : _window = window ?? const NativeFullscreenWindow(), super(false);
+      : _window = window ?? const NativeFullscreenWindow(),
+        super(false);
   final FullscreenWindow _window;
   Future<void> _operation = Future<void>.value();
   int _pendingTransitions = 0;
@@ -46,13 +48,13 @@ class CinemaFullscreen extends ValueNotifier<bool> {
   }
 
   Future<void> syncNative() => _enqueue(() async {
-    final actual = await _window.isFullScreen();
-    if (value && !actual) {
-      // Do not leave native styles or a saved placement behind on failure.
-      await _window.setFullScreen(false);
-    }
-    value = actual;
-  });
+        final actual = await _window.isFullScreen();
+        if (value && !actual) {
+          // Do not leave native styles or a saved placement behind on failure.
+          await _window.setFullScreen(false);
+        }
+        value = actual;
+      });
 
   Future<void> toggle() {
     if (transitioning) return _operation;
@@ -60,14 +62,14 @@ class CinemaFullscreen extends ValueNotifier<bool> {
   }
 
   Future<void> setForeground(bool focused) => _enqueue(() async {
-    if (value) await _window.setForeground(focused);
-  });
+        if (value) await _window.setForeground(focused);
+      });
 
-  Future<void> set(bool target) {
+  Future<void> set(bool target, {bool animate = false}) {
     _pendingTransitions++;
     return _enqueue(() async {
       try {
-        await _window.setFullScreen(target);
+        await _window.setFullScreen(target, animate: animate);
         if (await _window.isFullScreen() != target) {
           throw StateError(target ? 'Windows 未进入全屏' : 'Windows 未退出全屏');
         }
@@ -77,7 +79,7 @@ class CinemaFullscreen extends ValueNotifier<bool> {
           try {
             await _window.setFullScreen(false);
             value = await _window.isFullScreen();
-          } catch (_) { /* Keep the last confirmed state. */ }
+          } catch (_) {/* Keep the last confirmed state. */}
         }
         rethrow;
       } finally {

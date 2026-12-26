@@ -15,6 +15,38 @@ bool Check(bool condition, const char* message) {
   if (!condition) std::cerr << message << std::endl;
   return condition;
 }
+
+bool CheckAnimatedResize(cinema::NativeFullscreen& full, HWND hwnd,
+                         bool target, const RECT& expected) {
+  RECT initial{};
+  if (!GetWindowRect(hwnd, &initial)) return false;
+  bool done = false, succeeded = false, intermediate = false;
+  full.AnimateFullscreen(hwnd, target, [&](bool ok) {
+    done = true;
+    succeeded = ok;
+  });
+  const auto until = GetTickCount64() + 3000;
+  while (!done && GetTickCount64() < until) {
+    MSG message{};
+    if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&message);
+      DispatchMessageW(&message);
+      RECT current{};
+      if (!done && GetWindowRect(hwnd, &current) &&
+          !EqualRect(&current, &initial) && !EqualRect(&current, &expected)) {
+        intermediate = true;
+      }
+    } else {
+      MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+    }
+  }
+  // Ensure the callback cannot outlive the locals if the timer failed.
+  if (!done) DestroyWindow(hwnd);
+  RECT final_bounds{};
+  return done && succeeded && intermediate && GetWindowRect(hwnd, &final_bounds) &&
+         EqualRect(&final_bounds, &expected) && full.IsFullscreen(hwnd) == target;
+}
+
 bool permit_tray = false;
 UINT callback_message = 0;
 int removals = 0;
@@ -60,6 +92,19 @@ int main() {
     ok &= Check(GetWindowLongPtrW(hwnd, GWL_STYLE) == original_style,
                 "original window style not restored");
     ok &= Check(!full.IsFullscreen(hwnd), "exit still reported fullscreen");
+  }
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(MONITORINFO);
+  if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                       &monitor)) {
+    return 4;
+  }
+  if (!Check(CheckAnimatedResize(full, hwnd, true, monitor.rcMonitor),
+             "animated entry did not grow through intermediate bounds") ||
+      !Check(CheckAnimatedResize(full, hwnd, false, original),
+             "animated exit did not shrink to the original bounds")) {
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
+    return 5;
   }
   ShowWindow(hwnd, SW_MAXIMIZE);
   ok &= Check(IsZoomed(hwnd) != FALSE, "maximize setup failed");

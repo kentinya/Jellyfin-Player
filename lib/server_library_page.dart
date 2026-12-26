@@ -303,22 +303,46 @@ Future<ServerLoginResult?> showServerLogin(
   bool offerRemember = false,
   bool rememberByDefault = true,
   bool mobileLayout = false,
-}) =>
-    showDialog<ServerLoginResult>(
+}) {
+  final dialog = CinemaThemed(
+    child: _ServerLoginDialog(
+      api: api,
+      prepare: prepare,
+      reconnect: reconnect,
+      offerLan: offerLan,
+      offerRemember: offerRemember,
+      rememberByDefault: rememberByDefault,
+      mobileLayout: mobileLayout,
+    ),
+  );
+  if (mobileLayout) {
+    return showDialog<ServerLoginResult>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => CinemaThemed(
-        child: _ServerLoginDialog(
-          api: api,
-          prepare: prepare,
-          reconnect: reconnect,
-          offerLan: offerLan,
-          offerRemember: offerRemember,
-          rememberByDefault: rememberByDefault,
-          mobileLayout: mobileLayout,
-        ),
-      ),
+      builder: (_) => dialog,
     );
+  }
+
+  final reduceMotion = MediaQuery.disableAnimationsOf(context);
+  return Navigator.of(context, rootNavigator: true).push(
+    RawDialogRoute<ServerLoginResult>(
+      barrierDismissible: false,
+      barrierColor: Colors.black54,
+      traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+      transitionDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 235),
+      pageBuilder: (_, __, ___) => SafeArea(child: dialog),
+      transitionBuilder: (_, animation, __, child) => ScaleTransition(
+        key: const ValueKey('desktop-server-login-expand'),
+        scale: animation.drive(
+          Tween(begin: .78, end: 1.0)
+              .chain(CurveTween(curve: Curves.easeOutCubic)),
+        ),
+        child: child,
+      ),
+    ),
+  );
+}
 
 class _ServerLoginDialog extends StatefulWidget {
   const _ServerLoginDialog({

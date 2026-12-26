@@ -111,8 +111,8 @@ void main() {
     await tester.tap(directPlay);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 85));
-    final fade = find.byKey(const ValueKey('video-route-opacity'));
-    expect(tester.widget<Opacity>(fade).opacity,
+    final slide = find.byKey(const ValueKey('video-route-slide'));
+    expect(tester.widget<FractionalTranslation>(slide).translation.dx,
         allOf(greaterThan(0), lessThan(1)));
     expect(find.text('Video: resume-movie'), findsOneWidget);
     await tester.pumpAndSettle();
@@ -124,7 +124,13 @@ void main() {
     expect(find.text('First films'), findsNothing);
     expect(find.text('当前服务器'), findsOneWidget);
     await tester.tap(find.byTooltip('添加 Jellyfin 服务器'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    final expand = find.byKey(const ValueKey('desktop-server-login-expand'));
+    expect(tester.widget<ScaleTransition>(expand).scale.value,
+        allOf(greaterThan(.78), lessThan(1)));
     await tester.pumpAndSettle();
+    expect(tester.widget<ScaleTransition>(expand).scale.value, 1);
     final fields = find.byType(TextField);
     final form = find.descendant(
         of: find.byType(Dialog), matching: find.byType(CinemaGlassPane));

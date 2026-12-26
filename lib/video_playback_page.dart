@@ -76,8 +76,7 @@ class PlaybackPage extends StatefulWidget {
   State<PlaybackPage> createState() => _PlaybackPageState();
 }
 
-class _PlaybackPageState extends State<PlaybackPage>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver {
   late final VideoPlaybackHost _host = widget.host;
   late final Player player = Player(configuration: const PlayerConfiguration(libass: true));
   late final _videoAudioAccess = PlaybackPreferences.videoAudioAccess;
@@ -128,8 +127,6 @@ class _PlaybackPageState extends State<PlaybackPage>
   bool _instantExitCover = false;
   Completer<void>? _exitCovered;
   VideoPlaybackRoute<dynamic>? _playbackRoute;
-  late final AnimationController _fullscreenCurtain =
-      AnimationController(vsync: this);
   Future<void>? _fullscreenChange;
   int _entryAttempt = 0;
   HttpsVideoTrackWait? _trackWait;
@@ -399,8 +396,9 @@ class _PlaybackPageState extends State<PlaybackPage>
     await _setVolume(current > 0 ? 0 : lastVolume, notify: true);
   }
 
-  Future<void> _leaveFullscreen() async {
-    try { await cinemaFullscreen.set(false); } catch (_) { /* A native window may already be closing. */ }
+  Future<void> _leaveFullscreen({bool animate = false}) async {
+    try { await cinemaFullscreen.set(false, animate: animate); }
+    catch (_) { /* A native window may already be closing. */ }
   }
 
   void _fullscreenChanged() {
@@ -415,13 +413,14 @@ class _PlaybackPageState extends State<PlaybackPage>
     final route = ModalRoute.of(context);
     final navigator = Navigator.of(context);
     if (_returning || route?.isCurrent != true || !navigator.canPop()) return;
+    final animate = !MediaQuery.disableAnimationsOf(context);
     setState(() => _returning = true);
     final saved = _stopAndSave();
     unawaited(player.pause().catchError((Object _) {}));
     await _coverForReturn();
     try {
       await _fullscreenChange;
-    } catch (_) { /* The cover is already up; still restore the window. */ }
+    } catch (_) { /* Still restore the window if a resize failed. */ }
     if (!mounted) return;
     // Keep an opaque Flutter frame above the native window until the detail
     // route takes over. _detachVideoHost preserves the desktop flash fix.
@@ -432,7 +431,7 @@ class _PlaybackPageState extends State<PlaybackPage>
       if (mounted) setState(() => nativeSurface = false);
       _host.setNativeVideoVisible(false);
     }
-    await _leaveFullscreen();
+    await _leaveFullscreen(animate: animate);
     await saved;
     if (!mounted || !route!.isCurrent) return;
     _playbackRoute?.allowCoveredReturn();
@@ -824,7 +823,7 @@ class _PlaybackPageState extends State<PlaybackPage>
     _entryReveal = reveal;
     setState(() => _entryPictureShown = true);
     try {
-      // Normally onEnd follows the fade. Also allow reduced-motion / hidden
+      // Normally onEnd follows the wipe. Also allow reduced-motion / hidden
       // windows to proceed when Flutter next paints a frame.
       await reveal.future.timeout(const Duration(milliseconds: 450),
         onTimeout: () {});
@@ -1008,7 +1007,6 @@ class _PlaybackPageState extends State<PlaybackPage>
   void dispose() {
     disposed = true;
     _onExitCovered();
-    _fullscreenCurtain.dispose();
     _toneMapping?.stopWatching();
     WidgetsBinding.instance.removeObserver(this);
     cinemaFullscreen.removeListener(_fullscreenChanged);
@@ -1551,7 +1549,7 @@ class _PlaybackPageState extends State<PlaybackPage>
           key: ValueKey(_instantExitCover),
           image: _entryArtwork,
           visible: !_entryPictureShown || _exitCover,
-          fading: !_instantExitCover,
+          animate: !_instantExitCover,
           onRevealed: _onEntryRevealed,
           onCovered: _onExitCovered,
         )),
@@ -1620,16 +1618,6 @@ class _PlaybackPageState extends State<PlaybackPage>
             onQueue: _showQueue,
           ) : null,
         ))),
-      Positioned.fill(child: IgnorePointer(
-        child: AnimatedBuilder(
-          animation: _fullscreenCurtain,
-          builder: (_, __) => ColoredBox(
-            color: const Color(0xFF101116).withValues(
-              alpha: _fullscreenCurtain.value * .84,
-            ),
-          ),
-        ),
-      )),
     ])),
   ))));
 
@@ -1649,7 +1637,8 @@ class _PlaybackPageState extends State<PlaybackPage>
 
   Widget _controlOverlay(String region, {required Widget child}) => IgnorePointer(
     ignoring: !showControls || _returning,
-    child: AnimatedOpacity(duration: const Duration(milliseconds: 180),
+    child: AnimatedOpacity(
+      duration: _returning ? Duration.zero : const Duration(milliseconds: 180),
       opacity: showControls && !_returning ? 1 : 0,
       child: MouseRegion(
         onEnter: (_) { if (showControls) _holdControls(region, true); },
@@ -1659,18 +1648,16 @@ class _PlaybackPageState extends State<PlaybackPage>
   Future<void> _toggleFullscreen() => _changeFullscreen(!cinemaFullscreen.value);
 
   Future<void> _changeFullscreen(bool target) async {
-    if (_returning || _fullscreenChange != null ||
-        cinemaFullscreen.transitioning || cinemaFullscreen.value == target) {
+    if (_returning || cinemaFullscreen.transitioning ||
+        cinemaFullscreen.value == target) {
       return;
     }
     _revealControls();
-    final change = _resizeWithCurtain(target,
+    final change = cinemaFullscreen.set(target,
       animate: !MediaQuery.disableAnimationsOf(context));
     _fullscreenChange = change;
     try {
       await change;
-    } on TickerCanceled {
-      // Disposing the route interrupts the visual transition.
     } catch (_) {
       if (mounted && !_returning) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1679,34 +1666,5 @@ class _PlaybackPageState extends State<PlaybackPage>
     } finally {
       _fullscreenChange = null;
     }
-  }
-
-  Future<void> _resizeWithCurtain(bool target, {required bool animate}) async {
-    Future<void> resize() async {
-      if (mounted && !_returning) await cinemaFullscreen.set(target);
-    }
-
-    if (!animate) return resize();
-    await runCoveredFullscreenResize(
-      cover: () => _fullscreenCurtain.animateTo(1,
-        duration: const Duration(milliseconds: 90), curve: Curves.easeInOut)
-        .orCancel.timeout(const Duration(milliseconds: 220), onTimeout: () {
-          if (mounted) _fullscreenCurtain.value = 1;
-        }),
-      present: () async {
-        if (!mounted) return;
-        await WidgetsBinding.instance.endOfFrame.timeout(
-          const Duration(milliseconds: 120), onTimeout: () {});
-      },
-      resize: resize,
-      reveal: () async {
-        if (!mounted || disposed) return;
-        await _fullscreenCurtain.animateBack(0,
-          duration: const Duration(milliseconds: 155), curve: Curves.easeOutCubic)
-          .orCancel.timeout(const Duration(milliseconds: 275), onTimeout: () {
-            if (mounted) _fullscreenCurtain.value = 0;
-          });
-      },
-    );
   }
 }

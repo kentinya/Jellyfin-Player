@@ -161,7 +161,9 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     }
     _choosingClose = true;
     try {
-      if (fullscreen) await cinemaFullscreen.set(false);
+      if (fullscreen || cinemaFullscreen.transitioning) {
+        await cinemaFullscreen.set(false);
+      }
       if (!mounted || closing) return;
       final choice = await showWindowCloseOptions(navigator.context,
           blur: !_videoHost.nativeVideoVisible.value);

@@ -78,8 +78,8 @@ void main() {
     await tester.tap(find.text('播放'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 85));
-    final fade = find.byKey(const ValueKey('video-route-opacity'));
-    expect(tester.widget<Opacity>(fade).opacity,
+    final slide = find.byKey(const ValueKey('video-route-slide'));
+    expect(tester.widget<FractionalTranslation>(slide).translation.dx,
         allOf(greaterThan(0), lessThan(1)));
     await tester.pumpAndSettle();
     expect(find.text('Video destination'), findsOneWidget);

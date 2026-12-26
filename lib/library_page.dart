@@ -370,6 +370,7 @@ class _LibraryPageState extends State<LibraryPage>
               onPlay: (track, queue) =>
                   widget.playMusic(connection, track, queue))
           : widget.openMediaDetails(connection, item),
+      mediaDetail: !music,
     );
     if (mounted &&
         identical(api, connection) &&

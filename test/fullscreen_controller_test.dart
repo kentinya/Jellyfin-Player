@@ -35,6 +35,28 @@ class FakeWindow implements FullscreenWindow {
 }
 
 void main() {
+  test('caption can paint hidden before resizing without confirming fullscreen',
+      () async {
+    final window = FakeWindow();
+    final controller = CinemaFullscreen(window: window);
+    final paint = Completer<void>();
+    final entering =
+        controller.set(true, animate: true, beforeResize: () async {
+      expect(controller.chromeHidden.value, true);
+      expect(controller.value, false);
+      expect(window.calls, isEmpty);
+      await paint.future;
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(window.calls, isEmpty);
+    paint.complete();
+    await entering;
+    expect(controller.value, true);
+    await controller.set(false, animate: true);
+    expect(controller.chromeHidden.value, false);
+    controller.dispose();
+  });
+
   test('both directions can animate while rollback is always immediate',
       () async {
     final window = FakeWindow();

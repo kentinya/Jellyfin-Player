@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <commctrl.h>
 
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <utility>
@@ -86,15 +87,17 @@ class NativeFullscreen {
     if (EqualRect(&from, &to) ||
         !SetWindowSubclass(hwnd, &AnimationProc, kTimerId,
                            reinterpret_cast<DWORD_PTR>(this))) {
-      done(target ? CommitEntry(hwnd, to) : Restore(hwnd));
+      done(target ? CommitEntry(hwnd, to, false) : Restore(hwnd));
       return;
     }
     animation_hwnd_ = hwnd;
     animation_from_ = from;
     animation_to_ = to;
+    last_frame_ = from;
     animation_entering_ = target;
-    animation_start_ = GetTickCount64();
+    animation_start_ = Clock::now();
     completion_ = std::move(done);
+    // Each step also resizes Flutter and the separate HDR output window.
     if (!SetTimer(hwnd, kTimerId, 15, nullptr)) FinishAnimation();
   }
 
@@ -110,7 +113,8 @@ class NativeFullscreen {
 
  private:
   static constexpr UINT_PTR kTimerId = 0x4A4646;
-  static constexpr ULONGLONG kDurationMs = 240;
+  using Clock = std::chrono::steady_clock;
+  static constexpr double kDurationMs = 220.0;
   static constexpr UINT kMoveFlags = SWP_NOOWNERZORDER | SWP_NOACTIVATE;
 
   bool PrepareEntry(HWND hwnd, RECT* destination, bool keep_bounds) {
@@ -154,8 +158,9 @@ class NativeFullscreen {
     return true;
   }
 
-  bool CommitEntry(HWND hwnd, const RECT& destination) {
-    if (Move(hwnd, destination, HWND_TOPMOST, SWP_FRAMECHANGED) &&
+  bool CommitEntry(HWND hwnd, const RECT& destination, bool recalc_frame = true) {
+    if (Move(hwnd, destination, HWND_TOPMOST,
+             recalc_frame ? SWP_FRAMECHANGED : SWP_NOZORDER) &&
         IsFullscreen(hwnd)) {
       return true;
     }
@@ -187,12 +192,13 @@ class NativeFullscreen {
   }
 
   void Tick() {
-    const auto elapsed = GetTickCount64() - animation_start_;
+    const auto elapsed = std::chrono::duration<double, std::milli>(
+        Clock::now() - animation_start_).count();
     if (elapsed >= kDurationMs) {
       FinishAnimation();
       return;
     }
-    const double t = static_cast<double>(elapsed) / kDurationMs;
+    const double t = elapsed / kDurationMs;
     const double eased = t * t * (3.0 - 2.0 * t);
     const auto edge = [eased](LONG from, LONG to) {
       return std::lround(from + (static_cast<double>(to) - from) * eased);
@@ -201,7 +207,9 @@ class NativeFullscreen {
                      edge(animation_from_.top, animation_to_.top),
                      edge(animation_from_.right, animation_to_.right),
                      edge(animation_from_.bottom, animation_to_.bottom)};
-    if (!Move(animation_hwnd_, frame, nullptr, SWP_NOZORDER)) {
+    if (EqualRect(&frame, &last_frame_)) return;
+    last_frame_ = frame;
+    if (!Move(animation_hwnd_, frame, nullptr, SWP_NOZORDER | SWP_NOSENDCHANGING)) {
       FinishAnimation();
     }
   }
@@ -210,7 +218,7 @@ class NativeFullscreen {
     const HWND hwnd = animation_hwnd_;
     auto done = std::move(completion_);
     StopTimer();
-    const bool ok = animation_entering_ ? CommitEntry(hwnd, animation_to_)
+    const bool ok = animation_entering_ ? CommitEntry(hwnd, animation_to_, false)
                                        : Restore(hwnd);
     if (done) done(ok);
   }
@@ -258,8 +266,8 @@ class NativeFullscreen {
   bool active_ = false;
   bool was_topmost_ = false;
   HWND animation_hwnd_ = nullptr;
-  RECT animation_from_{}, animation_to_{};
-  ULONGLONG animation_start_ = 0;
+  RECT animation_from_{}, animation_to_{}, last_frame_{};
+  Clock::time_point animation_start_{};
   bool animation_entering_ = false;
   Completion completion_;
 };

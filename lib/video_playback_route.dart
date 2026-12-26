@@ -2,12 +2,19 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'desktop_page_route.dart';
 
-Future<T?> pushVideoPlayback<T>(BuildContext context, WidgetBuilder builder) =>
-    Navigator.of(context).push(VideoPlaybackRoute<T>(
-      builder: builder,
-      reduceMotion: MediaQuery.disableAnimationsOf(context),
-    ));
+Future<T?> pushVideoPlayback<T>(
+    BuildContext context, WidgetBuilder builder) async {
+  final route = VideoPlaybackRoute<T>(
+    builder: builder,
+    reduceMotion: MediaQuery.disableAnimationsOf(context),
+  );
+  final result = await Navigator.of(context).push(route);
+  // Don't reload the home shelf or media details under the sliding page.
+  await route.completed;
+  return result;
+}
 
 /// Slide only the covered route. Never slide or snapshot an attached native
 /// video surface: it attaches after entrance and detaches before return.
@@ -48,22 +55,18 @@ class VideoPlaybackRoute<T> extends PageRouteBuilder<T> {
   @override
   Widget buildTransitions(BuildContext context, Animation<double> animation,
           Animation<double> secondaryAnimation, Widget child) =>
-      ClipRect(
-        child: AnimatedBuilder(
-          animation: animation,
-          child: child,
-          builder: (context, child) {
-            final slide =
-                animation.status == AnimationStatus.forward || _coveredReturn;
-            final offset = slide
-                ? 1 - Curves.easeOutCubic.transform(animation.value)
-                : 0.0;
-            return FractionalTranslation(
-              key: const ValueKey('video-route-slide'),
-              translation: Offset(offset, 0),
-              child: child,
-            );
-          },
-        ),
+      AnimatedBuilder(
+        animation: animation,
+        child: RepaintBoundary(child: child),
+        builder: (context, child) {
+          final slide =
+              animation.status == AnimationStatus.forward || _coveredReturn;
+          return DesktopSlideReveal(
+            progress:
+                slide ? Curves.easeOutCubic.transform(animation.value) : 1,
+            slideKey: const ValueKey('video-route-slide'),
+            child: child!,
+          );
+        },
       );
 }

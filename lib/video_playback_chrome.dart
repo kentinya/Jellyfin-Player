@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show SemanticsRole;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
@@ -112,6 +113,16 @@ typedef PlaybackAudioQueueControls = ({
   VoidCallback onQueue,
 });
 
+enum DesktopPlaybackTool {
+  queue,
+  episode,
+  audio,
+  subtitle,
+  speed,
+  output,
+  settings
+}
+
 /// Presentation only: the page owns the engine, shortcuts, visibility and
 /// windows. Stream updates here rebuild only the control that reads them.
 class VideoPlaybackControlBar extends StatelessWidget {
@@ -151,8 +162,10 @@ class VideoPlaybackControlBar extends StatelessWidget {
     this.onOutput,
     this.audioQueue,
     this.trickplay,
+    this.toolKeys = const {},
   });
 
+  final Map<DesktopPlaybackTool, Key> toolKeys;
   final bool ready, canControl, isAudio, isEpisode, fullscreen;
   final String? error, syncError;
   final Key timelineKey;
@@ -211,9 +224,9 @@ class VideoPlaybackControlBar extends StatelessWidget {
       );
 
   Widget _round(IconData icon, String tooltip, VoidCallback? onPressed,
-          {bool enabled = true}) =>
+          {bool enabled = true, DesktopPlaybackTool? tool}) =>
       _playerRoundButton(icon, tooltip, onPressed,
-          enabled: enabled, themed: !isAudio);
+          enabled: enabled, themed: !isAudio, key: toolKeys[tool]);
 
   Widget _transport({bool centerPlay = false}) {
     final queue = audioQueue;
@@ -293,21 +306,24 @@ class VideoPlaybackControlBar extends StatelessWidget {
             '循环：${queue.repeat.name}',
             queue.onRepeat),
         _round(Icons.queue_music_rounded, '播放队列', queue.onQueue,
-            enabled: canControl),
+            enabled: canControl, tool: DesktopPlaybackTool.queue),
       ],
       if (isEpisode)
         _round(Icons.video_library_outlined, '选集 (E)', onChooseEpisode,
-            enabled: canControl),
+            enabled: canControl, tool: DesktopPlaybackTool.episode),
       _round(Icons.audiotrack_rounded, '音轨', onChooseAudioTrack,
-          enabled: canControl),
+          enabled: canControl, tool: DesktopPlaybackTool.audio),
       if (!isAudio)
         _round(Icons.subtitles_rounded, '字幕', onChooseSubtitleTrack,
-            enabled: canControl),
+            enabled: canControl, tool: DesktopPlaybackTool.subtitle),
       if (onSpeed != null)
-        _round(Icons.speed_rounded, '播放速度', onSpeed, enabled: canControl),
+        _round(Icons.speed_rounded, '播放速度', onSpeed,
+            enabled: canControl, tool: DesktopPlaybackTool.speed),
       if (onOutput != null)
-        _round(Icons.tune_rounded, '播放输出', onOutput, enabled: canControl),
-      _round(Icons.settings_outlined, '播放设置', onSettings, enabled: canControl),
+        _round(Icons.tune_rounded, '播放输出', onOutput,
+            enabled: canControl, tool: DesktopPlaybackTool.output),
+      _round(Icons.settings_outlined, '播放设置', onSettings,
+          enabled: canControl, tool: DesktopPlaybackTool.settings),
       _round(
           fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
           fullscreen ? '退出全屏 (Esc)' : '全屏 (F / F11)',
@@ -497,10 +513,11 @@ Widget _statusPill(BuildContext context, String label, IconData icon,
 
 Widget _playerRoundButton(
         IconData icon, String tooltip, VoidCallback? onPressed,
-        {bool enabled = true, required bool themed}) =>
+        {bool enabled = true, required bool themed, Key? key}) =>
     Builder(builder: (context) {
       final palette = CinemaGlassPalette.of(context);
       return IconButton(
+        key: key,
         tooltip: tooltip,
         onPressed: enabled ? onPressed : null,
         style: IconButton.styleFrom(
@@ -553,34 +570,99 @@ class DesktopPlaybackPanel extends StatelessWidget {
     required this.child,
     this.width = 356,
     this.maxHeight = 426,
+    this.anchor,
   });
 
   final Widget child;
   final double width, maxHeight;
 
+  /// Trigger bounds in this popup route's viewport.
+  final Rect? anchor;
+
   @override
-  Widget build(BuildContext context) => CinemaThemed(
-        child: Dialog(
-          alignment: Alignment.centerRight,
-          insetPadding: const EdgeInsets.all(14),
-          constraints: BoxConstraints(maxWidth: width),
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          child: DesktopPlaybackGlass(
-            key: const ValueKey('desktop-video-panel-glass'),
-            radius: 14,
-            darkOpacity: .83,
-            lightOpacity: .88,
-            child: SizedBox(
-              width: width,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                    maxHeight: math.min(
-                        maxHeight, MediaQuery.sizeOf(context).height * .72)),
-                child: child,
+  Widget build(BuildContext context) {
+    final height = math.min(maxHeight, MediaQuery.sizeOf(context).height * .72);
+    final panel = DesktopPlaybackGlass(
+      key: const ValueKey('desktop-video-panel-glass'),
+      radius: 14,
+      darkOpacity: .83,
+      lightOpacity: .88,
+      child: SizedBox(
+        width: width,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: height),
+          child: child,
+        ),
+      ),
+    );
+    return CinemaThemed(
+      child: anchor == null
+          ? Dialog(
+              alignment: Alignment.centerRight,
+              insetPadding: const EdgeInsets.all(14),
+              constraints: BoxConstraints(maxWidth: width),
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              child: panel,
+            )
+          : Semantics(
+              scopesRoute: true,
+              explicitChildNodes: true,
+              role: SemanticsRole.dialog,
+              child: CustomSingleChildLayout(
+                delegate: _ToolbarPanelLayout(anchor!, width, height),
+                child: RepaintBoundary(child: panel),
               ),
             ),
-          ),
-        ),
+    );
+  }
+}
+
+class _ToolbarPanelLayout extends SingleChildLayoutDelegate {
+  const _ToolbarPanelLayout(this.anchor, this.width, this.height);
+
+  final Rect anchor;
+  final double width, height;
+  static const _gap = 8.0;
+  static const _edge = 14.0;
+
+  static double _above(Size size, Rect anchor) =>
+      (anchor.top - _gap - _edge).clamp(0, size.height).toDouble();
+  static double _below(Size size, Rect anchor) =>
+      (size.height - anchor.bottom - _gap - _edge)
+          .clamp(0, size.height)
+          .toDouble();
+
+  bool _opensAbove(Size size) =>
+      _above(size, anchor) >= math.min(height, _below(size, anchor));
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final size = constraints.biggest;
+    final available =
+        _opensAbove(size) ? _above(size, anchor) : _below(size, anchor);
+    return BoxConstraints(
+      maxWidth: math.min(width, math.max(0, size.width - _edge * 2)),
+      maxHeight: math.min(height, available),
+    );
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) => Offset(
+        (anchor.right - childSize.width)
+            .clamp(_edge, math.max(_edge, size.width - _edge - childSize.width))
+            .toDouble(),
+        (_opensAbove(size)
+                ? anchor.top - _gap - childSize.height
+                : anchor.bottom + _gap)
+            .clamp(
+                _edge, math.max(_edge, size.height - _edge - childSize.height))
+            .toDouble(),
       );
+
+  @override
+  bool shouldRelayout(_ToolbarPanelLayout oldDelegate) =>
+      anchor != oldDelegate.anchor ||
+      width != oldDelegate.width ||
+      height != oldDelegate.height;
 }

@@ -92,7 +92,7 @@ class _CollectionPageState extends State<_CollectionPage> {
                                   (_) => DetailPage(
                                       api: widget.api,
                                       item: item,
-                                      actions: widget.actions));
+                                      actions: widget.actions), mediaDetail: true);
                             }
                           },
                         ));
@@ -158,6 +158,7 @@ class _DetailPageState extends State<DetailPage> {
             Image.network(
                 widget.api.backdropUrl(item.seriesId ?? item.id).toString(),
                 headers: widget.api.mediaHeaders,
+                cacheWidth: 1280,
                 fit: BoxFit.cover,
                 errorBuilder: (context, error, stack) => Image.network(
                     widget.api.imageUrl(item.id, width: 960).toString(),
@@ -258,7 +259,7 @@ class _DetailPageState extends State<DetailPage> {
                                               (_) => DetailPage(
                                                   api: widget.api,
                                                   item: series,
-                                                  actions: widget.actions));
+                                                  actions: widget.actions), mediaDetail: true);
                                         }
                                       } catch (_) {
                                         if (context.mounted) {

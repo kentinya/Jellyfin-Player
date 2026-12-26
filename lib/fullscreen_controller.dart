@@ -36,6 +36,7 @@ class CinemaFullscreen extends ValueNotifier<bool> {
       : _window = window ?? const NativeFullscreenWindow(),
         super(false);
   final FullscreenWindow _window;
+  final chromeHidden = ValueNotifier<bool>(false);
   Future<void> _operation = Future<void>.value();
   int _pendingTransitions = 0;
 
@@ -54,6 +55,7 @@ class CinemaFullscreen extends ValueNotifier<bool> {
           await _window.setFullScreen(false);
         }
         value = actual;
+        chromeHidden.value = actual;
       });
 
   Future<void> toggle() {
@@ -65,10 +67,20 @@ class CinemaFullscreen extends ValueNotifier<bool> {
         if (value) await _window.setForeground(focused);
       });
 
-  Future<void> set(bool target, {bool animate = false}) {
+  Future<void> set(
+    bool target, {
+    bool animate = false,
+    Future<void> Function()? beforeResize,
+  }) {
     _pendingTransitions++;
     return _enqueue(() async {
       try {
+        if (target && animate && !value && beforeResize != null) {
+          // Paint with the window caption out of the way before starting the
+          // native resize, so the final frame doesn't jump by its height.
+          chromeHidden.value = true;
+          await beforeResize();
+        }
         await _window.setFullScreen(target, animate: animate);
         if (await _window.isFullScreen() != target) {
           throw StateError(target ? 'Windows 未进入全屏' : 'Windows 未退出全屏');
@@ -83,9 +95,16 @@ class CinemaFullscreen extends ValueNotifier<bool> {
         }
         rethrow;
       } finally {
+        chromeHidden.value = value;
         _pendingTransitions--;
       }
     });
+  }
+
+  @override
+  void dispose() {
+    chromeHidden.dispose();
+    super.dispose();
   }
 }
 

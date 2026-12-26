@@ -67,6 +67,25 @@ void main() {
     expect(find.byType(BackdropFilter), findsNothing);
   });
 
+  testWidgets('tool panel stays above its button and inside the player',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(860, 560));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final glass = find.byKey(const ValueKey('desktop-video-panel-glass'));
+    await tester.pumpWidget(_scene(const DesktopPlaybackPanel(
+      anchor: Rect.fromLTWH(680, 490, 40, 40),
+      child: SizedBox(height: 120),
+    )));
+    expect(tester.getRect(glass), const Rect.fromLTWH(364, 362, 356, 120));
+
+    await tester.pumpWidget(_scene(const DesktopPlaybackPanel(
+      anchor: Rect.fromLTWH(22, 18, 40, 40),
+      child: SizedBox(height: 120),
+    )));
+    expect(tester.getRect(glass), const Rect.fromLTWH(14, 66, 356, 120));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('short player panels hug content and long lists still scroll',
       (tester) async {
     tester.view.devicePixelRatio = 1;

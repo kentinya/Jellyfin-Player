@@ -121,13 +121,14 @@ class ServerLibraryPage extends StatelessWidget {
     required this.onSelect,
     this.embedded = false,
     this.compactHeader = false,
+    this.desktopLayout = false,
   });
 
   final List<SavedSession> servers;
   final String? activeUrl;
   final VoidCallback onAdd;
   final ValueChanged<SavedSession> onSelect;
-  final bool embedded, compactHeader;
+  final bool embedded, compactHeader, desktopLayout;
 
   @override
   Widget build(BuildContext context) => CinemaThemed(
@@ -182,7 +183,8 @@ class ServerLibraryPage extends StatelessWidget {
                     : Align(
                         alignment: Alignment.topCenter,
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 960),
+                          constraints: BoxConstraints(
+                              maxWidth: desktopLayout ? 760 : 960),
                           child: GridView.builder(
                             primary: embedded ? false : null,
                             padding: EdgeInsets.fromLTRB(16, 8, 16,
@@ -190,9 +192,9 @@ class ServerLibraryPage extends StatelessWidget {
                             gridDelegate:
                                 SliverGridDelegateWithFixedCrossAxisCount(
                               crossAxisCount: 2,
-                              crossAxisSpacing: 12,
-                              mainAxisSpacing: 12,
-                              mainAxisExtent: 58 +
+                              crossAxisSpacing: desktopLayout ? 16 : 12,
+                              mainAxisSpacing: desktopLayout ? 16 : 12,
+                              mainAxisExtent: (desktopLayout ? 76 : 58) +
                                   MediaQuery.textScalerOf(context).scale(68),
                             ),
                             itemCount: servers.length,
@@ -233,7 +235,7 @@ class ServerLibraryPage extends StatelessWidget {
           child: InkWell(
             onTap: () => onSelect(server),
             child: Padding(
-              padding: const EdgeInsets.all(13),
+              padding: EdgeInsets.all(desktopLayout ? 16 : 13),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -393,16 +395,16 @@ class _ServerLoginDialogState extends State<_ServerLoginDialog> {
 
   InputDecoration _field(String label) => InputDecoration(
         labelText: label,
-        contentPadding: widget.mobileLayout
-            ? const EdgeInsets.symmetric(horizontal: 16, vertical: 17)
-            : null,
+        contentPadding: EdgeInsets.symmetric(
+            horizontal: 16, vertical: widget.mobileLayout ? 17 : 16),
       );
 
   @override
   Widget build(BuildContext context) => PopScope(
         canPop: !_busy,
         child: CinemaGlassDialog(
-          spaciousForm: widget.mobileLayout,
+          spaciousForm: true,
+          formWidth: widget.mobileLayout ? null : 424,
           title:
               Text(widget.reconnect == null ? '添加 Jellyfin 服务器' : '重新登录此服务器'),
           content: Column(
@@ -422,7 +424,7 @@ class _ServerLoginDialogState extends State<_ServerLoginDialog> {
                 onChanged: (_) => setState(() => _allowLan = false),
                 decoration: _field('服务器地址'),
               ),
-              if (widget.mobileLayout) const SizedBox(height: 14),
+              const SizedBox(height: 14),
               if (widget.offerLan &&
                   _address.text.trim().toLowerCase().startsWith('http://'))
                 CheckboxListTile(
@@ -440,7 +442,7 @@ class _ServerLoginDialogState extends State<_ServerLoginDialog> {
                 autocorrect: false,
                 decoration: _field('账号'),
               ),
-              if (widget.mobileLayout) const SizedBox(height: 14),
+              const SizedBox(height: 14),
               TextField(
                 controller: _password,
                 enabled: !_busy,
@@ -448,6 +450,8 @@ class _ServerLoginDialogState extends State<_ServerLoginDialog> {
                 decoration: _field('密码'),
                 onSubmitted: (_) => unawaited(_connect()),
               ),
+              if (!widget.mobileLayout && widget.offerRemember)
+                const SizedBox(height: 6),
               if (widget.offerRemember)
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
@@ -459,14 +463,14 @@ class _ServerLoginDialogState extends State<_ServerLoginDialog> {
                 ),
               if (_error case final error?)
                 Padding(
-                  padding: EdgeInsets.only(top: widget.mobileLayout ? 12 : 0),
+                  padding: const EdgeInsets.only(top: 12),
                   child: Text(error,
                       style: TextStyle(
                           color: Theme.of(context).colorScheme.error)),
                 ),
               if (_busy)
                 Padding(
-                  padding: EdgeInsets.only(top: widget.mobileLayout ? 12 : 0),
+                  padding: const EdgeInsets.only(top: 12),
                   child: const LinearProgressIndicator(),
                 ),
             ],

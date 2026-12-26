@@ -46,10 +46,8 @@ class _CollectionPageState extends State<_CollectionPage> {
           ? EpisodeBrowser(
               api: widget.api,
               load: () => widget.api.children(widget.item),
-              onSelect: (episode) => Navigator.of(context).push(
-                  VideoPlaybackRoute(
-                      builder: (_) =>
-                          widget.actions.videoPage(widget.api, episode))))
+              onSelect: (episode) => pushVideoPlayback<void>(context,
+                  (_) => widget.actions.videoPage(widget.api, episode)))
           : FutureBuilder<List<JellyfinItem>>(
               future: future,
               builder: (context, snapshot) {
@@ -123,8 +121,8 @@ class _DetailPageState extends State<DetailPage> {
   late Future<JellyfinItem> detail = widget.api.fetchDetail(widget.item.id);
 
   Future<void> _play(JellyfinItem item) async {
-    await Navigator.of(context).push(VideoPlaybackRoute(
-        builder: (_) => widget.actions.videoPage(widget.api, item)));
+    await pushVideoPlayback<void>(
+        context, (_) => widget.actions.videoPage(widget.api, item));
     if (!mounted) return;
     final updated = widget.api.fetchDetail(item.id);
     setState(() {
@@ -410,10 +408,9 @@ class _DetailPageState extends State<DetailPage> {
                             load: () => item.type == 'Series'
                                 ? widget.api.fetchSeriesEpisodes(item.id)
                                 : widget.api.children(item),
-                            onSelect: (episode) => Navigator.of(context).push(
-                                VideoPlaybackRoute(
-                                    builder: (_) => widget.actions
-                                        .videoPage(widget.api, episode))))),
+                            onSelect: (episode) => pushVideoPlayback<void>(context,
+                                (_) => widget.actions
+                                    .videoPage(widget.api, episode)))),
                   ]);
             }
             if (item.playable && !item.isAudio) {
@@ -470,12 +467,10 @@ class _DetailPageState extends State<DetailPage> {
                                             widget.actions.playMusic(
                                                 widget.api, item, [item]);
                                           } else {
-                                            Navigator.of(context).push(
-                                                VideoPlaybackRoute<void>(
-                                                    builder: (_) => widget
-                                                        .actions
-                                                        .videoPage(
-                                                            widget.api, item)));
+                                            pushVideoPlayback<void>(
+                                                context,
+                                                (_) => widget.actions
+                                                    .videoPage(widget.api, item));
                                           }
                                         },
                                         icon: const Icon(Icons.play_arrow),

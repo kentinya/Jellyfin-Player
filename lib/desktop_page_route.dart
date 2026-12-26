@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 /// Slide the incoming page above the live outgoing page. Playback routes use
-/// their own transition-free route so the native video surface isn't moved.
+/// their own covered fade so the native video surface isn't moved.
 Future<T?> pushDesktopPage<T>(BuildContext context, WidgetBuilder page) {
   final reduceMotion = MediaQuery.disableAnimationsOf(context);
   return Navigator.of(context).push<T>(PageRouteBuilder<T>(

@@ -10,38 +10,78 @@ import 'package:jellyfin_universal_player/video_playback_route.dart';
 Widget _screen(Widget child) => MaterialApp(home: Scaffold(body: child));
 
 void main() {
-  testWidgets('video route opens and returns without a transition',
+  testWidgets('covered playback transitions keep the viewport at full size',
       (tester) async {
     const player = Key('video-surface');
     const details = Key('details');
+    bool? entered;
     await tester.pumpWidget(_screen(Builder(builder: (context) {
       return Center(
         key: details,
         child: TextButton(
-          onPressed: () => Navigator.of(context).push(VideoPlaybackRoute<void>(
-            builder: (playerContext) => Scaffold(
+          onPressed: () => pushVideoPlayback<void>(context, (playerContext) {
+            final route = ModalRoute.of(playerContext)! as VideoPlaybackRoute;
+            route.waitForEntrance().then((value) => entered = value);
+            return Scaffold(
               key: player,
               backgroundColor: Colors.black,
               body: TextButton(
-                onPressed: () => Navigator.of(playerContext).pop(),
+                onPressed: () {
+                  route.allowCoveredReturn();
+                  Navigator.of(playerContext).pop();
+                },
                 child: const Text('返回详情'),
               ),
-            ),
-          )),
+            );
+          }),
           child: const Text('播放'),
         ),
       );
     })));
 
+    final fade = find.byKey(const ValueKey('video-route-opacity'));
+    double opacity() => tester.widget<Opacity>(fade).opacity;
     final detailsSize = tester.getSize(find.byKey(details));
     await tester.tap(find.text('播放'));
     await tester.pump();
-    expect(find.byKey(details), findsNothing);
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(opacity(), allOf(greaterThan(0), lessThan(1)));
+    expect(entered, isNull);
+    expect(find.byKey(details), findsOneWidget);
     expect(tester.getSize(find.byKey(player)), detailsSize);
+    await tester.pumpAndSettle();
+    expect(entered, isTrue);
+    expect(opacity(), 1);
+    expect(find.byKey(details), findsNothing);
     await tester.tap(find.text('返回详情'));
     await tester.pump();
-    expect(find.byKey(player), findsNothing);
+    await tester.pump(const Duration(milliseconds: 110));
+    expect(opacity(), allOf(greaterThan(0), lessThan(1)));
     expect(find.byKey(details), findsOneWidget);
+    expect(tester.getSize(find.byKey(player)), detailsSize);
+    await tester.pumpAndSettle();
+    expect(find.byKey(player), findsNothing);
+  });
+
+  testWidgets('reduced motion opens immediately without fading',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: true),
+        child: child!,
+      ),
+      home: Builder(
+          builder: (context) => TextButton(
+                onPressed: () =>
+                    pushVideoPlayback<void>(context, (_) => const Text('画面')),
+                child: const Text('播放'),
+              )),
+    ));
+    await tester.tap(find.text('播放'));
+    await tester.pump();
+    final video = find.byKey(const ValueKey('video-route-opacity'));
+    expect(tester.widget<Opacity>(video).opacity, 1);
+    expect(find.text('播放'), findsNothing);
   });
 
   testWidgets('fast playback never flashes a loading indicator',
@@ -106,6 +146,34 @@ void main() {
     await tester.pump();
     expect(tester.widget<FadeTransition>(opacity).opacity.value, 1);
     expect(reveals, 1, reason: 'restoring the exit cover does not start audio');
+  });
+
+  test('fullscreen resize is painted between the two fades', () async {
+    for (final fullscreen in [true, false]) {
+      final events = <String>[];
+      await runCoveredFullscreenResize(
+        cover: () async => events.add('cover'),
+        present: () async => events.add('paint'),
+        resize: () async => events.add(fullscreen ? 'enter' : 'exit'),
+        reveal: () async => events.add('reveal'),
+      );
+      expect(events,
+          ['cover', 'paint', fullscreen ? 'enter' : 'exit', 'paint', 'reveal']);
+    }
+  });
+
+  test('unsuccessful fullscreen resize still reveals the viewport', () async {
+    var revealed = false;
+    await expectLater(
+      runCoveredFullscreenResize(
+        cover: () async {},
+        present: () async {},
+        resize: () async => throw StateError('resize failed'),
+        reveal: () async => revealed = true,
+      ),
+      throwsStateError,
+    );
+    expect(revealed, isTrue);
   });
 
   test('the native probe ignores idle redraws and accepts a fresh video pass',

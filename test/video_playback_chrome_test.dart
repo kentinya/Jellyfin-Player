@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/cinema_appearance.dart';
 import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/video_playback_chrome.dart';
+import 'package:jellyfin_universal_player/video_playback_panels.dart';
+import 'package:media_kit/media_kit.dart';
 
 Widget _scene(Widget child, {ThemeData? theme}) =>
     MaterialApp(theme: theme, home: Scaffold(body: child));
@@ -63,6 +65,63 @@ void main() {
     expect(tester.widget<Material>(material).color,
         CinemaGlassPalette.light.surface.withValues(alpha: .88));
     expect(find.byType(BackdropFilter), findsNothing);
+  });
+
+  testWidgets('short player panels hug content and long lists still scroll',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(860, 560);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final glass = find.byKey(const ValueKey('desktop-video-panel-glass'));
+    await tester.pumpWidget(_scene(DesktopPlaybackPanel(
+      width: 292,
+      child: Builder(
+          builder: (context) => buildPlaybackDecoderPanel(context, true)),
+    )));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(glass).width, 292);
+    expect(tester.getSize(glass).height, lessThan(230));
+    expect(find.text('软件解码').hitTestable(), findsOneWidget);
+
+    await tester.pumpWidget(_scene(DesktopPlaybackPanel(
+      child: Builder(
+          builder: (context) => buildPlaybackOutputPanel(
+                context,
+                devices:
+                    List.generate(20, (i) => AudioDevice('device-$i', '设备 $i')),
+                selected: 'auto',
+              )),
+    )));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(glass).width, 356);
+    expect(tester.getSize(glass).height, lessThanOrEqualTo(560 * .72));
+    await tester.drag(find.byType(ListView), const Offset(0, -1600));
+    await tester.pumpAndSettle();
+    expect(find.text('设备 19').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'speed and output have separate toolbar buttons at small and wide sizes',
+      (tester) async {
+    final harness = _ControlsHarness();
+    addTearDown(harness.close);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    for (final width in [500.0, 760.0, 860.0]) {
+      await tester.binding.setSurfaceSize(Size(width, 560));
+      await tester.pumpWidget(harness.bar(showExtras: true));
+      await tester.pumpAndSettle();
+      await tester.tap(_button('播放速度'));
+      await tester.tap(_button('播放输出'));
+      await tester.tap(_button('播放设置'));
+      expect(tester.takeException(), isNull);
+    }
+    expect(
+        harness.actions,
+        List.generate(3, (_) => ['speed', 'output', 'settings'])
+            .expand((x) => x)
+            .toList());
   });
 
   testWidgets('title, play method and info reflect supplied state',
@@ -192,6 +251,7 @@ class _ControlsHarness {
     bool isEpisode = true,
     bool canControl = true,
     bool fullscreen = false,
+    bool showExtras = false,
     ThemeData? theme,
   }) =>
       _scene(
@@ -231,6 +291,8 @@ class _ControlsHarness {
             onChooseAudioTrack: () => actions.add('audio'),
             onChooseSubtitleTrack: () => actions.add('subtitles'),
             onSettings: () => actions.add('settings'),
+            onSpeed: showExtras ? () => actions.add('speed') : null,
+            onOutput: showExtras ? () => actions.add('output') : null,
             onFullscreen: () => actions.add('fullscreen'),
           ),
           theme: theme);

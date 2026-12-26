@@ -163,18 +163,16 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     try {
       if (fullscreen) await cinemaFullscreen.set(false);
       if (!mounted || closing) return;
-      final choice = await showWindowCloseOptions(navigator.context);
+      final choice = await showWindowCloseOptions(navigator.context,
+          blur: !_videoHost.nativeVideoVisible.value);
       if (!mounted || closing) return;
       if (choice == WindowCloseChoice.tray) await CinemaWindow.hideToTray();
       if (choice == WindowCloseChoice.exit) await _close();
     } catch (error) {
       // Keep the visible app available if the notification area failed.
       if (mounted && !closing) {
-        await showDialog<void>(context: navigator.context, builder: (context) =>
-          AlertDialog(title: const Text('无法缩到托盘'),
-            content: const Text('窗口已保留。你可以关闭此提示后再试，或者选择直接退出。'),
-            actions: [TextButton(onPressed: () => Navigator.of(context).pop(),
-              child: const Text('确定'))]));
+        await showWindowCloseFailure(navigator.context,
+            blur: !_videoHost.nativeVideoVisible.value);
       }
       debugPrint('Close action failed: $error');
     } finally {

@@ -76,6 +76,11 @@ void main() {
       return const Scaffold(body: Text('Video destination'));
     });
     await tester.tap(find.text('播放'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 85));
+    final fade = find.byKey(const ValueKey('video-route-opacity'));
+    expect(tester.widget<Opacity>(fade).opacity,
+        allOf(greaterThan(0), lessThan(1)));
     await tester.pumpAndSettle();
     expect(find.text('Video destination'), findsOneWidget);
     tester.state<NavigatorState>(find.byType(Navigator)).pop();

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
 
@@ -145,6 +147,8 @@ class VideoPlaybackControlBar extends StatelessWidget {
     required this.onChooseSubtitleTrack,
     required this.onSettings,
     required this.onFullscreen,
+    this.onSpeed,
+    this.onOutput,
     this.audioQueue,
     this.trickplay,
   });
@@ -167,7 +171,7 @@ class VideoPlaybackControlBar extends StatelessWidget {
       onTogglePlaying,
       onMute,
       onNext;
-  final VoidCallback? onChooseEpisode;
+  final VoidCallback? onChooseEpisode, onSpeed, onOutput;
   final VoidCallback onChooseAudioTrack,
       onChooseSubtitleTrack,
       onSettings,
@@ -278,7 +282,7 @@ class VideoPlaybackControlBar extends StatelessWidget {
 
   Widget _tools() {
     final queue = audioQueue;
-    return Row(mainAxisSize: MainAxisSize.min, children: [
+    return Wrap(alignment: WrapAlignment.end, children: [
       if (queue != null) ...[
         _round(Icons.shuffle_rounded, queue.shuffle ? '关闭随机播放' : '随机播放',
             queue.onShuffle),
@@ -299,6 +303,10 @@ class VideoPlaybackControlBar extends StatelessWidget {
       if (!isAudio)
         _round(Icons.subtitles_rounded, '字幕', onChooseSubtitleTrack,
             enabled: canControl),
+      if (onSpeed != null)
+        _round(Icons.speed_rounded, '播放速度', onSpeed, enabled: canControl),
+      if (onOutput != null)
+        _round(Icons.tune_rounded, '播放输出', onOutput, enabled: canControl),
       _round(Icons.settings_outlined, '播放设置', onSettings, enabled: canControl),
       _round(
           fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
@@ -323,7 +331,8 @@ class VideoPlaybackControlBar extends StatelessWidget {
             ],
           );
         }
-        final controls = bounds.maxWidth >= 680
+        final wideLayout = onSpeed != null || onOutput != null ? 780 : 680;
+        final controls = bounds.maxWidth >= wideLayout
             ? Row(children: [
                 Expanded(
                   child: Align(
@@ -542,28 +551,34 @@ class DesktopPlaybackPanel extends StatelessWidget {
   const DesktopPlaybackPanel({
     super.key,
     required this.child,
-    required this.width,
+    this.width = 356,
+    this.maxHeight = 426,
   });
 
   final Widget child;
-  final double width;
+  final double width, maxHeight;
 
   @override
   Widget build(BuildContext context) => CinemaThemed(
         child: Dialog(
           alignment: Alignment.centerRight,
-          insetPadding: const EdgeInsets.all(16),
+          insetPadding: const EdgeInsets.all(14),
+          constraints: BoxConstraints(maxWidth: width),
           backgroundColor: Colors.transparent,
           elevation: 0,
           child: DesktopPlaybackGlass(
             key: const ValueKey('desktop-video-panel-glass'),
-            radius: 16,
+            radius: 14,
             darkOpacity: .83,
             lightOpacity: .88,
             child: SizedBox(
               width: width,
-              height: MediaQuery.sizeOf(context).height * .86,
-              child: child,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxHeight: math.min(
+                        maxHeight, MediaQuery.sizeOf(context).height * .72)),
+                child: child,
+              ),
             ),
           ),
         ),

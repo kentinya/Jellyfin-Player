@@ -338,11 +338,15 @@ class CinemaGlassDialog extends StatelessWidget {
     required this.content,
     required this.actions,
     this.spaciousForm = false,
+    this.formWidth,
+    this.blur = true,
   });
 
   final Widget title, content;
   final List<Widget> actions;
   final bool spaciousForm;
+  final double? formWidth;
+  final bool blur;
 
   @override
   Widget build(BuildContext context) {
@@ -351,14 +355,14 @@ class CinemaGlassDialog extends StatelessWidget {
       backgroundColor: Colors.transparent,
       elevation: 0,
       constraints: spaciousForm
-          ? const BoxConstraints(minWidth: 360, maxWidth: 460)
+          ? BoxConstraints(minWidth: 360, maxWidth: formWidth ?? 460)
           : const BoxConstraints(minWidth: 280, maxWidth: 480),
       insetPadding: EdgeInsets.symmetric(
         horizontal: spaciousForm ? 18 : 24,
         vertical: 16,
       ),
       child: CinemaGlassPane(
-        blur: true,
+        blur: blur,
         panel: true,
         radius: 26,
         child: SingleChildScrollView(

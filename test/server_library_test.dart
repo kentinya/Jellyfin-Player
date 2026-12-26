@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/desktop_server_avatar.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/library_page.dart';
@@ -55,6 +56,8 @@ void main() {
             : http.Response('', 404);
       }
       final isViews = request.url.path.endsWith('/UserViews');
+      final isResume =
+          host == 'first.test' && request.url.path.endsWith('/Items/Resume');
       return http.Response(
           jsonEncode({
             'Items': [
@@ -64,8 +67,16 @@ void main() {
                   'Name': host == 'first.test' ? 'First films' : 'Second films',
                   'CollectionType': 'movies',
                 },
+              if (isResume)
+                {
+                  'Id': 'resume-movie',
+                  'Name': 'Resume movie',
+                  'Type': 'Movie',
+                  'RunTimeTicks': 36000000000,
+                  'UserData': {'PlaybackPositionTicks': 6000000000},
+                },
             ],
-            'TotalRecordCount': isViews ? 1 : 0,
+            'TotalRecordCount': isViews || isResume ? 1 : 0,
           }),
           200);
     });
@@ -78,7 +89,7 @@ void main() {
           api: JellyfinApi(client: client),
           sessionStore: store,
           openMediaDetails: (_, __) => const SizedBox.shrink(),
-          openVideo: (_, __) => const SizedBox.shrink(),
+          openVideo: (_, item) => Scaffold(body: Text('Video: ${item.id}')),
           playMusic: (_, __, ___) {},
           stopMusic: () async => musicStops++,
         ),
@@ -95,6 +106,18 @@ void main() {
     expect(find.text('first.test'), findsNothing);
     expect(avatars, ['first.test']);
     expect(find.text('First films'), findsWidgets);
+    final directPlay = find.byTooltip('继续播放 Resume movie');
+    await tester.ensureVisible(directPlay);
+    await tester.tap(directPlay);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 85));
+    final fade = find.byKey(const ValueKey('video-route-opacity'));
+    expect(tester.widget<Opacity>(fade).opacity,
+        allOf(greaterThan(0), lessThan(1)));
+    expect(find.text('Video: resume-movie'), findsOneWidget);
+    await tester.pumpAndSettle();
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('desktop-library-dock')));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, '资源库'), findsOneWidget);
@@ -103,6 +126,16 @@ void main() {
     await tester.tap(find.byTooltip('添加 Jellyfin 服务器'));
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
+    final form = find.descendant(
+        of: find.byType(Dialog), matching: find.byType(CinemaGlassPane));
+    expect(tester.getSize(form).width, 424);
+    for (var i = 0; i < 3; i++) {
+      expect(tester.getSize(fields.at(i)).height, greaterThanOrEqualTo(48));
+    }
+    expect(
+        tester.getTopLeft(fields.at(1)).dy -
+            tester.getBottomLeft(fields.at(0)).dy,
+        14);
     await tester.enterText(fields.at(0), 'https://second.test/jellyfin/');
     await tester.enterText(fields.at(1), 'Second account');
     await tester.enterText(fields.at(2), 'not-saved-password');
@@ -128,6 +161,7 @@ void main() {
         find.byKey(const ValueKey('server-card-https://second.test/jellyfin'));
     expect(tester.getTopLeft(first).dy, tester.getTopLeft(second).dy);
     expect(tester.getTopLeft(first).dx, lessThan(tester.getTopLeft(second).dx));
+    expect(tester.getSize(first), const Size(356, 144));
     firstAvailable = false;
     await tester.tap(first);
     await tester.pumpAndSettle();

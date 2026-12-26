@@ -653,6 +653,7 @@ class _LibraryPageState extends State<LibraryPage>
         onSelect: (entry) => unawaited(_changeServer(entry)),
         embedded: embedded,
         compactHeader: embedded,
+        desktopLayout: true,
       );
 
   void _browseServers() {
@@ -802,8 +803,7 @@ class _LibraryPageState extends State<LibraryPage>
 
   Future<void> _playFromWatchShelf(JellyfinItem item) async {
     if (!item.playable || item.isAudio) return;
-    await Navigator.of(context)
-        .push(VideoPlaybackRoute(builder: (_) => widget.openVideo(api, item)));
+    await pushVideoPlayback<void>(context, (_) => widget.openVideo(api, item));
     if (mounted && !_endingSession && libraries != null) await _loadDashboard();
   }
 }

@@ -3,6 +3,23 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+/// Paint the Flutter curtain before and after the native resize.
+Future<void> runCoveredFullscreenResize({
+  required Future<void> Function() cover,
+  required Future<void> Function() present,
+  required Future<void> Function() resize,
+  required Future<void> Function() reveal,
+}) async {
+  try {
+    await cover();
+    await present();
+    await resize();
+    await present();
+  } finally {
+    await reveal();
+  }
+}
+
 /// Retain the artwork above the render surface until it can replace the
 /// placeholder. Never animate or move the underlying video/desktop window.
 class VideoPlaybackArtwork extends StatelessWidget {
@@ -12,12 +29,14 @@ class VideoPlaybackArtwork extends StatelessWidget {
     required this.image,
     this.fading = true,
     this.onRevealed,
+    this.onCovered,
   });
 
   final bool visible;
   final ImageProvider image;
   final bool fading;
   final VoidCallback? onRevealed;
+  final VoidCallback? onCovered;
 
   @override
   Widget build(BuildContext context) => IgnorePointer(
@@ -26,7 +45,7 @@ class VideoPlaybackArtwork extends StatelessWidget {
               ? const Duration(milliseconds: 150)
               : Duration.zero,
           opacity: visible ? 1 : 0,
-          onEnd: visible ? null : onRevealed,
+          onEnd: visible ? onCovered : onRevealed,
           child: Stack(fit: StackFit.expand, children: [
             const DecoratedBox(
                 decoration: BoxDecoration(

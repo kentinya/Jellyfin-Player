@@ -43,6 +43,7 @@ import 'video_playback_chrome.dart';
 import 'video_playback_host.dart';
 import 'video_playback_loading.dart';
 import 'video_playback_panels.dart';
+import 'video_playback_route.dart';
 import 'video_chapters.dart';
 import 'video_segments.dart';
 import 'video_secondary_subtitle.dart';
@@ -75,7 +76,8 @@ class PlaybackPage extends StatefulWidget {
   State<PlaybackPage> createState() => _PlaybackPageState();
 }
 
-class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver {
+class _PlaybackPageState extends State<PlaybackPage>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   late final VideoPlaybackHost _host = widget.host;
   late final Player player = Player(configuration: const PlayerConfiguration(libass: true));
   late final _videoAudioAccess = PlaybackPreferences.videoAudioAccess;
@@ -123,6 +125,12 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _entryPictureShown = false;
   bool _returning = false;
   bool _exitCover = false;
+  bool _instantExitCover = false;
+  Completer<void>? _exitCovered;
+  VideoPlaybackRoute<dynamic>? _playbackRoute;
+  late final AnimationController _fullscreenCurtain =
+      AnimationController(vsync: this);
+  Future<void>? _fullscreenChange;
   int _entryAttempt = 0;
   HttpsVideoTrackWait? _trackWait;
   int? _segmentEntry, _trickplayEntry;
@@ -404,33 +412,93 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _backFromPlayer() async {
-    if (_returning) return;
+    final route = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    if (_returning || route?.isCurrent != true || !navigator.canPop()) return;
     setState(() => _returning = true);
-    await _stopAndSave();
+    final saved = _stopAndSave();
+    unawaited(player.pause().catchError((Object _) {}));
+    await _coverForReturn();
+    try {
+      await _fullscreenChange;
+    } catch (_) { /* The cover is already up; still restore the window. */ }
     if (!mounted) return;
     // Keep an opaque Flutter frame above the native window until the detail
     // route takes over. _detachVideoHost preserves the desktop flash fix.
     final controller = hdrController;
     if (controller != null) {
-      if (Platform.isWindows && nativeSurface) {
-        setState(() => _exitCover = true);
-      }
       await _detachVideoHost(controller);
       hdrController = null;
       if (mounted) setState(() => nativeSurface = false);
       _host.setNativeVideoVisible(false);
     }
     await _leaveFullscreen();
-    if (mounted) Navigator.of(context).maybePop();
+    await saved;
+    if (!mounted || !route!.isCurrent) return;
+    _playbackRoute?.allowCoveredReturn();
+    navigator.pop();
   }
 
-  Future<T?> _sidePanel<T>(Widget child, {double width = 490}) {
+  Future<void> _coverForReturn() async {
+    if (widget.item.isAudio) return;
+    final animate = _entryPictureShown &&
+        !MediaQuery.disableAnimationsOf(context);
+    final covered = animate ? Completer<void>() : null;
+    _exitCovered = covered;
+    setState(() {
+      _exitCover = true;
+      _instantExitCover = !animate;
+    });
+    if (covered != null) {
+      await covered.future.timeout(const Duration(milliseconds: 240),
+        onTimeout: () {
+          if (mounted) setState(() => _instantExitCover = true);
+        });
+      _exitCovered = null;
+    }
+    await WidgetsBinding.instance.endOfFrame;
+  }
+
+  void _onExitCovered() {
+    final covered = _exitCovered;
+    if (covered != null && !covered.isCompleted) covered.complete();
+  }
+
+  Future<T?> _sidePanel<T>(Widget child, {
+    double width = 356, double maxHeight = 426,
+  }) {
+    if (_returning) return Future<T?>.value();
     _revealControls();
-    return _withPanel(() => showDialog<T>(
-      context: context,
-      barrierColor: activeItem.isAudio ? Colors.black45 : Colors.transparent,
-      builder: (_) => DesktopPlaybackPanel(width: width, child: child),
-    ));
+    return _withPanel(() async {
+      final reduceMotion = MediaQuery.disableAnimationsOf(context);
+      final route = RawDialogRoute<T>(
+        barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+        barrierColor: activeItem.isAudio ? Colors.black45 : Colors.transparent,
+        traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+        transitionDuration: reduceMotion
+            ? Duration.zero : const Duration(milliseconds: 150),
+        pageBuilder: (_, __, ___) => SafeArea(child: DesktopPlaybackPanel(
+          width: width, maxHeight: maxHeight, child: child,
+        )),
+        transitionBuilder: (_, animation, __, panel) {
+          if (reduceMotion) return panel;
+          final progress = animation.drive(CurveTween(curve: Curves.easeOutCubic));
+          return AnimatedBuilder(
+            animation: progress,
+            child: panel,
+            builder: (_, child) => Opacity(
+              opacity: progress.value,
+              child: Transform.translate(
+                offset: Offset(12 * (1 - progress.value), 0), child: child),
+            ),
+          );
+        },
+      );
+      final result = await Navigator.of(context, rootNavigator: true).push(route);
+      // Wait for the closing panel before opening the next chooser.
+      await route.completed;
+      return result;
+    });
   }
 
   Future<void> _showPlaybackInfo() async {
@@ -439,7 +507,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       transcoding: false, hdrController: hdrController,
       nativeSurface: nativeSurface, windowsAudioRequest: _windowsAudioRequest,
       hdmiAudioRequest: _hdmiAudioRequest, playbackGeneration: () => _entryAttempt,
-      readPerformance: Platform.isWindows ? CinemaWindow.readPlaybackMetrics : null));
+      readPerformance: Platform.isWindows ? CinemaWindow.readPlaybackMetrics : null),
+      width: 428, maxHeight: 510);
     if (mounted) _revealControls();
   }
 
@@ -452,13 +521,20 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         current: current,
         load: () => widget.api.fetchSeriesEpisodes(current.seriesId!),
       )),
-      width: 530,
+      width: 414, maxHeight: 470,
     );
     if (choice == null || choice.id == activeItem.id || !mounted || opening || advancing) return;
     setState(() => advancing = true);
     try { await _switchTo(choice); }
     catch (e) { if (mounted) setState(() => error = '切换剧集失败：$e'); }
     finally { if (mounted) { setState(() => advancing = false); _revealControls(); } }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    _playbackRoute = route is VideoPlaybackRoute<dynamic> ? route : null;
   }
 
   @override
@@ -524,6 +600,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (mounted) setState(() => textureSurface = true);
       return false;
     }
+    final route = _playbackRoute;
+    if (route != null && !await route.waitForEntrance()) return false;
+    if (!mounted || disposed || stopReported || _host.isClosing) return false;
     final controller = HdrVideoController(player);
     hdrController = controller;
     bool canReveal() => mounted && !disposed && !stopReported && !_host.isClosing;
@@ -928,6 +1007,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   @override
   void dispose() {
     disposed = true;
+    _onExitCovered();
+    _fullscreenCurtain.dispose();
     _toneMapping?.stopWatching();
     WidgetsBinding.instance.removeObserver(this);
     cinemaFullscreen.removeListener(_fullscreenChanged);
@@ -949,14 +1030,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _showQueue() async {
-    final selected = await _withPanel(() => showModalBottomSheet<int>(context: context,
-      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('当前专辑播放队列')),
-        for (var i = 0; i < playQueue.length; i++)
-          ListTile(selected: i == queueIndex,
-            leading: Text('${i + 1}'), title: Text(playQueue[i].name),
-            onTap: () => Navigator.pop(ctx, i)),
-      ]))));
+    final selected = await _sidePanel<int>(Builder(builder: (ctx) =>
+      buildPlaybackQueuePanel(ctx, items: playQueue, currentIndex: queueIndex)));
     if (selected == null || selected == queueIndex || !mounted) return;
     musicQueue.select(selected);
     // A direct track selection should use the same session-stop/start flow.
@@ -987,8 +1062,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _chooseSource() async {
     if (sources.length <= 1) return;
-    final choice = await _withPanel(() => showModalBottomSheet<PlaybackPlan>(context: context,
-      builder: (ctx) => buildPlaybackSourcePanel(ctx,
+    final choice = await _sidePanel<PlaybackPlan>(Builder(builder: (ctx) =>
+      buildPlaybackSourcePanel(ctx,
         sources: sources, selectedSourceId: plan?.mediaSourceId)));
     if (choice == null || !mounted || choice.mediaSourceId == plan?.mediaSourceId) return;
     await _session.switchSource(choice,
@@ -1336,9 +1411,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         !activeItem.isAudio && player.platform is NativePlayer;
     final choice = await _sidePanel<String>(Builder(builder: (ctx) =>
       buildPlaybackSettingsPanel(ctx,
-        currentRate: player.state.rate,
-        hardwareAcceleration: PlaybackPreferences.hardwareAcceleration,
-        multichannelAudio: PlaybackPreferences.multichannelAudio,
         hasMultipleSources: sources.length > 1,
         showPictureSettings: !activeItem.isAudio,
         showPcmRecovery: windowsVideoAudio,
@@ -1347,12 +1419,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         showChapters: _canReadChapters,
         showSecondarySubtitle: _hasSecondarySubtitlePath,
       )));
-    if (choice == null || !mounted || !canControl) return;
-    if (choice.startsWith('rate:')) {
-      final rate = double.parse(choice.substring(5));
-      await player.setRate(rate);
-      _showFeedback('播放速度 $rate×');
-    } else if (choice == 'pcm-recovery') {
+    if (choice == null || !_currentEntry(settingsAttempt) || !canControl) return;
+    if (choice == 'pcm-recovery') {
       await _recoverDefaultPcm();
     } else if (choice == 'audio-diagnostic') {
       await _copyAudioDiagnostic(settingsAttempt);
@@ -1361,15 +1429,48 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     } else if (choice == 'secondary-subtitle') {
       await _showSecondarySubtitle(settingsAttempt);
     } else if (choice == 'chapters') {
-      if (_currentEntry(settingsAttempt)) await _showChapters();
-    } else if (choice == 'output') {
-      await _chooseAudioOutput();
+      await _showChapters();
     } else if (choice == 'picture-center') {
       await _showPictureCenter();
     } else if (choice == 'source') {
       await _chooseSource();
-    } else {
-      await _applyEngineSetting(choice);
+    }
+  }
+
+  Future<void> _showSpeed() async {
+    if (!canControl) return;
+    final attempt = _entryAttempt;
+    final rate = await _sidePanel<double>(Builder(builder: (ctx) =>
+      buildPlaybackSpeedPanel(ctx, player.state.rate)), width: 292);
+    if (rate == null || !_currentEntry(attempt) || !canControl) return;
+    await player.setRate(rate);
+    _showFeedback('播放速度 $rate×');
+  }
+
+  Future<void> _showOutput() async {
+    if (!canControl) return;
+    final attempt = _entryAttempt;
+    bool current() => _currentEntry(attempt) && canControl;
+    final choice = await _sidePanel<PlaybackOutputChoice>(
+      Builder(builder: buildPlaybackOutputMenu), width: 292);
+    if (choice == null || !current()) return;
+    switch (choice) {
+      case PlaybackOutputChoice.decoder:
+        final hardware = await _sidePanel<bool>(Builder(builder: (ctx) =>
+          buildPlaybackDecoderPanel(ctx, PlaybackPreferences.hardwareAcceleration)),
+          width: 292);
+        if (hardware != null && current()) {
+          await _applyEngineSetting(hardware ? 'hw:on' : 'hw:off');
+        }
+      case PlaybackOutputChoice.channels:
+        final automatic = await _sidePanel<bool>(Builder(builder: (ctx) =>
+          buildPlaybackChannelPanel(ctx, PlaybackPreferences.multichannelAudio)),
+          width: 292);
+        if (automatic != null && current()) {
+          await _applyEngineSetting(automatic ? 'audio:auto' : 'audio:stereo');
+        }
+      case PlaybackOutputChoice.device:
+        await _chooseAudioOutput();
     }
   }
 
@@ -1381,7 +1482,12 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   @override
-  Widget build(BuildContext context) => CallbackShortcuts(bindings: {
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) unawaited(_backFromPlayer());
+    },
+    child: CallbackShortcuts(bindings: {
     const SingleActivator(LogicalKeyboardKey.space): () => unawaited(_togglePlaying()),
     const SingleActivator(LogicalKeyboardKey.arrowLeft): () => unawaited(_skip(-10)),
     const SingleActivator(LogicalKeyboardKey.arrowRight): () => unawaited(_skip(10)),
@@ -1396,8 +1502,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       if (!activeItem.isAudio && !_entryPictureShown) {
         await _backFromPlayer();
       } else if (cinemaFullscreen.value) {
-        await _leaveFullscreen();
-        _revealControls();
+        await _changeFullscreen(false);
       } else {
         _hideControls();
       }
@@ -1443,10 +1548,12 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             stops: [0, .19, .72, 1])))))),
       if (!widget.item.isAudio)
         Positioned.fill(child: VideoPlaybackArtwork(
+          key: ValueKey(_instantExitCover),
           image: _entryArtwork,
           visible: !_entryPictureShown || _exitCover,
-          fading: !_exitCover,
+          fading: !_instantExitCover,
           onRevealed: _onEntryRevealed,
+          onCovered: _onExitCovered,
         )),
       if (controlFeedback != null) Positioned.fill(child: IgnorePointer(child: Center(
         child: _feedbackChip(controlFeedback!)))),
@@ -1499,6 +1606,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           onChooseEpisode: activeItem.seriesId == null ? null : _chooseEpisode,
           onChooseAudioTrack: _chooseAudioTrack,
           onChooseSubtitleTrack: _chooseSubtitleTrack,
+          onSpeed: _showSpeed,
+          onOutput: _showOutput,
           onSettings: _showSettings,
           onFullscreen: _toggleFullscreen,
           audioQueue: activeItem.isAudio && playQueue.length > 1 ? (
@@ -1511,8 +1620,18 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             onQueue: _showQueue,
           ) : null,
         ))),
+      Positioned.fill(child: IgnorePointer(
+        child: AnimatedBuilder(
+          animation: _fullscreenCurtain,
+          builder: (_, __) => ColoredBox(
+            color: const Color(0xFF101116).withValues(
+              alpha: _fullscreenCurtain.value * .84,
+            ),
+          ),
+        ),
+      )),
     ])),
-  )));
+  ))));
 
   Widget _feedbackChip(String message) {
     final contents = Padding(
@@ -1529,17 +1648,65 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Widget _controlOverlay(String region, {required Widget child}) => IgnorePointer(
-    ignoring: !showControls,
+    ignoring: !showControls || _returning,
     child: AnimatedOpacity(duration: const Duration(milliseconds: 180),
-      opacity: showControls ? 1 : 0,
+      opacity: showControls && !_returning ? 1 : 0,
       child: MouseRegion(
         onEnter: (_) { if (showControls) _holdControls(region, true); },
         onExit: (_) => _holdControls(region, false),
         child: activeItem.isAudio ? child : CinemaThemed(child: child))));
 
-  Future<void> _toggleFullscreen() async {
+  Future<void> _toggleFullscreen() => _changeFullscreen(!cinemaFullscreen.value);
+
+  Future<void> _changeFullscreen(bool target) async {
+    if (_returning || _fullscreenChange != null ||
+        cinemaFullscreen.transitioning || cinemaFullscreen.value == target) {
+      return;
+    }
     _revealControls();
-    try { await cinemaFullscreen.toggle(); }
-    catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('全屏切换失败，请重试'))); }
+    final change = _resizeWithCurtain(target,
+      animate: !MediaQuery.disableAnimationsOf(context));
+    _fullscreenChange = change;
+    try {
+      await change;
+    } on TickerCanceled {
+      // Disposing the route interrupts the visual transition.
+    } catch (_) {
+      if (mounted && !_returning) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('全屏切换失败，请重试')));
+      }
+    } finally {
+      _fullscreenChange = null;
+    }
+  }
+
+  Future<void> _resizeWithCurtain(bool target, {required bool animate}) async {
+    Future<void> resize() async {
+      if (mounted && !_returning) await cinemaFullscreen.set(target);
+    }
+
+    if (!animate) return resize();
+    await runCoveredFullscreenResize(
+      cover: () => _fullscreenCurtain.animateTo(1,
+        duration: const Duration(milliseconds: 90), curve: Curves.easeInOut)
+        .orCancel.timeout(const Duration(milliseconds: 220), onTimeout: () {
+          if (mounted) _fullscreenCurtain.value = 1;
+        }),
+      present: () async {
+        if (!mounted) return;
+        await WidgetsBinding.instance.endOfFrame.timeout(
+          const Duration(milliseconds: 120), onTimeout: () {});
+      },
+      resize: resize,
+      reveal: () async {
+        if (!mounted || disposed) return;
+        await _fullscreenCurtain.animateBack(0,
+          duration: const Duration(milliseconds: 155), curve: Curves.easeOutCubic)
+          .orCancel.timeout(const Duration(milliseconds: 275), onTimeout: () {
+            if (mounted) _fullscreenCurtain.value = 0;
+          });
+      },
+    );
   }
 }

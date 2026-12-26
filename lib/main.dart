@@ -5,6 +5,7 @@ import 'package:window_manager/window_manager.dart';
 import 'audio_session.dart';
 import 'library_page.dart';
 import 'media_detail_page.dart';
+import 'cinema_appearance.dart';
 import 'cinema_palette.dart';
 import 'music_player_bar.dart';
 // ignore: deprecated_member_use
@@ -23,7 +24,6 @@ const _bg = CinemaPalette.background;
 const _panel = CinemaPalette.panel;
 const _accent = CinemaPalette.accent;
 const _line = CinemaPalette.line;
-const _muted = CinemaPalette.muted;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -55,33 +55,44 @@ final _cinemaNavigatorKey = GlobalKey<NavigatorState>();
 class JellyfinCinemaApp extends StatelessWidget {
   const JellyfinCinemaApp({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'Jellyfin Cinema', debugShowCheckedModeBanner: false,
-    navigatorKey: _cinemaNavigatorKey,
-    theme: ThemeData(
-      useMaterial3: true, scaffoldBackgroundColor: _bg,
-      colorScheme: ColorScheme.fromSeed(seedColor: _accent, brightness: Brightness.dark,
-          surface: _panel),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true, fillColor: _panel,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: _line)),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: _line)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: _accent)),
-      ),
-    ),
-    builder: (context, child) => DesktopOverlay(
-      child: DesktopShell(child: child ?? const SizedBox.shrink()),
-    ),
-    home: LibraryPage(
-      openMediaDetails: (api, item) => DetailPage(api: api, item: item, actions: _detailActions),
-      openVideo: _videoPage,
-      playMusic: _startMusic,
-      stopMusic: () => audioSession.stop(),
-    ),
-  );
+  Widget build(BuildContext context) => CinemaAppearanceScope(
+        child: MaterialApp(
+          title: 'Jellyfin Cinema',
+          debugShowCheckedModeBanner: false,
+          navigatorKey: _cinemaNavigatorKey,
+          theme: ThemeData(
+            useMaterial3: true,
+            scaffoldBackgroundColor: _bg,
+            colorScheme: ColorScheme.fromSeed(
+                seedColor: _accent,
+                brightness: Brightness.dark,
+                surface: _panel),
+            inputDecorationTheme: InputDecorationTheme(
+              filled: true,
+              fillColor: _panel,
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: _line)),
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: _line)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: _accent)),
+            ),
+          ),
+          builder: (context, child) => DesktopOverlay(
+            child: DesktopShell(child: child ?? const SizedBox.shrink()),
+          ),
+          home: LibraryPage(
+            openMediaDetails: (api, item) =>
+                DetailPage(api: api, item: item, actions: _detailActions),
+            openVideo: _videoPage,
+            playMusic: _startMusic,
+            stopMusic: () => audioSession.stop(),
+          ),
+        ),
+      );
 }
 
 /// One continuous application frame shared by all routes.
@@ -190,29 +201,42 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   }
 
   @override
-  Widget build(BuildContext context) => Material(
-    type: _videoHost.nativeVideoVisible.value ? MaterialType.transparency : MaterialType.canvas,
-    color: _videoHost.nativeVideoVisible.value ? Colors.transparent : _bg,
-    child: Column(children: [
-      if (!fullscreen) SizedBox(
-        height: 40,
-        child: DecoratedBox(
-          decoration: const BoxDecoration(color: _bg,
-            border: Border(bottom: BorderSide(color: _line))),
-          child: WindowCaption(
-            backgroundColor: _bg,
-            brightness: Brightness.dark,
-            title: const Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(Icons.play_circle_outline_rounded, color: _accent, size: 18),
-              SizedBox(width: 9),
-              Text('Jellyfin Cinema · $appVersion',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _muted)),
-            ]),
+  Widget build(BuildContext context) {
+    final palette = CinemaAppearanceScope.of(context).palette;
+    final nativeVideo = _videoHost.nativeVideoVisible.value;
+    return Material(
+      type: nativeVideo ? MaterialType.transparency : MaterialType.canvas,
+      color: nativeVideo ? Colors.transparent : palette.canvas,
+      child: Column(children: [
+        if (!fullscreen)
+          SizedBox(
+            height: 40,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: palette.canvas,
+                border: Border(bottom: BorderSide(color: palette.edge)),
+              ),
+              child: WindowCaption(
+                backgroundColor: palette.canvas,
+                brightness: palette.brightness,
+                title: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.play_circle_outline_rounded,
+                      color: palette.accent, size: 18),
+                  const SizedBox(width: 9),
+                  Text('Jellyfin Cinema · $appVersion',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: palette.muted)),
+                ]),
+              ),
+            ),
           ),
-        ),
-      ),
-      Expanded(child: widget.child),
-      if (!fullscreen) MusicPlayerBar(audio: audioSession, navigatorKey: _cinemaNavigatorKey),
-    ]),
-  );
+        Expanded(child: widget.child),
+        if (!fullscreen)
+          MusicPlayerBar(
+              audio: audioSession, navigatorKey: _cinemaNavigatorKey),
+      ]),
+    );
+  }
 }

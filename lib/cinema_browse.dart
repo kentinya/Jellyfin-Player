@@ -3,14 +3,14 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 
-import 'cinema_palette.dart';
+import 'cinema_glass.dart';
 import 'jellyfin_api.dart';
 
 /// The same visual language, with different card density and proportions.
 enum CinemaBrowseLayout {
   desktop(24, 14, 18, 428),
   tablet(20, 12, 17, 400),
-  phone(14, 10, 16, 360);
+  phone(16, 12, 16, 360);
 
   const CinemaBrowseLayout(
       this.inset, this.gap, this.headingSize, this.dockWidth);
@@ -27,7 +27,10 @@ enum CinemaBrowseLayout {
         desktop => (height * .62).clamp(282.0, 540.0),
         tablet => (width * .49).clamp(280.0, math.max(280.0, height * .70)),
         phone => width < height
-            ? (width * 1.25).clamp(254.0, math.max(254.0, height * .70))
+            ? (height * .61).clamp(
+                254.0,
+                math.max(254.0, width * 1.25 + math.max(0, width - 320) * 1.13),
+              )
             : (height * .66).clamp(160.0, 360.0),
       };
 
@@ -39,9 +42,86 @@ enum CinemaBrowseLayout {
             ? (width * .23).clamp(156.0, 254.0)
             : (width * .126).clamp(96.0, 146.0),
         phone => wide
-            ? (width * .53).clamp(140.0, 230.0)
+            ? (width * .59).clamp(140.0, 244.0)
             : (width * .30).clamp(84.0, 125.0),
       };
+}
+
+enum CinemaTab { home, libraries, settings, search }
+
+/// One route for the four main destinations. Subpages still use the Navigator.
+class CinemaTabShell extends StatefulWidget {
+  const CinemaTabShell({
+    super.key,
+    required this.layout,
+    required this.selected,
+    required this.onSelect,
+    required this.page,
+    required this.dockKey,
+    required this.homeKey,
+    required this.librariesKey,
+  });
+
+  final CinemaBrowseLayout layout;
+  final CinemaTab selected;
+  final ValueChanged<CinemaTab> onSelect;
+  final Widget Function(BuildContext, CinemaTab) page;
+  final Key dockKey, homeKey, librariesKey;
+
+  @override
+  State<CinemaTabShell> createState() => _CinemaTabShellState();
+}
+
+class _CinemaTabShellState extends State<CinemaTabShell> {
+  final _visited = <CinemaTab>{};
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = widget.selected;
+    _visited.add(selected);
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return PopScope(
+      canPop: selected == CinemaTab.home,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && selected != CinemaTab.home) {
+          widget.onSelect(CinemaTab.home);
+        }
+      },
+      child: Scaffold(
+        extendBody: true,
+        bottomNavigationBar: keyboardVisible
+            ? null
+            : CinemaDock(
+                key: widget.dockKey,
+                layout: widget.layout,
+                selected: selected,
+                onSelect: widget.onSelect,
+                homeKey: widget.homeKey,
+                librariesKey: widget.librariesKey,
+              ),
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            for (final tab in CinemaTab.values)
+              if (_visited.contains(tab))
+                Offstage(
+                  key: ValueKey(tab),
+                  offstage: tab != selected,
+                  child: ExcludeFocus(
+                    excluding: tab != selected,
+                    child: TickerMode(
+                      enabled: tab == selected,
+                      child: Builder(
+                        builder: (context) => widget.page(context, tab),
+                      ),
+                    ),
+                  ),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class CinemaDock extends StatelessWidget {
@@ -49,45 +129,74 @@ class CinemaDock extends StatelessWidget {
     super.key,
     required this.layout,
     required this.selected,
-    required this.onHome,
-    required this.onLibraries,
-    required this.onSettings,
-    required this.onSearch,
+    required this.onSelect,
     this.homeKey,
     this.librariesKey,
   });
 
   final CinemaBrowseLayout layout;
-  final int selected;
-  final VoidCallback onHome, onLibraries, onSettings, onSearch;
+  final CinemaTab selected;
+  final ValueChanged<CinemaTab> onSelect;
   final Key? homeKey, librariesKey;
 
   @override
   Widget build(BuildContext context) => SafeArea(
         top: false,
-        minimum: EdgeInsets.fromLTRB(layout.inset, 5, layout.inset, 10),
+        minimum: EdgeInsets.fromLTRB(
+          layout.inset,
+          5,
+          layout.inset,
+          layout == CinemaBrowseLayout.desktop
+              ? 10
+              : math.max(10, MediaQuery.paddingOf(context).bottom) + 12,
+        ),
         child: Center(
           heightFactor: 1,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: layout.dockWidth),
-            child: Material(
-              color: const Color(0xFF48525C),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(34),
-                side: const BorderSide(color: Color(0xFF6A747E)),
-              ),
-              elevation: 6,
-              shadowColor: Colors.black54,
-              clipBehavior: Clip.antiAlias,
+            child: CinemaGlassPane(
+              radius: 34,
+              blur: true,
               child: Padding(
                 padding: const EdgeInsets.all(4),
-                child: Row(children: [
-                  _entry(
-                      0, '首页', Icons.movie_creation_outlined, onHome, homeKey),
-                  _entry(1, '资源库', Icons.video_library_outlined, onLibraries,
-                      librariesKey),
-                  _entry(2, '设置', Icons.settings_outlined, onSettings),
-                  _entry(3, '搜索', Icons.search_rounded, onSearch),
+                child: Stack(children: [
+                  Positioned.fill(
+                    child: AnimatedAlign(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 280),
+                      curve: Curves.easeOutCubic,
+                      alignment: AlignmentDirectional(
+                        -1 + 2 * selected.index / (CinemaTab.values.length - 1),
+                        0,
+                      ),
+                      child: FractionallySizedBox(
+                        widthFactor: 1 / CinemaTab.values.length,
+                        heightFactor: 1,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: CinemaGlassPalette.of(context)
+                                .selection
+                                .withValues(alpha: .90),
+                            borderRadius: BorderRadius.circular(28),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Material(
+                    type: MaterialType.transparency,
+                    child: Row(children: [
+                      _entry(context, CinemaTab.home, '首页',
+                          Icons.movie_creation_rounded, homeKey),
+                      _entry(context, CinemaTab.libraries, '资源库',
+                          Icons.storage_rounded, librariesKey),
+                      _entry(context, CinemaTab.settings, '设置',
+                          Icons.settings_rounded),
+                      _entry(context, CinemaTab.search, '搜索',
+                          Icons.search_rounded),
+                    ]),
+                  ),
                 ]),
               ),
             ),
@@ -95,46 +204,41 @@ class CinemaDock extends StatelessWidget {
         ),
       );
 
-  Widget _entry(int index, String label, IconData icon, VoidCallback action,
+  Widget _entry(
+      BuildContext context, CinemaTab tab, String label, IconData icon,
       [Key? key]) {
-    final active = index == selected;
-    final color = active ? CinemaPalette.libraryAccent : Colors.white;
+    final active = tab == selected;
+    final palette = CinemaGlassPalette.of(context);
+    final color = active ? palette.accent : palette.foreground;
     return Expanded(
       child: Semantics(
         selected: active,
         button: true,
-        child: Ink(
-          decoration: BoxDecoration(
-            color: active ? const Color(0xFF344657) : null,
+        child: Tooltip(
+          message: label,
+          child: InkWell(
+            key: key,
+            onTap: () => onSelect(tab),
             borderRadius: BorderRadius.circular(28),
-          ),
-          child: Tooltip(
-            message: label,
-            child: InkWell(
-              key: key,
-              onTap: action,
-              borderRadius: BorderRadius.circular(28),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 46),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(icon, size: 21, color: color),
-                      const SizedBox(height: 2),
-                      Text(label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              color: color,
-                              fontSize: 11,
-                              fontWeight:
-                                  active ? FontWeight.w700 : FontWeight.w500)),
-                    ],
-                  ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(icon, size: 21, color: color),
+                    const SizedBox(height: 2),
+                    Text(label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            color: color,
+                            fontSize: 11,
+                            fontWeight:
+                                active ? FontWeight.w700 : FontWeight.w500)),
+                  ],
                 ),
               ),
             ),
@@ -151,42 +255,6 @@ ScrollBehavior cinemaHorizontalScroll(BuildContext context) {
     ...behavior.dragDevices,
     PointerDeviceKind.mouse,
   });
-}
-
-class CinemaServerBadge extends StatelessWidget {
-  const CinemaServerBadge({
-    super.key,
-    required this.name,
-    required this.onPressed,
-  });
-
-  final String name;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) => TextButton(
-        onPressed: onPressed,
-        style: TextButton.styleFrom(
-          foregroundColor: Colors.white,
-          backgroundColor: const Color(0xD044535F),
-          side: const BorderSide(color: Colors.white24),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          const CircleAvatar(
-            radius: 13,
-            backgroundColor: Color(0xFF334A5D),
-            foregroundColor: CinemaPalette.libraryAccent,
-            child: Icon(Icons.dns_outlined, size: 15),
-          ),
-          const SizedBox(width: 7),
-          Flexible(
-            child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-          ),
-          const SizedBox(width: 3),
-          const Icon(Icons.expand_more_rounded, size: 16),
-        ]),
-      );
 }
 
 IconData cinemaLibraryIcon(JellyfinLibrary library) => library.isMusic
@@ -218,14 +286,16 @@ class CinemaShelfHeading extends StatelessWidget {
         if (onMore != null)
           TextButton(
             onPressed: onMore,
-            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            style: TextButton.styleFrom(
+                foregroundColor: CinemaGlassPalette.of(context).muted),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               Text(count?.toString() ?? '查看全部'),
               const Icon(Icons.chevron_right_rounded, size: 17),
             ]),
           )
         else if (count != null)
-          Text('$count', style: const TextStyle(color: Colors.white60)),
+          Text('$count',
+              style: TextStyle(color: CinemaGlassPalette.of(context).muted)),
       ]);
 }
 
@@ -237,14 +307,12 @@ class CinemaLibraryShelf extends StatelessWidget {
     required this.libraries,
     required this.artwork,
     required this.onOpen,
-    required this.onAll,
   });
 
   final CinemaBrowseLayout layout;
   final List<JellyfinLibrary> libraries;
   final Widget Function(JellyfinLibrary library, int width) artwork;
   final ValueChanged<JellyfinLibrary> onOpen;
-  final VoidCallback onAll;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, size) {
@@ -257,7 +325,7 @@ class CinemaLibraryShelf extends StatelessWidget {
             Padding(
               padding: EdgeInsets.symmetric(horizontal: layout.inset),
               child: CinemaShelfHeading('我的媒体',
-                  layout: layout, count: libraries.length, onMore: onAll),
+                  layout: layout, count: libraries.length),
             ),
             SizedBox(
               height: width * 9 / 16 + 28,

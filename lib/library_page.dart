@@ -5,9 +5,11 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'cinema_appearance.dart';
 import 'cinema_browse.dart';
+import 'cinema_glass.dart';
+import 'cinema_home_atmosphere.dart';
 import 'cinema_palette.dart';
-import 'desktop_menu_page.dart';
 import 'desktop_search_page.dart';
 import 'desktop_settings_page.dart';
 import 'jellyfin_api.dart';
@@ -15,6 +17,8 @@ import 'music_library_view.dart';
 import 'quick_connect_dialog.dart';
 import 'screen_library_data.dart';
 import 'screen_library_view.dart';
+import 'server_library_page.dart';
+import 'server_sessions.dart';
 import 'session_store.dart';
 import 'video_playback_route.dart';
 
@@ -24,8 +28,6 @@ typedef LibraryMusicAction = void Function(
   JellyfinItem track,
   List<JellyfinItem> queue,
 );
-
-const _accent = CinemaPalette.accent;
 
 /// Owns sign-in, dashboard, media browsing and search. Playback entry points
 /// are wired by the app, so browsing does not depend on a playback engine.
@@ -50,18 +52,23 @@ class LibraryPage extends StatefulWidget {
 }
 
 class _LibraryPageState extends State<LibraryPage> {
-  late final api = widget.api ?? JellyfinApi();
-  SessionStore get sessions => widget.sessionStore;
+  late final _initialApi = widget.api ?? JellyfinApi();
+  late JellyfinApi api = _initialApi;
+  late final _servers = ServerSessions(widget.sessionStore);
   final _homeCache = ScreenLibraryHomeCache();
   final _homeScroll = DesktopHomeScrollController();
-  final _homeRefreshIndicator = GlobalKey<RefreshIndicatorState>();
+  final _shellFocus = FocusNode();
+  final _searchFocus = FocusNode();
+  var _tab = CinemaTab.home;
+  var _homeRefreshIndicator = GlobalKey<RefreshIndicatorState>();
   Object? _homeRefreshRequest;
   bool rememberLogin = true;
   bool restoring = true;
   bool _canRetryRestore = false;
   bool _deviceIdentityReady = false;
   bool _endingSession = false;
-  bool get _loginBusy => busy || _endingSession;
+  bool _changingServer = false;
+  bool get _loginBusy => busy || _endingSession || _changingServer;
   final server = TextEditingController(text: 'http://localhost:8096');
   final username = TextEditingController();
   final password = TextEditingController();
@@ -81,7 +88,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   Future<void> _ensureDeviceIdentity() async {
     if (_deviceIdentityReady) return;
-    final store = sessions;
+    final store = widget.sessionStore;
     if (widget.api == null && store is SecureSessionStore) {
       api.useStoredDeviceId(await store.loadOrCreateDeviceId());
     }
@@ -91,16 +98,11 @@ class _LibraryPageState extends State<LibraryPage> {
   Future<void> _restoreLogin() async {
     try {
       await _ensureDeviceIdentity();
-      final saved = await sessions.load();
+      final saved = await _servers.load();
       if (saved == null || !mounted) return;
       server.text = saved.serverUrl;
       username.text = saved.username;
-      api.restoreSession(
-        serverUrl: saved.serverUrl,
-        savedToken: saved.token,
-        savedUserId: saved.userId,
-        savedUsername: saved.username,
-      );
+      saved.restoreOn(api);
       final views = await api.fetchLibraries();
       if (!mounted) return;
       setState(() => libraries = views);
@@ -146,7 +148,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   Future<bool> _clearRememberedSession() async {
     try {
-      await sessions.clear();
+      await _servers.forgetActive();
       return true;
     } catch (_) {
       return false;
@@ -155,7 +157,8 @@ class _LibraryPageState extends State<LibraryPage> {
 
   void _onSessionExpired() {
     // At startup/login the failed request is handled by its initiating flow.
-    if (!mounted || libraries == null || _endingSession) return;
+    if (!mounted || libraries == null || _endingSession || _changingServer)
+      return;
     unawaited(_finishSession(message: '登录已失效，请重新登录。'));
   }
 
@@ -180,6 +183,7 @@ class _LibraryPageState extends State<LibraryPage> {
         _homeRefreshRequest = null;
         _homeCache.clear();
         libraries = null;
+        _tab = CinemaTab.home;
         resumeItems = [];
         nextUpItems = [];
         dashboardWarning = null;
@@ -210,11 +214,14 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void dispose() {
     api.onSessionExpired = null;
-    api.dispose();
+    if (!identical(api, _initialApi)) api.dispose();
+    _initialApi.dispose();
     server.dispose();
     username.dispose();
     password.dispose();
     _homeScroll.dispose();
+    _shellFocus.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -252,18 +259,8 @@ class _LibraryPageState extends State<LibraryPage> {
       username.text = api.username ?? '';
       password.clear();
       try {
-        if (shouldRemember) {
-          await sessions.save(
-            SavedSession(
-              serverUrl: api.baseUrl,
-              userId: api.userId!,
-              username: api.username ?? '',
-              token: api.token!,
-            ),
-          );
-        } else {
-          await sessions.clear();
-        }
+        await _servers.activate(captureServerSession(api),
+            remember: shouldRemember);
       } catch (storageError) {
         if (mounted) setState(() => error = '登录成功，但保存偏好失败：$storageError');
       }
@@ -318,10 +315,14 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _loadDashboard() async {
-    final session = api.token;
+    final connection = api;
+    final session = connection.token;
+    bool current() =>
+        mounted && identical(api, connection) && api.token == session;
     try {
-      final results = await Future.wait([api.fetchResume(), api.fetchNextUp()]);
-      if (mounted && api.token == session) {
+      final results = await Future.wait(
+          [connection.fetchResume(), connection.fetchNextUp()]);
+      if (current()) {
         setState(() {
           resumeItems = results[0];
           nextUpItems = results[1];
@@ -329,7 +330,7 @@ class _LibraryPageState extends State<LibraryPage> {
         });
       }
     } catch (e) {
-      if (mounted && api.token == session) {
+      if (current()) {
         setState(() => dashboardWarning = '部分首页推荐加载失败：$e');
       }
     }
@@ -344,130 +345,156 @@ class _LibraryPageState extends State<LibraryPage> {
       return;
     }
     final music = item.type == 'MusicAlbum';
+    final connection = api;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => music
-            ? MusicAlbumPage(api: api, album: item, onPlay: _playMusic)
-            : widget.openMediaDetails(api, item),
+            ? MusicAlbumPage(
+                api: connection,
+                album: item,
+                onPlay: (track, queue) =>
+                    widget.playMusic(connection, track, queue))
+            : widget.openMediaDetails(connection, item),
       ),
     );
-    if (mounted && !music && !_endingSession && libraries != null) {
+    if (mounted &&
+        identical(api, connection) &&
+        !music &&
+        !_endingSession &&
+        libraries != null) {
       await _loadDashboard();
     }
   }
 
   @override
-  Widget build(BuildContext context) => restoring
-      ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-      : libraries == null
-          ? _loginPage()
-          : _libraryPage();
+  Widget build(BuildContext context) => CinemaThemed(
+        child: Builder(builder: (context) {
+          if (restoring) {
+            return const Scaffold(
+                body: Center(child: CircularProgressIndicator()));
+          }
+          return libraries == null ? _loginPage(context) : _libraryPage();
+        }),
+      );
 
-  Widget _loginPage() => Scaffold(
-        body: Center(
-          child: SingleChildScrollView(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 450),
-              child: Padding(
-                padding: const EdgeInsets.all(28),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Icon(Icons.live_tv_rounded, color: _accent, size: 70),
-                    const SizedBox(height: 20),
-                    Text(
-                      'JELLYFIN CINEMA',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context)
-                          .textTheme
-                          .headlineMedium
-                          ?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      '你的私人影视与音乐中心',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white60),
-                    ),
-                    const SizedBox(height: 35),
-                    TextField(
-                      controller: server,
-                      enabled: !_loginBusy,
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.dns_outlined),
-                        labelText: '服务器地址',
+  Widget _loginPage(BuildContext context) => Scaffold(
+        body: CinemaGlassCanvas(
+          child: Center(
+            child: SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 450),
+                child: Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Icon(Icons.live_tv_rounded,
+                          color: CinemaGlassPalette.of(context).accent,
+                          size: 70),
+                      const SizedBox(height: 20),
+                      Text(
+                        'JELLYFIN CINEMA',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context)
+                            .textTheme
+                            .headlineMedium
+                            ?.copyWith(fontWeight: FontWeight.w800),
                       ),
-                    ),
-                    const SizedBox(height: 13),
-                    TextField(
-                      controller: username,
-                      enabled: !_loginBusy,
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.person_outline),
-                        labelText: '用户名',
+                      const SizedBox(height: 8),
+                      Text(
+                        '你的私人影视与音乐中心',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            color: CinemaGlassPalette.of(context).muted),
                       ),
-                    ),
-                    const SizedBox(height: 13),
-                    TextField(
-                      controller: password,
-                      enabled: !_loginBusy,
-                      obscureText: true,
-                      onSubmitted: (_) {
-                        if (!_loginBusy) connect();
-                      },
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.lock_outline),
-                        labelText: '密码',
-                      ),
-                    ),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('记住登录状态（Windows 安全存储）'),
-                      value: rememberLogin,
-                      onChanged: _loginBusy
-                          ? null
-                          : (value) =>
-                              setState(() => rememberLogin = value ?? false),
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: _loginBusy ? null : connect,
-                      icon: const Icon(Icons.login_rounded),
-                      label: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(_loginBusy ? '正在连接…' : '连接 Jellyfin'),
-                      ),
-                    ),
-                    const SizedBox(height: 9),
-                    OutlinedButton.icon(
-                      onPressed: _loginBusy ? null : quickConnect,
-                      icon: const Icon(Icons.phonelink_lock_rounded),
-                      label: const Padding(
-                        padding: EdgeInsets.all(10),
-                        child: Text('快速连接'),
-                      ),
-                    ),
-                    if (_canRetryRestore)
-                      TextButton.icon(
-                        onPressed: _loginBusy ? null : _retryRestore,
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('重试自动登录'),
-                      ),
-                    if (error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 16),
-                        child: Text(
-                          error!,
-                          style: const TextStyle(color: Colors.redAccent),
+                      const SizedBox(height: 35),
+                      TextField(
+                        controller: server,
+                        enabled: !_loginBusy,
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.dns_outlined),
+                          labelText: '服务器地址',
                         ),
                       ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      '密码不会保存；勾选后仅访问令牌写入系统保护的安全存储。',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 12, color: Colors.white38),
-                    ),
-                  ],
+                      const SizedBox(height: 13),
+                      TextField(
+                        controller: username,
+                        enabled: !_loginBusy,
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.person_outline),
+                          labelText: '用户名',
+                        ),
+                      ),
+                      const SizedBox(height: 13),
+                      TextField(
+                        controller: password,
+                        enabled: !_loginBusy,
+                        obscureText: true,
+                        onSubmitted: (_) {
+                          if (!_loginBusy) connect();
+                        },
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.lock_outline),
+                          labelText: '密码',
+                        ),
+                      ),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('记住登录状态（Windows 安全存储）'),
+                        value: rememberLogin,
+                        onChanged: _loginBusy
+                            ? null
+                            : (value) =>
+                                setState(() => rememberLogin = value ?? false),
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: _loginBusy ? null : connect,
+                        icon: const Icon(Icons.login_rounded),
+                        label: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Text(_loginBusy ? '正在连接…' : '连接 Jellyfin'),
+                        ),
+                      ),
+                      const SizedBox(height: 9),
+                      OutlinedButton.icon(
+                        onPressed: _loginBusy ? null : quickConnect,
+                        icon: const Icon(Icons.phonelink_lock_rounded),
+                        label: const Padding(
+                          padding: EdgeInsets.all(10),
+                          child: Text('快速连接'),
+                        ),
+                      ),
+                      if (_servers.servers.isNotEmpty)
+                        TextButton(
+                          onPressed: _loginBusy ? null : _browseServers,
+                          child: const Text('选择已添加的服务器'),
+                        ),
+                      if (_canRetryRestore)
+                        TextButton.icon(
+                          onPressed: _loginBusy ? null : _retryRestore,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('重试自动登录'),
+                        ),
+                      if (error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 16),
+                          child: Text(
+                            error!,
+                            style: TextStyle(
+                                color: Theme.of(context).colorScheme.error),
+                          ),
+                        ),
+                      const SizedBox(height: 16),
+                      Text(
+                        '密码不会保存；勾选后仅访问令牌写入系统保护的安全存储。',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: CinemaGlassPalette.of(context).muted),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -475,99 +502,233 @@ class _LibraryPageState extends State<LibraryPage> {
         ),
       );
 
-  Widget _libraryPage() {
-    final notices = [error, dashboardWarning].nonNulls;
-    return CallbackShortcuts(
-      bindings: {
-        ...desktopSearchShortcuts(_openSearch),
-        const SingleActivator(LogicalKeyboardKey.f5): () {
-          unawaited(_homeRefreshIndicator.currentState?.show());
+  void _selectTab(CinemaTab tab) {
+    if (tab != _tab) {
+      _shellFocus.requestFocus();
+      setState(() => _tab = tab);
+    } else if (tab == CinemaTab.home && _homeScroll.hasClients) {
+      unawaited(_homeScroll.animateTo(0,
+          duration: const Duration(milliseconds: 220), curve: Curves.easeOut));
+    }
+  }
+
+  void _focusSearch() {
+    if (_tab == CinemaTab.search) {
+      _searchFocus.requestFocus();
+      return;
+    }
+    _selectTab(CinemaTab.search);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _tab == CinemaTab.search) _searchFocus.requestFocus();
+    });
+  }
+
+  Widget _libraryPage() => CallbackShortcuts(
+        bindings: {
+          ...desktopSearchShortcuts(_focusSearch),
+          const SingleActivator(LogicalKeyboardKey.f5): () {
+            if (_tab == CinemaTab.home) {
+              unawaited(_homeRefreshIndicator.currentState?.show());
+            }
+          },
         },
-      },
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
-          backgroundColor: CinemaPalette.libraryCanvas,
-          bottomNavigationBar: CinemaDock(
-            key: const ValueKey('desktop-cinema-dock'),
+        child: Focus(
+          autofocus: true,
+          focusNode: _shellFocus,
+          child: CinemaTabShell(
+            key: ObjectKey(api),
             layout: CinemaBrowseLayout.desktop,
-            selected: 0,
-            onHome: () {
-              if (_homeScroll.hasClients) {
-                unawaited(_homeScroll.animateTo(0,
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOut));
-              }
-            },
-            onLibraries: _browseLibraries,
-            onSettings: _openSettings,
-            onSearch: _openSearch,
+            selected: _tab,
+            onSelect: _selectTab,
+            dockKey: const ValueKey('desktop-cinema-dock'),
             homeKey: const ValueKey('library-home'),
             librariesKey: const ValueKey('desktop-library-dock'),
-          ),
-          body: Stack(
-            fit: StackFit.expand,
-            children: [
-              RefreshIndicator(
-                key: _homeRefreshIndicator,
-                edgeOffset: 54,
-                semanticsLabel: '刷新首页',
-                onRefresh: _refreshHome,
-                child: ScreenLibraryView(
-                  libraries: libraries!,
-                  homeCache: _homeCache,
-                  homeScrollController: _homeScroll,
+            page: (_, tab) => switch (tab) {
+              CinemaTab.home => _homePage(),
+              CinemaTab.libraries => _serverLibraryPage(embedded: true),
+              CinemaTab.settings => DesktopSettingsPage(
+                  windows: Platform.isWindows,
+                  onSignOut: signOut,
+                  embedded: true,
+                ),
+              CinemaTab.search => DesktopSearchPage(
                   api: api,
-                  refreshRevision: 0,
-                  resume: resumeItems,
-                  upNext: nextUpItems,
-                  warning: notices.isEmpty ? null : notices.join('\n'),
-                  heroHeaderInset: 62,
                   onOpen: openItem,
-                  onPlay: _playFromWatchShelf,
-                  onNavigate: _openLibraryById,
-                  onBrowseLibraries: _browseLibraries,
+                  onPlay: _playMusic,
+                  embedded: true,
+                  inputFocus: _searchFocus,
                 ),
-              ),
-              Positioned(
-                top: 8,
-                left: 20,
-                right: 20,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: CinemaServerBadge(
-                    name: api.serverName ??
-                        Uri.tryParse(api.baseUrl)?.host ??
-                        'Jellyfin',
-                    onPressed: _openSettings,
-                  ),
-                ),
-              ),
-            ],
+            },
           ),
         ),
+      );
+
+  Widget _homePage() {
+    final notices = [error, dashboardWarning].nonNulls;
+    return CinemaHomeAtmosphere(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          RefreshIndicator(
+            key: _homeRefreshIndicator,
+            edgeOffset: 54,
+            semanticsLabel: '刷新首页',
+            onRefresh: _refreshHome,
+            child: ScreenLibraryView(
+              key: PageStorageKey(api),
+              libraries: libraries!,
+              homeCache: _homeCache,
+              homeScrollController: _homeScroll,
+              api: api,
+              refreshRevision: 0,
+              resume: resumeItems,
+              upNext: nextUpItems,
+              warning: notices.isEmpty ? null : notices.join('\n'),
+              heroHeaderInset: 62,
+              onOpen: openItem,
+              onPlay: _playFromWatchShelf,
+              onNavigate: _openLibraryById,
+            ),
+          ),
+          Positioned(
+            top: 8,
+            left: 20,
+            right: 20,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ServerSwitcher(
+                currentName: api.serverName ??
+                    Uri.tryParse(api.baseUrl)?.host ??
+                    'Jellyfin',
+                activeUrl: _servers.activeUrl,
+                servers: _servers.servers,
+                onSelect: (entry) => unawaited(_changeServer(entry)),
+                onManage: _browseServers,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  void _browseLibraries() {
-    final views = libraries!;
-    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => DesktopMenuPage(
-        title: '媒体库',
-        children: [
-          if (views.isEmpty) const ListTile(title: Text('当前账号没有可浏览的媒体库。')),
-          for (final library in views)
-            ListTile(
-              key: ValueKey('library-${library.id}'),
-              leading: Icon(cinemaLibraryIcon(library)),
-              title: Text(library.name),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => _openLibrary(library),
-            ),
-        ],
-      ),
-    )));
+  Widget _serverLibraryPage({bool embedded = false}) => ServerLibraryPage(
+        servers: _servers.servers,
+        activeUrl: libraries == null ? null : _servers.activeUrl,
+        onAdd: () => unawaited(_changeServer()),
+        onSelect: (entry) => unawaited(_changeServer(entry)),
+        embedded: embedded,
+      );
+
+  void _browseServers() {
+    if (_changingServer || _endingSession) return;
+    if (libraries != null) {
+      _selectTab(CinemaTab.libraries);
+    } else {
+      unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => _serverLibraryPage(),
+      )));
+    }
+  }
+
+  Future<void> _changeServer([SavedSession? entry]) async {
+    if (_loginBusy || restoring) return;
+    if (entry != null &&
+        libraries != null &&
+        entry.serverUrl == _servers.activeUrl) {
+      _selectTab(CinemaTab.home);
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      return;
+    }
+    _changingServer = true;
+    final target = api.newConnection();
+    var adopted = false;
+    try {
+      List<JellyfinLibrary>? views;
+      var remember = entry == null || _servers.isRemembered(entry);
+      if (entry != null) {
+        try {
+          views = await withServerProgress(context, () async {
+            entry.restoreOn(target);
+            return target.fetchLibraries();
+          });
+        } on JellyfinApiException catch (error) {
+          if (!error.isAuthenticationFailure) rethrow;
+          // Reauthenticate only the selected server, leaving the old one live.
+        }
+      }
+      if (!mounted) return;
+      if (views == null) {
+        final result = await showServerLogin(
+          context,
+          api: target,
+          reconnect: entry,
+          offerRemember: true,
+          rememberByDefault: remember,
+          prepare: (address, _) async => target.setServer(address),
+        );
+        if (result == null || !mounted) return;
+        views = result.libraries;
+        remember = result.remember;
+      }
+      if (!context.mounted) return;
+      final warning = await withServerProgress(context, () async {
+        String? warning;
+        try {
+          await _servers.activate(captureServerSession(target),
+              remember: remember);
+        } catch (_) {
+          warning = '已连接，但未能保存服务器登录信息。';
+        }
+        if (mounted) {
+          try {
+            await widget.stopMusic();
+          } catch (_) {
+            // Do not lose a valid login if the player fails to stop cleanly.
+          }
+        }
+        return warning;
+      });
+      if (!mounted) return;
+      final old = api;
+      old.onSessionExpired = null;
+      old.logout();
+      if (!identical(old, _initialApi)) old.dispose();
+      target.onSessionExpired = _onSessionExpired;
+      if (_homeScroll.hasClients) _homeScroll.jumpTo(0);
+      server.text = target.baseUrl;
+      username.text = target.username ?? '';
+      password.clear();
+      setState(() {
+        api = target;
+        _tab = CinemaTab.home;
+        libraries = views;
+        resumeItems = [];
+        nextUpItems = [];
+        _homeRefreshRequest = null;
+        _homeRefreshIndicator = GlobalKey<RefreshIndicatorState>();
+        _homeCache.clear();
+        dashboardWarning = null;
+        error = warning;
+        _canRetryRestore = false;
+      });
+      adopted = true;
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      unawaited(_loadDashboard());
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(serverConnectionError(error))),
+        );
+      }
+    } finally {
+      _changingServer = false;
+      if (!adopted) {
+        target.logout();
+        target.dispose();
+      }
+      if (mounted && api.token == null) _onSessionExpired();
+    }
   }
 
   void _openLibraryById(String id) {
@@ -583,29 +744,20 @@ class _LibraryPageState extends State<LibraryPage> {
         onOpen: openItem,
         onPlay: _playFromWatchShelf,
         playMusic: _playMusic,
-        onSearch: (open) => _openSearch(library: library, onOpen: open),
+        onSearch: (open) => _openScopedSearch(library, open),
       ),
     )));
   }
 
-  void _openSettings() {
-    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => DesktopSettingsPage(
-        windows: Platform.isWindows,
-        onSignOut: signOut,
-      ),
-    )));
-  }
-
-  void _openSearch({
-    JellyfinLibrary? library,
-    ValueChanged<JellyfinItem>? onOpen,
-  }) {
+  void _openScopedSearch(
+    JellyfinLibrary library,
+    ValueChanged<JellyfinItem> onOpen,
+  ) {
     unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => DesktopSearchPage(
         api: api,
         library: library,
-        onOpen: onOpen ?? openItem,
+        onOpen: onOpen,
         onPlay: _playMusic,
       ),
     )));

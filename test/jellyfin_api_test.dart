@@ -14,6 +14,32 @@ void main() {
     api.dispose();
   });
 
+  test('the optional avatar uses the active account without invalidating it',
+      () async {
+    var status = 401;
+    final api = JellyfinApi(client: MockClient((request) async {
+      expect(request.url.path, '/jellyfin/Users/viewer/Images/Primary');
+      expect(request.url.queryParameters, {
+        'maxWidth': '128', 'maxHeight': '128', 'quality': '85',
+      });
+      expect(request.headers['authorization'], contains('Token="session-token"'));
+      return http.Response.bytes([0, 1, 2], status,
+          headers: {'content-type': 'image/png'});
+    }))
+      ..restoreSession(
+        serverUrl: 'https://example.org/jellyfin',
+        savedToken: 'session-token',
+        savedUserId: 'viewer',
+        savedUsername: 'viewer',
+      );
+    addTearDown(api.dispose);
+    api.onSessionExpired = () => fail('Avatar must not end the session');
+    expect(await api.fetchCurrentUserAvatar(), isNull);
+    expect(api.token, 'session-token');
+    status = 200;
+    expect(await api.fetchCurrentUserAvatar(), [0, 1, 2]);
+  });
+
   test('reject invalid scheme and embedded user info', () {
     final api = JellyfinApi(deviceId: 'test-device');
     expect(() => api.setServer('localhost:8096'), throwsFormatException);

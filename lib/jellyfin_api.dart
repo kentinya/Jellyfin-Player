@@ -147,6 +147,7 @@ class JellyfinNoPlaybackPath extends JellyfinPlaybackInfoException {
 
 class JellyfinApi {
   final http.Client _client;
+  final bool _ownsClient;
   final String deviceLabel;
   String _deviceId;
   String get deviceId => _deviceId;
@@ -170,7 +171,17 @@ class JellyfinApi {
   JellyfinApi({http.Client? client, String? deviceId,
     this.deviceLabel = 'Windows Desktop'})
       : _client = client ?? http.Client(),
+        _ownsClient = true,
         _deviceId = deviceId ?? _generateDeviceId();
+
+  JellyfinApi._connection(this._client, this._deviceId, this.deviceLabel,
+      this._ownsClient);
+
+  /// Start a separate session with the same installation identity. Without
+  /// an explicit transport, the calling app must keep the original client alive.
+  JellyfinApi newConnection({http.Client? client}) =>
+      JellyfinApi._connection(client ?? _client, _deviceId, deviceLabel,
+          client != null);
 
   static String _generateDeviceId() {
     final random = Random.secure();
@@ -310,7 +321,8 @@ class JellyfinApi {
 
   /// Restore a previously saved token; caller must verify it by fetching data.
   void restoreSession({required String serverUrl, required String savedToken,
-      required String savedUserId, required String savedUsername}) {
+      required String savedUserId, required String savedUsername,
+      String? savedServerName}) {
     setServer(serverUrl);
     if (savedToken.isEmpty || savedUserId.isEmpty) {
       throw const FormatException('保存的会话信息不完整');
@@ -319,7 +331,7 @@ class JellyfinApi {
     token = savedToken;
     userId = savedUserId;
     username = savedUsername;
-    serverName = Uri.parse(baseUrl).host;
+    serverName = savedServerName ?? Uri.parse(baseUrl).host;
   }
 
   Future<void> login(String user, String password) async {
@@ -866,6 +878,46 @@ class JellyfinApi {
 
   Uri imageUrl(String id, {int width = 450}) => endpoint(
       'Items/$id/Images/Primary', {'maxWidth': '$width', 'quality': '85'});
+
+  /// An optional account image, through the same authenticated transport as
+  /// the rest of the session. Missing avatars must not invalidate a login.
+  Future<Uint8List?> fetchCurrentUserAvatar({Future<void>? abortTrigger}) async {
+    final id = userId;
+    if (id == null || token == null) return null;
+    final epoch = _sessionEpoch;
+    try {
+      final uri = endpoint('Users/$id/Images/Primary', {
+        'maxWidth': '128',
+        'maxHeight': '128',
+        'quality': '85',
+      });
+      final bytes = await _readAvatar(uri, abortTrigger);
+      return epoch == _sessionEpoch ? bytes : null;
+    } catch (_) {
+      return null; // The UI supplies a local fallback.
+    }
+  }
+
+  Future<Uint8List?> _readAvatar(Uri uri, Future<void>? abortTrigger) async {
+    const limit = 1024 * 1024;
+    final request = http.AbortableRequest('GET', uri, abortTrigger: abortTrigger)
+      ..followRedirects = false
+      ..headers.addAll(mediaHeaders);
+    final response = await _client.send(request);
+    if (response.statusCode != 200 ||
+        (response.contentLength ?? 0) > limit ||
+        response.headers['content-type']?.toLowerCase().startsWith('image/') !=
+            true) {
+      response.stream.listen((_) {}).cancel().ignore();
+      return null;
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.stream) {
+      if (bytes.length + chunk.length > limit) return null;
+      bytes.add(chunk);
+    }
+    return bytes.isEmpty ? null : bytes.takeBytes();
+  }
 
   Uri backdropUrl(String id, {int width = 1280}) => endpoint(
       'Items/$id/Images/Backdrop/0', {'maxWidth': '$width', 'quality': '85'});
@@ -1454,7 +1506,9 @@ class JellyfinApi {
     serverName = null;
   }
 
-  void dispose() => _client.close();
+  void dispose() {
+    if (_ownsClient) _client.close();
+  }
 }
 
 class ExternalSubtitle {

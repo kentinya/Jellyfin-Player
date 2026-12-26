@@ -213,6 +213,7 @@ void main() {
         matching: find.text('查看全部'),
       );
       await tester.ensureVisible(movies);
+      await tester.pumpAndSettle();
       await tester.tap(movies);
       expect(tab, 'movies-1');
       await tester.scrollUntilVisible(

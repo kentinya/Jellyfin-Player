@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 
 import 'cinema_browse.dart';
+import 'cinema_glass.dart';
 import 'cinema_palette.dart';
 import 'jellyfin_api.dart';
 import 'home_featured_banner.dart';
@@ -44,7 +45,6 @@ class ScreenLibraryView extends StatefulWidget {
     required this.onPlay,
     required this.onNavigate,
     this.warning,
-    this.onBrowseLibraries,
     this.heroHeaderInset = 0,
   });
 
@@ -59,7 +59,6 @@ class ScreenLibraryView extends StatefulWidget {
   final ValueChanged<JellyfinItem> onOpen, onPlay;
   final ValueChanged<String> onNavigate;
   final String? warning;
-  final VoidCallback? onBrowseLibraries;
   final double heroHeaderInset;
 
   @override
@@ -260,7 +259,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
             _block(
               Text(
                 widget.warning!,
-                style: const TextStyle(color: Colors.amber),
+                style: TextStyle(color: CinemaGlassPalette.of(context).warning),
               ),
             ),
           if (continueWatching.isNotEmpty)
@@ -273,8 +272,6 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
                 layout: CinemaBrowseLayout.desktop,
                 libraries: widget.libraries,
                 onOpen: (library) => widget.onNavigate(library.id),
-                onAll: widget.onBrowseLibraries ??
-                    () => widget.onNavigate(widget.libraries.first.id),
                 artwork: (library, width) => Image.network(
                   widget.api.imageUrl(library.id, width: width).toString(),
                   headers: widget.api.mediaHeaders,
@@ -289,6 +286,9 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
             itemCount: videoLibraries.length,
             itemBuilder: (context, index) =>
                 _recentShelf(videoLibraries[index]),
+          ),
+          SliverToBoxAdapter(
+            child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
           ),
         ] else ...[
           if (_watching case final future?)
@@ -319,7 +319,8 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
             const SliverToBoxAdapter(child: SizedBox(height: 12)),
             if (_catalogCount case final count? when !library.isMovies)
               _block(Text(count,
-                  style: const TextStyle(color: CinemaPalette.muted))),
+                  style:
+                      TextStyle(color: CinemaGlassPalette.of(context).muted))),
           ],
           if (library.isMovies) _block(_movieOptions()),
           ..._catalogSlivers(wide: library.isSeries),
@@ -448,7 +449,7 @@ class _ScreenLibraryViewState extends State<ScreenLibraryView> {
               padding: const EdgeInsets.symmetric(horizontal: 6),
               child: Text(
                 count,
-                style: const TextStyle(color: CinemaPalette.muted),
+                style: TextStyle(color: CinemaGlassPalette.of(context).muted),
               ),
             ),
         ],
@@ -764,7 +765,8 @@ class _ShelfTitle extends StatelessWidget {
             ),
           ),
           if (detail != null)
-            Text(detail!, style: const TextStyle(color: CinemaPalette.muted)),
+            Text(detail!,
+                style: TextStyle(color: CinemaGlassPalette.of(context).muted)),
         ],
       );
 }
@@ -776,10 +778,11 @@ class _Empty extends StatelessWidget {
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(26),
         decoration: BoxDecoration(
-          color: CinemaPalette.panel,
+          color: CinemaGlassPalette.of(context).surface,
           borderRadius: BorderRadius.circular(12),
         ),
-        child: Text(label, style: const TextStyle(color: CinemaPalette.muted)),
+        child: Text(label,
+            style: TextStyle(color: CinemaGlassPalette.of(context).muted)),
       );
 }
 
@@ -899,8 +902,8 @@ class _ShelfTile extends StatelessWidget {
                 details.join(' · '),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: CinemaPalette.muted,
+                style: TextStyle(
+                  color: CinemaGlassPalette.of(context).muted,
                   fontSize: 12,
                 ),
               ),

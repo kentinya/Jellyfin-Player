@@ -3,12 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'cinema_palette.dart';
+import 'cinema_appearance.dart';
+import 'cinema_glass.dart';
 import 'jellyfin_api.dart';
 import 'music_library_view.dart';
-
-const _panel = CinemaPalette.panel;
-const _accent = CinemaPalette.accent;
 
 Map<ShortcutActivator, VoidCallback> desktopSearchShortcuts(
         VoidCallback open) =>
@@ -24,10 +22,14 @@ class DesktopSearchPage extends StatefulWidget {
     required this.onOpen,
     required this.onPlay,
     this.library,
+    this.embedded = false,
+    this.inputFocus,
   });
 
   final JellyfinApi api;
   final JellyfinLibrary? library;
+  final bool embedded;
+  final FocusNode? inputFocus;
   final ValueChanged<JellyfinItem> onOpen;
   final PlayMusic onPlay;
 
@@ -136,120 +138,143 @@ class _DesktopSearchPageState extends State<DesktopSearchPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        backgroundColor: CinemaPalette.libraryCanvas,
-        appBar: AppBar(
-          title: Text(
-              widget.library == null ? '搜索' : '搜索 · ${widget.library!.name}'),
-        ),
-        body: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(28, 12, 28, 12),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 680),
-                  child: TextField(
-                    controller: _input,
-                    autofocus: true,
-                    onChanged: _change,
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search_rounded),
-                      hintText: '搜索',
-                    ),
+  Widget build(BuildContext context) => CinemaThemed(
+        child: Builder(
+            builder: (context) => Scaffold(
+                  appBar: cinemaPageBar(
+                    context,
+                    widget.library == null
+                        ? '搜索'
+                        : '搜索 · ${widget.library!.name}',
+                    embedded: widget.embedded,
                   ),
-                ),
-              ),
-            ),
-            if (_searching) const LinearProgressIndicator(minHeight: 2),
-            Expanded(
-              child: CustomScrollView(
-                controller: _scroll,
-                slivers: [
-                  if (_term.isEmpty)
-                    _block(const Center(child: Text('输入关键词搜索媒体')))
-                  else ...[
-                    if (_error case final error?)
-                      _block(ListTile(
-                        title: Text(error,
-                            style: const TextStyle(color: Colors.orangeAccent)),
-                        trailing: TextButton(
-                          onPressed: () =>
-                              _fetch(_version, first: _offset == 0),
-                          child: const Text('重试'),
+                  body: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(28, 12, 28, 12),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 680),
+                            child: TextField(
+                              controller: _input,
+                              autofocus: !widget.embedded,
+                              focusNode: widget.inputFocus,
+                              onChanged: _change,
+                              decoration: cinemaSearchPill(context, hint: '搜索'),
+                            ),
+                          ),
                         ),
-                      )),
-                    if (_results.isEmpty && !_searching && _error == null)
-                      _block(const Center(child: Text('服务器上没有匹配的媒体'))),
-                    if (_results.isNotEmpty) ...[
-                      _block(Text(
-                        '匹配媒体 · ${_results.length} 项',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      )),
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(28, 0, 28, 16),
-                        sliver: widget.library?.isMusic == true
-                            ? SliverList.builder(
-                                itemCount: _results.length,
-                                itemBuilder: (_, index) {
-                                  final item = _results[index];
-                                  return MusicTrackRow(
-                                    api: widget.api,
-                                    item: item,
-                                    showFileName: true,
-                                    onTap: () => _open(item),
-                                  );
-                                },
-                              )
-                            : SliverLayoutBuilder(
-                                builder: (context, constraints) =>
-                                    SliverGrid.builder(
-                                  gridDelegate:
-                                      SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount:
-                                        (constraints.crossAxisExtent / 168)
-                                            .floor()
-                                            .clamp(1, 9),
-                                    childAspectRatio: .61,
-                                    mainAxisSpacing: 24,
-                                    crossAxisSpacing: 18,
-                                  ),
-                                  itemCount: _results.length,
-                                  itemBuilder: (_, index) {
-                                    final item = _results[index];
-                                    return _MediaTile(
-                                      api: widget.api,
-                                      item: item,
-                                      onTap: () => _open(item),
-                                    );
-                                  },
-                                ),
-                              ),
                       ),
-                      _block(Center(
-                        child: _loadingMore
-                            ? const CircularProgressIndicator()
-                            : TextButton.icon(
-                                onPressed: _hasMore && _error == null
-                                    ? () => _fetch(_version, first: false)
-                                    : null,
-                                icon: const Icon(Icons.expand_more),
-                                label: Text(
-                                  _total == null
-                                      ? '加载更多结果'
-                                      : '已显示 ${_results.length} / $_total · 加载更多',
+                      if (_searching)
+                        const LinearProgressIndicator(minHeight: 2),
+                      Expanded(
+                        child: CustomScrollView(
+                          controller: _scroll,
+                          slivers: [
+                            if (_term.isEmpty)
+                              const SliverFillRemaining(
+                                hasScrollBody: false,
+                                child: SafeArea(
+                                  top: false,
+                                  child: CinemaSearchPrompt('输入关键词搜索媒体'),
                                 ),
+                              )
+                            else ...[
+                              if (_error case final error?)
+                                _block(ListTile(
+                                  title: Text(error,
+                                      style: TextStyle(
+                                          color: CinemaGlassPalette.of(context)
+                                              .warning)),
+                                  trailing: TextButton(
+                                    onPressed: () =>
+                                        _fetch(_version, first: _offset == 0),
+                                    child: const Text('重试'),
+                                  ),
+                                )),
+                              if (_results.isEmpty &&
+                                  !_searching &&
+                                  _error == null)
+                                _block(
+                                    const Center(child: Text('服务器上没有匹配的媒体'))),
+                              if (_results.isNotEmpty) ...[
+                                _block(Text(
+                                  '匹配媒体 · ${_results.length} 项',
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                )),
+                                SliverPadding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(28, 0, 28, 16),
+                                  sliver: widget.library?.isMusic == true
+                                      ? SliverList.builder(
+                                          itemCount: _results.length,
+                                          itemBuilder: (_, index) {
+                                            final item = _results[index];
+                                            return MusicTrackRow(
+                                              api: widget.api,
+                                              item: item,
+                                              showFileName: true,
+                                              onTap: () => _open(item),
+                                            );
+                                          },
+                                        )
+                                      : SliverLayoutBuilder(
+                                          builder: (context, constraints) =>
+                                              SliverGrid.builder(
+                                            gridDelegate:
+                                                SliverGridDelegateWithFixedCrossAxisCount(
+                                              crossAxisCount:
+                                                  (constraints.crossAxisExtent /
+                                                          168)
+                                                      .floor()
+                                                      .clamp(1, 9),
+                                              childAspectRatio: .61,
+                                              mainAxisSpacing: 24,
+                                              crossAxisSpacing: 18,
+                                            ),
+                                            itemCount: _results.length,
+                                            itemBuilder: (_, index) {
+                                              final item = _results[index];
+                                              return _MediaTile(
+                                                api: widget.api,
+                                                item: item,
+                                                onTap: () => _open(item),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                ),
+                                _block(Center(
+                                  child: _loadingMore
+                                      ? const CircularProgressIndicator()
+                                      : TextButton.icon(
+                                          onPressed: _hasMore && _error == null
+                                              ? () =>
+                                                  _fetch(_version, first: false)
+                                              : null,
+                                          icon: const Icon(Icons.expand_more),
+                                          label: Text(
+                                            _total == null
+                                                ? '加载更多结果'
+                                                : '已显示 ${_results.length} / $_total · 加载更多',
+                                          ),
+                                        ),
+                                )),
+                              ],
+                              SliverToBoxAdapter(
+                                child: SizedBox(
+                                    height:
+                                        MediaQuery.paddingOf(context).bottom),
                               ),
-                      )),
+                            ],
+                          ],
+                        ),
+                      ),
                     ],
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
+                  ),
+                )),
       );
 
   Widget _block(Widget child) => SliverPadding(
@@ -296,11 +321,11 @@ class _MediaTileState extends State<_MediaTile> {
                       headers: api.mediaHeaders,
                       fit: BoxFit.cover,
                       errorBuilder: (context, error, stackTrace) => Container(
-                        color: _panel,
+                        color: CinemaGlassPalette.of(context).surface,
                         child: Icon(
                           item.type == 'MusicAlbum' ? Icons.album : Icons.movie,
                           size: 54,
-                          color: Colors.white24,
+                          color: CinemaGlassPalette.of(context).muted,
                         ),
                       ),
                     ),
@@ -309,7 +334,9 @@ class _MediaTileState extends State<_MediaTile> {
                     Positioned.fill(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          border: Border.all(color: _accent, width: 2),
+                          border: Border.all(
+                              color: CinemaGlassPalette.of(context).accent,
+                              width: 2),
                           borderRadius: BorderRadius.circular(12),
                           gradient: const LinearGradient(
                             begin: Alignment.topCenter,
@@ -356,14 +383,17 @@ class _MediaTileState extends State<_MediaTile> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontWeight: FontWeight.w600,
-                color: hovered ? _accent : Colors.white,
+                color: hovered
+                    ? CinemaGlassPalette.of(context).accent
+                    : CinemaGlassPalette.of(context).foreground,
               ),
             ),
             Text(
               item.subtitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white54, fontSize: 12),
+              style: TextStyle(
+                  color: CinemaGlassPalette.of(context).muted, fontSize: 12),
             ),
             if (item.fileName case final fileName? when item.playable)
               Tooltip(
@@ -372,7 +402,9 @@ class _MediaTileState extends State<_MediaTile> {
                   fileName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  style: TextStyle(
+                      color: CinemaGlassPalette.of(context).muted,
+                      fontSize: 11),
                 ),
               ),
           ],

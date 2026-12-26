@@ -1,34 +1,44 @@
 import 'package:flutter/material.dart';
 
-import 'cinema_palette.dart';
+import 'cinema_appearance.dart';
+import 'cinema_glass.dart';
 
-/// A full desktop route for a list of destinations or one settings form.
+/// Readable desktop settings, either as a main tab or a settings subpage.
 class DesktopMenuPage extends StatelessWidget {
   const DesktopMenuPage({
     super.key,
     required this.title,
     required this.children,
+    this.embedded = false,
   });
 
   final String title;
   final List<Widget> children;
+  final bool embedded;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        backgroundColor: CinemaPalette.libraryCanvas,
-        appBar: AppBar(title: Text(title)),
-        body: SafeArea(
-          top: false,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 680),
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: children,
-              ),
-            ),
-          ),
-        ),
+  Widget build(BuildContext context) => CinemaThemed(
+        child: Builder(
+            builder: (context) => Scaffold(
+                  appBar: cinemaPageBar(context, title, embedded: embedded),
+                  body: CinemaGlassCanvas(
+                    child: SafeArea(
+                      top: false,
+                      bottom: false,
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 680),
+                          child: ListView(
+                            primary: embedded ? false : null,
+                            padding: EdgeInsets.fromLTRB(20, 20, 20,
+                                20 + MediaQuery.paddingOf(context).bottom),
+                            children: children,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                )),
       );
 }

@@ -1,0 +1,132 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/jellyfin_api.dart';
+import 'package:jellyfin_universal_player/library_page.dart';
+import 'package:jellyfin_universal_player/session_store.dart';
+
+void main() {
+  testWidgets('desktop adds a server, isolates content and remembers selection',
+      (tester) async {
+    FlutterSecureStorage.setMockInitialValues({
+      'jf_server': 'https://first.test/jf',
+      'jf_user_id': 'first-user',
+      'jf_username': 'First account',
+      'jf_token': 'first-token',
+    });
+    const store = SecureSessionStore();
+    var loginRequests = 0;
+    var musicStops = 0;
+    var firstAvailable = true;
+    final client = MockClient((request) async {
+      final host = request.url.host;
+      final auth = request.headers['authorization'];
+      if (request.url.path.endsWith('/AuthenticateByName')) {
+        loginRequests++;
+        expect(host, 'second.test');
+        expect(auth, isNot(contains('Token=')));
+        return http.Response(
+            jsonEncode({
+              'AccessToken': 'second-token',
+              'User': {'Id': 'second-user'},
+              'ServerName': 'Second server',
+            }),
+            200);
+      }
+      expect(auth, contains('Token="${host.split('.').first}-token"'));
+      if (host == 'first.test' && !firstAvailable)
+        return http.Response('', 403);
+      final isViews = request.url.path.endsWith('/UserViews');
+      return http.Response(
+          jsonEncode({
+            'Items': [
+              if (isViews)
+                {
+                  'Id': 'same-id',
+                  'Name': host == 'first.test' ? 'First films' : 'Second films',
+                  'CollectionType': 'movies',
+                },
+            ],
+            'TotalRecordCount': isViews ? 1 : 0,
+          }),
+          200);
+    });
+    await tester.binding.setSurfaceSize(const Size(1100, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    Future<void> launch() async {
+      await tester.pumpWidget(MaterialApp(
+        home: LibraryPage(
+          api: JellyfinApi(client: client),
+          sessionStore: store,
+          openMediaDetails: (_, __) => const SizedBox.shrink(),
+          openVideo: (_, __) => const SizedBox.shrink(),
+          playMusic: (_, __, ___) {},
+          stopMusic: () async => musicStops++,
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    await launch();
+    expect(find.text('First films'), findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('desktop-library-dock')));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '资源库'), findsOneWidget);
+    expect(find.text('First films'), findsNothing);
+    expect(find.text('当前服务器'), findsOneWidget);
+    await tester.tap(find.byTooltip('添加 Jellyfin 服务器'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'https://second.test/jellyfin/');
+    await tester.enterText(fields.at(1), 'Second account');
+    await tester.enterText(fields.at(2), 'not-saved-password');
+    await tester.tap(find.widgetWithText(FilledButton, '登录'));
+    await tester.pumpAndSettle();
+    expect(find.text('Second server'), findsOneWidget);
+    expect(find.text('Second films'), findsWidgets);
+    expect(find.text('First films'), findsNothing);
+    expect(loginRequests, 1);
+    expect(musicStops, 1);
+
+    await tester.tap(find.byKey(const ValueKey('desktop-library-dock')));
+    await tester.pumpAndSettle();
+    final first =
+        find.byKey(const ValueKey('server-card-https://first.test/jf'));
+    final second =
+        find.byKey(const ValueKey('server-card-https://second.test/jellyfin'));
+    expect(tester.getTopLeft(first).dy, tester.getTopLeft(second).dy);
+    expect(tester.getTopLeft(first).dx, lessThan(tester.getTopLeft(second).dx));
+    firstAvailable = false;
+    await tester.tap(first);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '资源库'), findsOneWidget);
+    expect((await store.load())?.serverUrl, 'https://second.test/jellyfin');
+    expect(musicStops, 1);
+
+    await tester.tap(find.byKey(const ValueKey('library-home')));
+    await tester.pumpAndSettle();
+    firstAvailable = true;
+    await tester.tap(find.byTooltip('切换 Jellyfin 服务器'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('first.test'));
+    await tester.pumpAndSettle();
+    expect(find.text('First films'), findsWidgets);
+    expect(find.text('Second films'), findsNothing);
+    expect(loginRequests, 1);
+    expect(musicStops, 2);
+
+    expect((await store.load())?.serverUrl, 'https://first.test/jf');
+    final written = await store.storage.readAll();
+    expect(written.containsKey('jf_token'), isFalse);
+    expect(written.values.join(), isNot(contains('not-saved-password')));
+    expect((await store.loadServers()).servers, hasLength(2));
+    // Read the saved list in a separate store instance after selection.
+    final restored = await const SecureSessionStore().load();
+    expect(restored?.token, 'first-token');
+  });
+}

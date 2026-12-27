@@ -144,6 +144,52 @@ void main() {
     expect(appearanceOf(dock), Brightness.dark);
   });
 
+  testWidgets('home keeps its tint while new server artwork is decoding',
+      (tester) async {
+    late CinemaHomeTintSink publish;
+    late BuildContext backdropContext;
+    final atmosphere = find.byType(CinemaHomeAtmosphere);
+    Future<void> useServer(String server) => tester.pumpWidget(MaterialApp(
+          home: CinemaHomeAtmosphere(
+            source: server,
+            child: Builder(builder: (context) {
+              backdropContext = context;
+              publish = CinemaHomeAtmosphere.sinkOf(context)!;
+              return const SizedBox.expand();
+            }),
+          ),
+        ));
+    Color? color() => (tester
+            .widget<AnimatedContainer>(find.descendant(
+                of: atmosphere, matching: find.byType(AnimatedContainer)))
+            .decoration as BoxDecoration)
+        .color;
+    Color tint(Color? sample) =>
+        cinemaHomeShade(CinemaGlassPalette.of(backdropContext), sample,
+            highContrast: false);
+    const warm = Color(0xFFB38232);
+    const cool = Color(0xFF1775A1);
+
+    await useServer('first');
+    publish('old artwork', warm, release: false);
+    await tester.pumpAndSettle();
+    expect(color(), tint(warm));
+
+    await useServer('second');
+    publish('old artwork', null, release: true);
+    publish('new artwork', null, release: false);
+    await tester.pump(const Duration(milliseconds: 280));
+    expect(color(), tint(warm));
+    publish('new artwork', cool, release: false);
+    await tester.pumpAndSettle();
+    expect(color(), tint(cool));
+
+    await useServer('no artwork');
+    await tester.pump(const Duration(milliseconds: 710));
+    await tester.pumpAndSettle();
+    expect(color(), tint(null));
+  });
+
   testWidgets('glass keeps the surface but disables blur in high contrast',
       (tester) async {
     Future<void> pump({required bool highContrast}) async {

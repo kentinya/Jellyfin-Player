@@ -25,6 +25,9 @@ bool CheckAnimatedResize(cinema::NativeFullscreen& full, HWND hwnd,
     done = true;
     succeeded = ok;
   });
+  RECT first_frame{};
+  const bool starts_in_place = GetWindowRect(hwnd, &first_frame) &&
+                               EqualRect(&initial, &first_frame);
   const auto until = GetTickCount64() + 3000;
   while (!done && GetTickCount64() < until) {
     MSG message{};
@@ -43,7 +46,8 @@ bool CheckAnimatedResize(cinema::NativeFullscreen& full, HWND hwnd,
   // Ensure the callback cannot outlive the locals if the timer failed.
   if (!done) DestroyWindow(hwnd);
   RECT final_bounds{};
-  return done && succeeded && intermediate && GetWindowRect(hwnd, &final_bounds) &&
+  return starts_in_place && done && succeeded && intermediate &&
+         GetWindowRect(hwnd, &final_bounds) &&
          EqualRect(&final_bounds, &expected) && full.IsFullscreen(hwnd) == target;
 }
 
@@ -106,6 +110,9 @@ int main() {
     if (IsWindow(hwnd)) DestroyWindow(hwnd);
     return 5;
   }
+  ok &= Check(GetWindowLongPtrW(hwnd, GWL_STYLE) == original_style &&
+                  (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0,
+              "animated exit did not restore frame styles and z-order");
   ShowWindow(hwnd, SW_MAXIMIZE);
   ok &= Check(IsZoomed(hwnd) != FALSE, "maximize setup failed");
   ok &= Check(full.SetFullscreen(hwnd, true) && full.IsFullscreen(hwnd),

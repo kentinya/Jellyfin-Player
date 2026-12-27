@@ -126,8 +126,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _engineStartQueued = false;
   bool _returning = false;
   bool _exitCover = false;
-  bool _instantExitCover = false;
-  Completer<void>? _exitCovered;
   VideoPlaybackRoute<dynamic>? _playbackRoute;
   Future<void>? _fullscreenChange;
   int _entryAttempt = 0;
@@ -136,9 +134,14 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   TrickplayPreviewSource? _trickplay;
   List<VideoSegment> _segments = const [];
   Completer<void>? _entryReveal;
-  late final _entryArtwork = NetworkImage(
-    widget.api.backdropUrl(widget.item.seriesId ?? widget.item.id).toString(),
-    headers: widget.api.mediaHeaders,
+  late final _entryArtwork = ResizeImage(
+    NetworkImage(
+      widget.api.backdropUrl(widget.item.seriesId ?? widget.item.id).toString(),
+      headers: widget.api.mediaHeaders,
+    ),
+    // Match the desktop detail banner so a cached decode is reusable.
+    width: 1280,
+    allowUpscaling: false,
   );
   bool rendererStarting = false;
   final subscriptions = <StreamSubscription<dynamic>>[];
@@ -417,10 +420,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (_returning || route?.isCurrent != true || !navigator.canPop()) return;
     final animate = !MediaQuery.disableAnimationsOf(context);
     setState(() => _returning = true);
-    final saved = _engineStarted ? _stopAndSave() : Future<void>.value();
+    final saved = _engineStarted ? _stopAndSave() : null;
     if (_engineStarted) {
       unawaited(player.pause().catchError((Object _) {}));
-      await _coverForReturn();
     }
     try {
       await _fullscreenChange;
@@ -429,44 +431,32 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     // Keep an opaque Flutter frame above the native window until the detail
     // route takes over. _detachVideoHost preserves the desktop flash fix.
     final controller = hdrController;
+    final coverVideo = _engineStarted && !widget.item.isAudio;
+    if (coverVideo) setState(() => _exitCover = true);
     if (controller != null) {
-      await _detachVideoHost(controller);
-      hdrController = null;
-      if (mounted) setState(() => nativeSurface = false);
-      _host.setNativeVideoVisible(false);
+      if (Platform.isWindows) {
+        // Once Flutter is opaque, the native window behind it can detach in
+        // parallel. Keep the controller so dispose waits before freeing mpv.
+        await _detachVideoHost(controller, waitForDetach: false);
+      } else {
+        if (coverVideo) await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        await _detachVideoHost(controller);
+        hdrController = null;
+        if (!mounted) return;
+        if (nativeSurface) setState(() => nativeSurface = false);
+        _host.setNativeVideoVisible(false);
+      }
+    } else if (coverVideo) {
+      await WidgetsBinding.instance.endOfFrame;
     }
+    if (!mounted) return;
     if (cinemaFullscreen.value || cinemaFullscreen.transitioning) {
       await _leaveFullscreen(animate: animate);
     }
-    await saved;
     if (!mounted || !route!.isCurrent) return;
-    _playbackRoute?.allowCoveredReturn();
+    _playbackRoute?.allowCoveredReturn(saved: saved);
     navigator.pop();
-  }
-
-  Future<void> _coverForReturn() async {
-    if (widget.item.isAudio) return;
-    final animate = _entryPictureShown &&
-        !MediaQuery.disableAnimationsOf(context);
-    final covered = animate ? Completer<void>() : null;
-    _exitCovered = covered;
-    setState(() {
-      _exitCover = true;
-      _instantExitCover = !animate;
-    });
-    if (covered != null) {
-      await covered.future.timeout(const Duration(milliseconds: 240),
-        onTimeout: () {
-          if (mounted) setState(() => _instantExitCover = true);
-        });
-      _exitCovered = null;
-    }
-    await WidgetsBinding.instance.endOfFrame;
-  }
-
-  void _onExitCovered() {
-    final covered = _exitCovered;
-    if (covered != null && !covered.isCompleted) covered.complete();
   }
 
   final _toolKeys = {
@@ -689,15 +679,17 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     return false;
   }
 
-  Future<void> _detachVideoHost(HdrVideoController controller) async {
-    if (Platform.isWindows && mounted && nativeSurface) {
+  Future<void> _detachVideoHost(HdrVideoController controller,
+      {bool waitForDetach = true}) async {
+    if (Platform.isWindows && mounted && (nativeSurface || !waitForDetach)) {
       await detachWindowsVideoHost(
         cover: () {
-          setState(() => nativeSurface = false);
+          if (nativeSurface) setState(() => nativeSurface = false);
           _host.setNativeVideoVisible(false);
         },
         afterFrame: () => WidgetsBinding.instance.endOfFrame,
         detach: controller.detach,
+        waitForDetach: waitForDetach,
       );
     } else {
       await controller.detach();
@@ -1067,22 +1059,27 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   @override
   void dispose() {
     disposed = true;
-    _onExitCovered();
     if (_engineStarted) _toneMapping?.stopWatching();
     WidgetsBinding.instance.removeObserver(this);
     cinemaFullscreen.removeListener(_fullscreenChanged);
     if (!_host.isClosing && (cinemaFullscreen.value || cinemaFullscreen.transitioning)) unawaited(_leaveFullscreen());
-    if (_engineStarted) _host.setProgressFlusher(null);
     controlsTimer?.cancel();
     feedbackTimer?.cancel();
     playerFocus.dispose();
     heartbeat?.cancel();
-    if (_engineStarted) unawaited(_stopAndSave());
+    if (_engineStarted) {
+      unawaited(_stopAndSave().whenComplete(
+          () => _host.clearProgressFlusher(_stopAndSave)));
+    }
     for (final subscription in subscriptions) { subscription.cancel(); }
     final controller = hdrController;
     if (nativeSurface) WidgetsBinding.instance.addPostFrameCallback((_) => _host.setNativeVideoVisible(false));
     if (_engineStarted) {
       unawaited(() async {
+        // Paint the revealed route once before releasing engine resources.
+        if (!_host.isClosing && _returning) {
+          await WidgetsBinding.instance.endOfFrame;
+        }
         if (controller != null) await controller.detach();
         await player.dispose();
       }());
@@ -1639,12 +1636,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
             stops: [0, .19, .72, 1])))))),
       if (!widget.item.isAudio)
         Positioned.fill(child: VideoPlaybackArtwork(
-          key: ValueKey(_instantExitCover),
+          key: ValueKey(_exitCover),
           image: _entryArtwork,
           visible: !_entryPictureShown || _exitCover,
-          animate: !_instantExitCover,
+          animate: !_exitCover,
           onRevealed: _onEntryRevealed,
-          onCovered: _onExitCovered,
         )),
       if (controlFeedback != null) Positioned.fill(child: IgnorePointer(child: Center(
         child: _feedbackChip(controlFeedback!)))),

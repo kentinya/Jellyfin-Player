@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_universal_player/cinema_glass.dart';
+import 'package:jellyfin_universal_player/cinema_home_atmosphere.dart';
 import 'package:jellyfin_universal_player/desktop_server_avatar.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/library_page.dart';
@@ -24,6 +26,7 @@ void main() {
     var loginRequests = 0;
     var musicStops = 0;
     final avatars = <String>[];
+    Completer<void>? delayFirstDashboard;
     var firstAvailable = true;
     final client = MockClient((request) async {
       final host = request.url.host;
@@ -58,6 +61,7 @@ void main() {
       final isViews = request.url.path.endsWith('/UserViews');
       final isResume =
           host == 'first.test' && request.url.path.endsWith('/Items/Resume');
+      if (isResume) await delayFirstDashboard?.future;
       return http.Response(
           jsonEncode({
             'Items': [
@@ -177,10 +181,26 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('library-home')));
     await tester.pumpAndSettle();
+    final backdrop = find.byType(CinemaHomeAtmosphere);
+    final originalBackdrop = tester.element(backdrop);
     firstAvailable = true;
+    delayFirstDashboard = Completer<void>();
     await tester.tap(find.byTooltip('切换 Jellyfin 服务器 · Second server'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('first.test'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Second films'), findsWidgets);
+    expect(find.text('First films'), findsNothing);
+    expect(find.byType(Dialog), findsNothing);
+    final blocker = find.byKey(const ValueKey('desktop-server-switch-barrier'));
+    expect(tester.widget<ModalBarrier>(blocker).color, isNull);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    delayFirstDashboard.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(tester.element(backdrop), same(originalBackdrop));
+    expect(find.byTooltip('继续播放 Resume movie'), findsOneWidget);
     await tester.pumpAndSettle();
     expect(find.text('First films'), findsWidgets);
     expect(find.text('Second films'), findsNothing);

@@ -60,6 +60,7 @@ class CinemaTabShell extends StatefulWidget {
     required this.dockKey,
     required this.homeKey,
     required this.librariesKey,
+    this.backgroundColor,
   });
 
   final CinemaBrowseLayout layout;
@@ -67,6 +68,7 @@ class CinemaTabShell extends StatefulWidget {
   final ValueChanged<CinemaTab> onSelect;
   final Widget Function(BuildContext, CinemaTab) page;
   final Key dockKey, homeKey, librariesKey;
+  final Color? backgroundColor;
 
   @override
   State<CinemaTabShell> createState() => _CinemaTabShellState();
@@ -88,6 +90,7 @@ class _CinemaTabShellState extends State<CinemaTabShell> {
         }
       },
       child: Scaffold(
+        backgroundColor: widget.backgroundColor,
         extendBody: true,
         bottomNavigationBar: keyboardVisible
             ? null

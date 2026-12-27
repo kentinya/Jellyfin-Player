@@ -1,9 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 /// Slide a static page over the outgoing page without snapshotting it.
 Future<T?> pushDesktopPage<T>(BuildContext context, WidgetBuilder page,
     {bool mediaDetail = false}) async {
   final reduceMotion = MediaQuery.disableAnimationsOf(context);
+  final navigator = Navigator.of(context);
+  if (mediaDetail) {
+    final route = DesktopDetailRoute<T>(page: page, reduceMotion: reduceMotion);
+    final result = await navigator.push(route);
+    await route.completed;
+    return result;
+  }
   final route = PageRouteBuilder<T>(
     allowSnapshotting: false,
     transitionDuration:
@@ -14,14 +23,6 @@ Future<T?> pushDesktopPage<T>(BuildContext context, WidgetBuilder page,
     transitionsBuilder: (context, animation, _, child) {
       if (reduceMotion) return child;
       final progress = animation.drive(CurveTween(curve: Curves.easeOutCubic));
-      if (mediaDetail) {
-        return AnimatedBuilder(
-          animation: progress,
-          child: RepaintBoundary(child: child),
-          builder: (_, child) =>
-              DesktopSlideReveal(progress: progress.value, child: child!),
-        );
-      }
       return ClipRect(
         child: FadeTransition(
           key: const ValueKey('desktop-page-transition'),
@@ -37,13 +38,51 @@ Future<T?> pushDesktopPage<T>(BuildContext context, WidgetBuilder page,
       );
     },
   );
-  final result = await Navigator.of(context).push<T>(route);
-  if (mediaDetail) await route.completed;
-  return result;
+  return navigator.push(route);
 }
 
-/// Reveal an opaque, independently painted page with a short slide. The edge
-/// travels across the viewport, but the entire artwork/text does not.
+class DesktopDetailRoute<T> extends PageRouteBuilder<T> {
+  DesktopDetailRoute({required WidgetBuilder page, required bool reduceMotion})
+      : super(
+          allowSnapshotting: false,
+          pageBuilder: (context, _, __) => page(context),
+          transitionDuration:
+              reduceMotion ? Duration.zero : const Duration(milliseconds: 210),
+          reverseTransitionDuration:
+              reduceMotion ? Duration.zero : const Duration(milliseconds: 185),
+          transitionsBuilder: (_, animation, __, child) => reduceMotion
+              ? child
+              : AnimatedBuilder(
+                  animation: animation,
+                  child: RepaintBoundary(child: child),
+                  builder: (_, child) => DesktopSlideReveal(
+                    progress: animation.value,
+                    slideKey: const ValueKey('desktop-detail-route-slide'),
+                    child: child!,
+                  ),
+                ),
+        );
+
+  // The public ModalRoute animation reports completed during offstage layout.
+  Future<bool> waitForEntrance() => waitForDesktopRouteEntrance(controller);
+}
+
+Future<bool> waitForDesktopRouteEntrance(Animation<double>? animation) async {
+  if (animation == null || animation.isCompleted) return true;
+  if (animation.status != AnimationStatus.forward) return false;
+  final settled = Completer<bool>();
+  void onStatus(AnimationStatus status) {
+    if (status == AnimationStatus.forward) return;
+    animation.removeStatusListener(onStatus);
+    settled.complete(status == AnimationStatus.completed);
+  }
+
+  animation.addStatusListener(onStatus);
+  return settled.future;
+}
+
+/// Translate one opaque paint layer under a fixed viewport clip. This avoids
+/// a per-frame changing clip, a full-screen opacity layer, or a snapshot.
 class DesktopSlideReveal extends StatelessWidget {
   const DesktopSlideReveal({
     super.key,
@@ -58,28 +97,10 @@ class DesktopSlideReveal extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ClipRect(
-        clipper: _RevealEdge(progress, View.of(context).devicePixelRatio),
         child: FractionalTranslation(
           key: slideKey,
-          translation: Offset((1 - progress) * .09, 0),
+          translation: Offset(1 - Curves.easeInOut.transform(progress), 0),
           child: child,
         ),
       );
-}
-
-class _RevealEdge extends CustomClipper<Rect> {
-  const _RevealEdge(this.progress, this.pixelRatio);
-  final double progress, pixelRatio;
-
-  @override
-  Rect getClip(Size size) {
-    final edge =
-        ((1 - progress) * size.width * pixelRatio).round() / pixelRatio;
-    return Rect.fromLTRB(
-        edge.clamp(0.0, size.width), 0, size.width, size.height);
-  }
-
-  @override
-  bool shouldReclip(_RevealEdge oldClipper) =>
-      oldClipper.progress != progress || oldClipper.pixelRatio != pixelRatio;
 }

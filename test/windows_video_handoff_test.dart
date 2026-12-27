@@ -49,4 +49,25 @@ void main() {
     await handoff;
     expect(steps, ['opaque', 'detach']);
   });
+
+  test('covered Windows return does not wait for native detach', () async {
+    final frame = Completer<void>();
+    final native = Completer<void>();
+    var started = false;
+    final handoff = detachWindowsVideoHost(
+      cover: () {},
+      afterFrame: () => frame.future,
+      detach: () {
+        started = true;
+        return native.future;
+      },
+      waitForDetach: false,
+    );
+    expect(started, isFalse);
+    frame.complete();
+    await handoff;
+    expect(started, isTrue);
+    expect(native.isCompleted, isFalse);
+    native.complete();
+  });
 }

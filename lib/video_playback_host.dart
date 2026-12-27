@@ -20,6 +20,10 @@ class VideoPlaybackHost {
   void setProgressFlusher(Future<void> Function()? flush) =>
       _flushVideoProgress = flush;
 
+  void clearProgressFlusher(Future<void> Function() flush) {
+    if (_flushVideoProgress == flush) _flushVideoProgress = null;
+  }
+
   /// Mark the app as closing before the route starts its final save.
   Future<void> Function()? beginClose() {
     _closing.value = true;

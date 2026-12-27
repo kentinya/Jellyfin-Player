@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_universal_player/cinema_appearance.dart';
 import 'package:jellyfin_universal_player/cinema_glass.dart';
+import 'package:jellyfin_universal_player/desktop_page_route.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/media_detail_page.dart';
 
@@ -54,6 +55,60 @@ Future<void> _mount(WidgetTester tester, JellyfinApi api, JellyfinItem item,
 }
 
 void main() {
+  testWidgets('detail slides in before loading richer content and back out',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 675));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var requests = 0;
+    final api = _api((_) async {
+      requests++;
+      return _json({
+        'Id': 'movie',
+        'Name': 'Test Movie',
+        'Type': 'Movie',
+        'Overview': 'Fetched synopsis',
+      });
+    });
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+      body: Builder(
+          builder: (context) => TextButton(
+                onPressed: () => pushDesktopPage<void>(
+                  context,
+                  (_) => DetailPage(
+                    api: api,
+                    item: _movie,
+                    actions: MediaDetailActions(
+                      videoPage: (_, __) => const SizedBox.shrink(),
+                      playMusic: (_, __, ___) {},
+                    ),
+                  ),
+                  mediaDetail: true,
+                ),
+                child: const Text('查看媒体详情'),
+              )),
+    )));
+    final slide = find.byKey(const ValueKey('desktop-detail-route-slide'));
+    double offset() =>
+        tester.widget<FractionalTranslation>(slide).translation.dx;
+    await tester.tap(find.text('查看媒体详情'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(offset(), inExclusiveRange(0, 1));
+    expect(requests, 0);
+    await tester.pumpAndSettle();
+    expect(find.text('Fetched synopsis'), findsOneWidget);
+    expect(requests, 1);
+
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(offset(), inExclusiveRange(0, 1));
+    expect(find.text('查看媒体详情'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(slide, findsNothing);
+  });
+
   testWidgets(
       'movie opens the injected player and refreshes progress on return',
       (tester) async {
@@ -152,6 +207,11 @@ void main() {
         Brightness.light);
     expect(metadataRequests, 0);
     await tester.tap(find.text('媒体信息'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    final expand = find.byKey(const ValueKey('desktop-media-info-expand'));
+    expect(tester.widget<ScaleTransition>(expand).scale.value,
+        inExclusiveRange(.93, 1));
     await tester.pumpAndSettle();
     expect(metadataRequests, 1);
     expect(tester.widget<AlertDialog>(find.byType(AlertDialog)).backgroundColor,
@@ -165,6 +225,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('ASS · 中文 · 外挂'), findsOneWidget);
     expect(metadataRequests, 1);
+    await tester.tap(find.text('关闭'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.widget<ScaleTransition>(expand).scale.value,
+        inExclusiveRange(.93, 1));
+    await tester.pumpAndSettle();
+    expect(expand, findsNothing);
   });
 
   testWidgets(

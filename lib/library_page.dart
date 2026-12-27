@@ -58,7 +58,7 @@ class _LibraryPageState extends State<LibraryPage>
   late final _initialApi = widget.api ?? JellyfinApi();
   late JellyfinApi api = _initialApi;
   late final _servers = ServerSessions(widget.sessionStore);
-  final _homeCache = ScreenLibraryHomeCache();
+  var _homeCache = ScreenLibraryHomeCache();
   final _homeScroll = DesktopHomeScrollController();
   final _shellFocus = FocusNode();
   final _searchFocus = FocusNode();
@@ -81,6 +81,7 @@ class _LibraryPageState extends State<LibraryPage>
   bool _deviceIdentityReady = false;
   bool _endingSession = false;
   bool _changingServer = false;
+  bool _showSwitchProgress = false;
   bool get _loginBusy => busy || _endingSession || _changingServer;
   final server = TextEditingController(text: 'http://localhost:8096');
   final username = TextEditingController();
@@ -329,14 +330,17 @@ class _LibraryPageState extends State<LibraryPage>
     }
   }
 
-  Future<void> _loadDashboard() async {
+  Future<List<List<JellyfinItem>>> _fetchDashboard(JellyfinApi connection) =>
+      Future.wait([connection.fetchResume(), connection.fetchNextUp()]);
+
+  Future<void> _loadDashboard(
+      [Future<List<List<JellyfinItem>>>? prefetched]) async {
     final connection = api;
     final session = connection.token;
     bool current() =>
         mounted && identical(api, connection) && api.token == session;
     try {
-      final results = await Future.wait(
-          [connection.fetchResume(), connection.fetchNextUp()]);
+      final results = await (prefetched ?? _fetchDashboard(connection));
       if (current()) {
         setState(() {
           resumeItems = results[0];
@@ -518,6 +522,7 @@ class _LibraryPageState extends State<LibraryPage>
       );
 
   void _selectTab(CinemaTab tab) {
+    if (_changingServer) return;
     if (tab != _tab) {
       _shellFocus.requestFocus();
       _animateTab();
@@ -537,6 +542,7 @@ class _LibraryPageState extends State<LibraryPage>
   }
 
   void _focusSearch() {
+    if (_changingServer) return;
     if (_tab == CinemaTab.search) {
       _searchFocus.requestFocus();
       return;
@@ -551,7 +557,7 @@ class _LibraryPageState extends State<LibraryPage>
         bindings: {
           ...desktopSearchShortcuts(_focusSearch),
           const SingleActivator(LogicalKeyboardKey.f5): () {
-            if (_tab == CinemaTab.home) {
+            if (_tab == CinemaTab.home && !_changingServer) {
               unawaited(_homeRefreshIndicator.currentState?.show());
             }
           },
@@ -559,39 +565,61 @@ class _LibraryPageState extends State<LibraryPage>
         child: Focus(
           autofocus: true,
           focusNode: _shellFocus,
-          child: CinemaTabShell(
-            key: ObjectKey(api),
-            layout: CinemaBrowseLayout.desktop,
-            selected: _tab,
-            onSelect: _selectTab,
-            dockKey: const ValueKey('desktop-cinema-dock'),
-            homeKey: const ValueKey('library-home'),
-            librariesKey: const ValueKey('desktop-library-dock'),
-            page: (_, tab) => ClipRect(
-              child: FadeTransition(
-                key: ValueKey('desktop-tab-enter-${tab.name}'),
-                opacity: _tabFade,
-                child: SlideTransition(
-                  position: _tabOffset,
-                  child: switch (tab) {
-                    CinemaTab.home => _homePage(),
-                    CinemaTab.libraries => _serverLibraryPage(embedded: true),
-                    CinemaTab.settings => DesktopSettingsPage(
-                        windows: Platform.isWindows,
-                        onSignOut: signOut,
-                        embedded: true,
-                      ),
-                    CinemaTab.search => DesktopSearchPage(
-                        api: api,
-                        onOpen: openItem,
-                        onPlay: _playMusic,
-                        embedded: true,
-                        inputFocus: _searchFocus,
-                      ),
-                  },
+          child: CinemaHomeAtmosphere(
+            source: api,
+            active: _tab == CinemaTab.home,
+            child: Stack(fit: StackFit.expand, children: [
+              CinemaTabShell(
+                key: ObjectKey(api),
+                layout: CinemaBrowseLayout.desktop,
+                backgroundColor: Colors.transparent,
+                selected: _tab,
+                onSelect: _selectTab,
+                dockKey: const ValueKey('desktop-cinema-dock'),
+                homeKey: const ValueKey('library-home'),
+                librariesKey: const ValueKey('desktop-library-dock'),
+                page: (_, tab) => ClipRect(
+                  child: FadeTransition(
+                    key: ValueKey('desktop-tab-enter-${tab.name}'),
+                    opacity: _tabFade,
+                    child: SlideTransition(
+                      position: _tabOffset,
+                      child: switch (tab) {
+                        CinemaTab.home => _homePage(),
+                        CinemaTab.libraries => _serverLibraryPage(embedded: true),
+                        CinemaTab.settings => DesktopSettingsPage(
+                            windows: Platform.isWindows,
+                            onSignOut: signOut,
+                            embedded: true,
+                          ),
+                        CinemaTab.search => DesktopSearchPage(
+                            api: api,
+                            onOpen: openItem,
+                            onPlay: _playMusic,
+                            embedded: true,
+                            inputFocus: _searchFocus,
+                          ),
+                      },
+                    ),
+                  ),
                 ),
               ),
-            ),
+              if (_changingServer)
+                const ModalBarrier(
+                  key: ValueKey('desktop-server-switch-barrier'),
+                  dismissible: false,
+                ),
+              if (_showSwitchProgress)
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: LinearProgressIndicator(
+                    minHeight: 2,
+                    semanticsLabel: '正在连接 Jellyfin 服务器',
+                  ),
+                ),
+            ]),
           ),
         ),
       );
@@ -600,50 +628,48 @@ class _LibraryPageState extends State<LibraryPage>
     final notices = [error, dashboardWarning].nonNulls;
     final serverName =
         api.serverName ?? Uri.tryParse(api.baseUrl)?.host ?? 'Jellyfin';
-    return CinemaHomeAtmosphere(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          RefreshIndicator(
-            key: _homeRefreshIndicator,
-            edgeOffset: 54,
-            semanticsLabel: '刷新首页',
-            onRefresh: _refreshHome,
-            child: ScreenLibraryView(
-              key: PageStorageKey(api),
-              libraries: libraries!,
-              homeCache: _homeCache,
-              homeScrollController: _homeScroll,
-              api: api,
-              refreshRevision: 0,
-              resume: resumeItems,
-              upNext: nextUpItems,
-              warning: notices.isEmpty ? null : notices.join('\n'),
-              heroHeaderInset: 62,
-              onOpen: openItem,
-              onPlay: _playFromWatchShelf,
-              onNavigate: _openLibraryById,
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        RefreshIndicator(
+          key: _homeRefreshIndicator,
+          edgeOffset: 54,
+          semanticsLabel: '刷新首页',
+          onRefresh: _refreshHome,
+          child: ScreenLibraryView(
+            key: PageStorageKey(api),
+            libraries: libraries!,
+            homeCache: _homeCache,
+            homeScrollController: _homeScroll,
+            api: api,
+            refreshRevision: 0,
+            resume: resumeItems,
+            upNext: nextUpItems,
+            warning: notices.isEmpty ? null : notices.join('\n'),
+            heroHeaderInset: 62,
+            onOpen: openItem,
+            onPlay: _playFromWatchShelf,
+            onNavigate: _openLibraryById,
+          ),
+        ),
+        Positioned(
+          top: 8,
+          left: 20,
+          right: 20,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: ServerSwitcher(
+              currentName: serverName,
+              activeUrl: _servers.activeUrl,
+              servers: _servers.servers,
+              onSelect: (entry) => unawaited(_changeServer(entry)),
+              onManage: _browseServers,
+              avatar: DesktopServerAvatar(key: ObjectKey(api), api: api),
+              tooltip: '切换 Jellyfin 服务器 · $serverName',
             ),
           ),
-          Positioned(
-            top: 8,
-            left: 20,
-            right: 20,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: ServerSwitcher(
-                currentName: serverName,
-                activeUrl: _servers.activeUrl,
-                servers: _servers.servers,
-                onSelect: (entry) => unawaited(_changeServer(entry)),
-                onManage: _browseServers,
-                avatar: DesktopServerAvatar(key: ObjectKey(api), api: api),
-                tooltip: '切换 Jellyfin 服务器 · $serverName',
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -678,18 +704,24 @@ class _LibraryPageState extends State<LibraryPage>
       Navigator.of(context).popUntil((route) => route.isFirst);
       return;
     }
-    _changingServer = true;
+    setState(() => _changingServer = true);
+    Timer? progressDelay;
+    void showProgressIfSlow() {
+      progressDelay = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) setState(() => _showSwitchProgress = true);
+      });
+    }
+
     final target = api.newConnection();
     var adopted = false;
     try {
       List<JellyfinLibrary>? views;
       var remember = entry == null || _servers.isRemembered(entry);
       if (entry != null) {
+        showProgressIfSlow();
         try {
-          views = await withServerProgress(context, () async {
-            entry.restoreOn(target);
-            return target.fetchLibraries();
-          });
+          entry.restoreOn(target);
+          views = await target.fetchLibraries();
         } on JellyfinApiException catch (error) {
           if (!error.isAuthenticationFailure) rethrow;
           // Reauthenticate only the selected server, leaving the old one live.
@@ -697,6 +729,8 @@ class _LibraryPageState extends State<LibraryPage>
       }
       if (!mounted) return;
       if (views == null) {
+        progressDelay?.cancel();
+        if (_showSwitchProgress) setState(() => _showSwitchProgress = false);
         final result = await showServerLogin(
           context,
           api: target,
@@ -708,25 +742,30 @@ class _LibraryPageState extends State<LibraryPage>
         if (result == null || !mounted) return;
         views = result.libraries;
         remember = result.remember;
+        showProgressIfSlow();
       }
-      if (!context.mounted) return;
-      final warning = await withServerProgress(context, () async {
-        String? warning;
-        try {
-          await _servers.activate(captureServerSession(target),
-              remember: remember);
-        } catch (_) {
-          warning = '已连接，但未能保存服务器登录信息。';
-        }
-        if (mounted) {
-          try {
-            await widget.stopMusic();
-          } catch (_) {
-            // Do not lose a valid login if the player fails to stop cleanly.
-          }
-        }
-        return warning;
-      });
+      // Keep the currently displayed page in place while warming the new
+      // home. A slow optional shelf must not hold up the server switch.
+      target.onSessionExpired = () {}; // Invalidate only the candidate.
+      final home = await _prepareServerHome(target, views);
+      if (!mounted) return;
+      if (target.token == null) {
+        throw const JellyfinApiException('认证失败或登录已失效',
+            kind: JellyfinFailureKind.unauthorized);
+      }
+      String? warning;
+      try {
+        await _servers.activate(captureServerSession(target),
+            remember: remember);
+      } catch (_) {
+        warning = '已连接，但未能保存服务器登录信息。';
+      }
+      if (!mounted) return;
+      try {
+        await widget.stopMusic();
+      } catch (_) {
+        // Do not lose a valid login if the player fails to stop cleanly.
+      }
       if (!mounted) return;
       final old = api;
       old.onSessionExpired = null;
@@ -737,23 +776,27 @@ class _LibraryPageState extends State<LibraryPage>
       server.text = target.baseUrl;
       username.text = target.username ?? '';
       password.clear();
-      _animateTab();
+      if (_tab == CinemaTab.home) {
+        _tabEnter.value = 1;
+      } else {
+        _animateTab();
+      }
       setState(() {
         api = target;
         _tab = CinemaTab.home;
         libraries = views;
-        resumeItems = [];
-        nextUpItems = [];
+        resumeItems = home.items?[0] ?? [];
+        nextUpItems = home.items?[1] ?? [];
         _homeRefreshRequest = null;
         _homeRefreshIndicator = GlobalKey<RefreshIndicatorState>();
-        _homeCache.clear();
+        _homeCache = home.cache;
         dashboardWarning = null;
         error = warning;
         _canRetryRestore = false;
       });
       adopted = true;
       Navigator.of(context).popUntil((route) => route.isFirst);
-      unawaited(_loadDashboard());
+      if (home.items == null) unawaited(_loadDashboard(home.dashboard));
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -761,13 +804,41 @@ class _LibraryPageState extends State<LibraryPage>
         );
       }
     } finally {
+      progressDelay?.cancel();
       _changingServer = false;
       if (!adopted) {
         target.logout();
         target.dispose();
       }
-      if (mounted && api.token == null) _onSessionExpired();
+      if (mounted) {
+        setState(() => _showSwitchProgress = false);
+        if (api.token == null) _onSessionExpired();
+      }
     }
+  }
+
+  Future<({
+    ScreenLibraryHomeCache cache,
+    Future<List<List<JellyfinItem>>> dashboard,
+    List<List<JellyfinItem>>? items,
+  })> _prepareServerHome(
+      JellyfinApi connection, List<JellyfinLibrary> views) async {
+    final cache = ScreenLibraryHomeCache();
+    final dashboard = _fetchDashboard(connection);
+    List<List<JellyfinItem>>? items;
+    final pending = [
+      dashboard.then<void>((value) {
+        items = value;
+      }, onError: (Object _) {}),
+      for (final library in views.where((view) => !view.isMusic).take(2))
+        cache
+            .recent(library, () => fetchRecentShelf(connection, library))
+            .then<void>((_) {}, onError: (Object _) {}),
+    ];
+    await Future.wait(pending)
+        .then<void>((_) {})
+        .timeout(const Duration(milliseconds: 700), onTimeout: () {});
+    return (cache: cache, dashboard: dashboard, items: items);
   }
 
   void _openLibraryById(String id) {

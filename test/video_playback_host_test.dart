@@ -42,4 +42,18 @@ void main() {
     expect(steps, ['stop music', 'hide', 'save video', 'destroy']);
     expect(host.beginClose(), isNull);
   });
+
+  test('an old player clearing its completed save keeps the new save attached',
+      () async {
+    final host = VideoPlaybackHost(stopMusic: () async {});
+    addTearDown(host.dispose);
+    Future<void> previous() async => fail('previous player was already saved');
+    var flushed = false;
+    Future<void> next() async => flushed = true;
+    host.setProgressFlusher(previous);
+    host.setProgressFlusher(next);
+    host.clearProgressFlusher(previous);
+    await host.beginClose()!();
+    expect(flushed, isTrue);
+  });
 }

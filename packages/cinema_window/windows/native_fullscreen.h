@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 
 #include <chrono>
 #include <cmath>
@@ -82,12 +83,13 @@ class NativeFullscreen {
         return;
       }
       to = windowed_bounds_;
+      BeginFrameTransition(hwnd);
     }
 
     if (EqualRect(&from, &to) ||
         !SetWindowSubclass(hwnd, &AnimationProc, kTimerId,
                            reinterpret_cast<DWORD_PTR>(this))) {
-      done(target ? CommitEntry(hwnd, to, false) : Restore(hwnd));
+      done(target ? CommitEntry(hwnd, to, false) : Restore(hwnd, true));
       return;
     }
     animation_hwnd_ = hwnd;
@@ -104,8 +106,12 @@ class NativeFullscreen {
   bool SetForeground(HWND hwnd, bool focused) {
     if (!active_) return true;
     if (hwnd != hwnd_ || !IsWindow(hwnd)) return false;
-    return SetWindowPos(hwnd, (focused || was_topmost_) ? HWND_TOPMOST
-                                                       : HWND_NOTOPMOST,
+    const bool topmost = focused || was_topmost_;
+    if (((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) ==
+        topmost) {
+      return true;
+    }
+    return SetWindowPos(hwnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
                         0, 0, 0, 0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
                             SWP_NOOWNERZORDER) != FALSE;
@@ -117,14 +123,35 @@ class NativeFullscreen {
   static constexpr double kDurationMs = 220.0;
   static constexpr UINT kMoveFlags = SWP_NOOWNERZORDER | SWP_NOACTIVATE;
 
+  void BeginFrameTransition(HWND hwnd) {
+    if (transitions_disabled_) return;
+    // This HWND is frameless even in windowed mode. Do not bring back the
+    // system accent outline when restoring its resize styles. Older Windows
+    // versions reject this attribute, leaving their window rendering intact.
+    constexpr COLORREF no_border = DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &no_border,
+                          sizeof(no_border));
+    constexpr BOOL disabled = TRUE;
+    transitions_disabled_ = SUCCEEDED(DwmSetWindowAttribute(
+        hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disabled, sizeof(disabled)));
+  }
+
+  void EndFrameTransition(HWND hwnd) {
+    if (!transitions_disabled_) return;
+    constexpr BOOL disabled = FALSE;
+    DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disabled,
+                          sizeof(disabled));
+    transitions_disabled_ = false;
+  }
+
   bool PrepareEntry(HWND hwnd, RECT* destination, bool keep_bounds) {
+    const auto window_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(MONITORINFO);
     WINDOWPLACEMENT placement{};
     placement.length = sizeof(WINDOWPLACEMENT);
     RECT initial{};
-    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
-                         &monitor) ||
+    if (!GetMonitorInfoW(window_monitor, &monitor) ||
         !GetWindowPlacement(hwnd, &placement) ||
         !GetWindowRect(hwnd, &initial)) {
       return false;
@@ -133,13 +160,36 @@ class NativeFullscreen {
     hwnd_ = hwnd;
     placement_ = placement;
     windowed_bounds_ = initial;
+    windowed_monitor_ = window_monitor;
+    windowed_work_area_ = monitor.rcWork;
     *destination = monitor.rcMonitor;  // Full monitor, not rcWork.
     style_ = GetWindowLongPtrW(hwnd, GWL_STYLE);
     ex_style_ = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     was_topmost_ = (ex_style_ & WS_EX_TOPMOST) != 0;
     active_ = true;  // Retain the snapshot even on a partial failure.
 
-    if (IsZoomed(hwnd) || IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    BeginFrameTransition(hwnd);
+    const bool was_iconic = IsIconic(hwnd);
+    const bool was_zoomed = IsZoomed(hwnd);
+    if (keep_bounds && was_zoomed) {
+      // A normal SW_RESTORE first jumps to the old, smaller restore bounds.
+      // Unmaximize at the current size instead; keep the snapshot intact.
+      auto at_current_size = placement;
+      at_current_size.flags = 0;
+      at_current_size.showCmd = SW_SHOWNOACTIVATE;
+      at_current_size.rcNormalPosition = initial;
+      if ((ex_style_ & WS_EX_TOOLWINDOW) == 0) {
+        OffsetRect(&at_current_size.rcNormalPosition,
+                   monitor.rcMonitor.left - monitor.rcWork.left,
+                   monitor.rcMonitor.top - monitor.rcWork.top);
+      }
+      if (!SetWindowPlacement(hwnd, &at_current_size)) {
+        Restore(hwnd);
+        return false;
+      }
+    } else if (was_zoomed || was_iconic) {
+      ShowWindow(hwnd, SW_RESTORE);
+    }
 
     const DWORD style = static_cast<DWORD>(style_);
     const DWORD ex_style = static_cast<DWORD>(ex_style_);
@@ -149,9 +199,11 @@ class NativeFullscreen {
     const DWORD no_edges =
         ex_style & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE |
                      WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
+    const UINT frame_flags = SWP_FRAMECHANGED | SWP_NOSENDCHANGING |
+        ((was_zoomed || was_iconic) ? 0 : SWP_NOMOVE | SWP_NOSIZE);
     if (!WriteStyle(hwnd, GWL_STYLE, static_cast<LONG_PTR>(borderless)) ||
         !WriteStyle(hwnd, GWL_EXSTYLE, static_cast<LONG_PTR>(no_edges)) ||
-        (keep_bounds && !Move(hwnd, initial, HWND_TOPMOST, SWP_FRAMECHANGED))) {
+        (keep_bounds && !Move(hwnd, initial, HWND_TOPMOST, frame_flags))) {
       Restore(hwnd);
       return false;
     }
@@ -159,9 +211,16 @@ class NativeFullscreen {
   }
 
   bool CommitEntry(HWND hwnd, const RECT& destination, bool recalc_frame = true) {
-    if (Move(hwnd, destination, HWND_TOPMOST,
-             recalc_frame ? SWP_FRAMECHANGED : SWP_NOZORDER) &&
+    RECT current{};
+    const bool placed =
+        (!recalc_frame && GetWindowRect(hwnd, &current) &&
+         EqualRect(&current, &destination)) ||
+        Move(hwnd, destination, HWND_TOPMOST,
+             (recalc_frame ? SWP_FRAMECHANGED : SWP_NOZORDER) |
+                 SWP_NOSENDCHANGING);
+    if (placed &&
         IsFullscreen(hwnd)) {
+      EndFrameTransition(hwnd);
       return true;
     }
     Restore(hwnd);
@@ -186,6 +245,7 @@ class NativeFullscreen {
       self->StopTimer();
       self->active_ = false;
       self->hwnd_ = nullptr;
+      self->transitions_disabled_ = false;
       if (done) done(false);
     }
     return DefSubclassProc(hwnd, message, wp, lp);
@@ -219,7 +279,7 @@ class NativeFullscreen {
     auto done = std::move(completion_);
     StopTimer();
     const bool ok = animation_entering_ ? CommitEntry(hwnd, animation_to_, false)
-                                       : Restore(hwnd);
+                                       : Restore(hwnd, true);
     if (done) done(ok);
   }
 
@@ -236,9 +296,10 @@ class NativeFullscreen {
            GetLastError() == ERROR_SUCCESS;
   }
 
-  bool Restore(HWND hwnd) {
+  bool Restore(HWND hwnd, bool animated = false) {
     if (!active_) return true;
     if (hwnd != hwnd_ || !IsWindow(hwnd)) return false;
+    BeginFrameTransition(hwnd);
     // WINDOWPLACEMENT preserves the normal restore rectangle even for a
     // maximized window, including its monitor/work-area placement.
     const DWORD style = static_cast<DWORD>(style_) &
@@ -246,13 +307,28 @@ class NativeFullscreen {
     const bool style_ok =
         WriteStyle(hwnd, GWL_STYLE, static_cast<LONG_PTR>(style));
     const bool ex_ok = WriteStyle(hwnd, GWL_EXSTYLE, ex_style_);
-    const bool placement_ok = SetWindowPlacement(hwnd, &placement_) != FALSE;
-    const bool frame_ok =
-        SetWindowPos(hwnd, was_topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST,
-                     0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
-                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED) != FALSE;
-    if (!(style_ok && ex_ok && placement_ok && frame_ok)) return false;
+    const auto z_order = was_topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST;
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(MONITORINFO);
+    const auto current_monitor =
+        MonitorFromRect(&windowed_bounds_, MONITOR_DEFAULTTONULL);
+    // Bundle the last resize, windowed frame and z-order into one update.
+    // Maximize/minimize and display changes still need WINDOWPLACEMENT.
+    bool placed = animated && placement_.showCmd == SW_SHOWNORMAL &&
+        current_monitor == windowed_monitor_ &&
+        GetMonitorInfoW(current_monitor, &monitor) &&
+        EqualRect(&monitor.rcWork, &windowed_work_area_) &&
+        Move(hwnd, windowed_bounds_, z_order,
+             SWP_FRAMECHANGED | SWP_NOSENDCHANGING);
+    if (!placed) {
+      const bool placement_ok = SetWindowPlacement(hwnd, &placement_) != FALSE;
+      const bool frame_ok =
+          Move(hwnd, windowed_bounds_, z_order, SWP_NOMOVE | SWP_NOSIZE |
+              SWP_FRAMECHANGED | SWP_NOSENDCHANGING);
+      placed = placement_ok && frame_ok;
+    }
+    EndFrameTransition(hwnd);
+    if (!(style_ok && ex_ok && placed)) return false;
     active_ = false;
     hwnd_ = nullptr;
     return true;
@@ -260,11 +336,13 @@ class NativeFullscreen {
 
   HWND hwnd_ = nullptr;
   WINDOWPLACEMENT placement_{};
-  RECT windowed_bounds_{};
+  HMONITOR windowed_monitor_ = nullptr;
+  RECT windowed_bounds_{}, windowed_work_area_{};
   LONG_PTR style_ = 0;
   LONG_PTR ex_style_ = 0;
   bool active_ = false;
   bool was_topmost_ = false;
+  bool transitions_disabled_ = false;
   HWND animation_hwnd_ = nullptr;
   RECT animation_from_{}, animation_to_{}, last_frame_{};
   Clock::time_point animation_start_{};

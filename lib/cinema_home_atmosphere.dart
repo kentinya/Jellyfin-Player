@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -16,8 +17,15 @@ typedef CinemaHomeTintSink = void Function(Object owner, Color? sample,
 /// Tints just the home backdrop from the currently visible hero. This keeps
 /// scrolling content and image caches independent of the color transition.
 class CinemaHomeAtmosphere extends StatefulWidget {
-  const CinemaHomeAtmosphere({super.key, required this.child});
+  const CinemaHomeAtmosphere({
+    super.key,
+    required this.child,
+    this.source,
+    this.active = true,
+  });
   final Widget child;
+  final Object? source;
+  final bool active;
 
   static CinemaHomeTintSink? sinkOf(BuildContext context) =>
       context.getInheritedWidgetOfExactType<_TintBinding>()?.update;
@@ -29,13 +37,41 @@ class CinemaHomeAtmosphere extends StatefulWidget {
 class _CinemaHomeAtmosphereState extends State<CinemaHomeAtmosphere> {
   Object? _owner;
   Color? _sample;
+  Timer? _sourceHold;
+
+  @override
+  void didUpdateWidget(CinemaHomeAtmosphere oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(widget.source, oldWidget.source)) return;
+    _owner = null;
+    _sourceHold?.cancel();
+    _sourceHold = null;
+    if (_sample == null) return;
+    // Bridge an artwork decode on the new server without pulsing through the
+    // default canvas. If the new home has no artwork, ease back to the theme.
+    _sourceHold = Timer(const Duration(milliseconds: 700), () {
+      _sourceHold = null;
+      setState(() => _sample = null);
+    });
+  }
 
   void _update(Object owner, Color? sample, {required bool release}) {
     if (!mounted || (release && _owner != owner)) return;
     _owner = release ? null : owner;
     final shade = release ? null : sample;
+    if (_sourceHold != null) {
+      if (shade == null) return;
+      _sourceHold?.cancel();
+      _sourceHold = null;
+    }
     if (_sample == shade) return;
     setState(() => _sample = shade);
+  }
+
+  @override
+  void dispose() {
+    _sourceHold?.cancel();
+    super.dispose();
   }
 
   @override
@@ -44,7 +80,8 @@ class _CinemaHomeAtmosphereState extends State<CinemaHomeAtmosphere> {
             ? Duration.zero
             : const Duration(milliseconds: 250),
         curve: Curves.easeOut,
-        color: cinemaHomeShade(CinemaGlassPalette.of(context), _sample,
+        color: cinemaHomeShade(
+            CinemaGlassPalette.of(context), widget.active ? _sample : null,
             highContrast: MediaQuery.highContrastOf(context)),
         child: Material(
           type: MaterialType.transparency,

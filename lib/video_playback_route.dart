@@ -1,5 +1,3 @@
-import 'dart:async';
-
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'desktop_page_route.dart';
@@ -13,11 +11,13 @@ Future<T?> pushVideoPlayback<T>(
   final result = await Navigator.of(context).push(route);
   // Don't reload the home shelf or media details under the sliding page.
   await route.completed;
+  // Network reporting may still be running, but must not delay the slide.
+  await route._returnSave;
   return result;
 }
 
-/// Slide only the covered route. Never slide or snapshot an attached native
-/// video surface: it attaches after entrance and detaches before return.
+/// Slide only the covered route. The live native surface attaches after
+/// entrance and is hidden behind the opaque Flutter frame before returning.
 class VideoPlaybackRoute<T> extends PageRouteBuilder<T> {
   VideoPlaybackRoute(
       {required WidgetBuilder builder, bool reduceMotion = false})
@@ -31,26 +31,14 @@ class VideoPlaybackRoute<T> extends PageRouteBuilder<T> {
         );
 
   bool _coveredReturn = false;
+  Future<void>? _returnSave;
 
-  void allowCoveredReturn() => _coveredReturn = true;
-
-  Future<bool> waitForEntrance() async {
-    // ModalRoute's public animation temporarily reports complete while the
-    // first (offstage) layout runs. Wait on the actual route controller.
-    final entrance = controller;
-    if (entrance == null || entrance.isCompleted) return true;
-    if (entrance.status != AnimationStatus.forward) return false;
-    final finished = Completer<bool>();
-    void onStatus(AnimationStatus status) {
-      if (status != AnimationStatus.forward) {
-        finished.complete(status == AnimationStatus.completed);
-        entrance.removeStatusListener(onStatus);
-      }
-    }
-
-    entrance.addStatusListener(onStatus);
-    return finished.future;
+  void allowCoveredReturn({Future<void>? saved}) {
+    _returnSave = saved;
+    _coveredReturn = true;
   }
+
+  Future<bool> waitForEntrance() => waitForDesktopRouteEntrance(controller);
 
   @override
   Widget buildTransitions(BuildContext context, Animation<double> animation,
@@ -62,8 +50,7 @@ class VideoPlaybackRoute<T> extends PageRouteBuilder<T> {
           final slide =
               animation.status == AnimationStatus.forward || _coveredReturn;
           return DesktopSlideReveal(
-            progress:
-                slide ? Curves.easeOutCubic.transform(animation.value) : 1,
+            progress: slide ? animation.value : 1,
             slideKey: const ValueKey('video-route-slide'),
             child: child!,
           );

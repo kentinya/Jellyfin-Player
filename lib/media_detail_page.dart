@@ -118,7 +118,21 @@ class DetailPage extends StatefulWidget {
 }
 
 class _DetailPageState extends State<DetailPage> {
-  late Future<JellyfinItem> detail = widget.api.fetchDetail(widget.item.id);
+  late Future<JellyfinItem> detail = _loadInitialDetail();
+
+  Future<JellyfinItem> _loadInitialDetail() async {
+    final route = ModalRoute.of(context);
+    // The summary and artwork are already on screen. Avoid relayout from a
+    // fast network response in the middle of the slide.
+    if (route is DesktopDetailRoute<dynamic>) {
+      if (!await route.waitForEntrance() || !mounted) return widget.item;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || route.animation?.status == AnimationStatus.reverse) {
+        return widget.item;
+      }
+    }
+    return widget.api.fetchDetail(widget.item.id);
+  }
 
   Future<void> _play(JellyfinItem item) async {
     await pushVideoPlayback<void>(
@@ -163,6 +177,7 @@ class _DetailPageState extends State<DetailPage> {
                 errorBuilder: (context, error, stack) => Image.network(
                     widget.api.imageUrl(item.id, width: 960).toString(),
                     headers: widget.api.mediaHeaders,
+                    cacheWidth: 960,
                     fit: BoxFit.cover,
                     errorBuilder: (context, error, stack) =>
                         ColoredBox(color: palette.surface))),
@@ -197,6 +212,7 @@ class _DetailPageState extends State<DetailPage> {
                                   .imageUrl(item.id, width: 600)
                                   .toString(),
                               headers: widget.api.mediaHeaders,
+                              cacheWidth: episode ? 472 : 280,
                               fit: BoxFit.cover,
                               errorBuilder: (context, error, stack) =>
                                   ColoredBox(
@@ -353,10 +369,10 @@ class _DetailPageState extends State<DetailPage> {
             TextButton.icon(
               label: const Text('媒体信息'),
               icon: const Icon(Icons.info_outline),
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (_) =>
-                    DesktopMediaInfoDialog(api: widget.api, item: widget.item),
+              onPressed: () => showDesktopMediaInfo(
+                context,
+                api: widget.api,
+                item: widget.item,
               ),
             ),
           const SizedBox(width: 12),

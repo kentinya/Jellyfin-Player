@@ -1,7 +1,9 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/video_first_picture.dart';
 import 'package:jellyfin_universal_player/video_playback_loading.dart';
@@ -15,25 +17,30 @@ void main() {
     const player = Key('video-surface');
     const details = Key('details');
     bool? entered;
+    final saved = Completer<void>();
+    var returned = false;
     await tester.pumpWidget(_screen(Builder(builder: (context) {
       return Center(
         key: details,
         child: TextButton(
-          onPressed: () => pushVideoPlayback<void>(context, (playerContext) {
-            final route = ModalRoute.of(playerContext)! as VideoPlaybackRoute;
-            route.waitForEntrance().then((value) => entered = value);
-            return Scaffold(
-              key: player,
-              backgroundColor: Colors.black,
-              body: TextButton(
-                onPressed: () {
-                  route.allowCoveredReturn();
-                  Navigator.of(playerContext).pop();
-                },
-                child: const Text('返回详情'),
-              ),
-            );
-          }),
+          onPressed: () async {
+            await pushVideoPlayback<void>(context, (playerContext) {
+              final route = ModalRoute.of(playerContext)! as VideoPlaybackRoute;
+              route.waitForEntrance().then((value) => entered = value);
+              return Scaffold(
+                key: player,
+                backgroundColor: Colors.black,
+                body: TextButton(
+                  onPressed: () {
+                    route.allowCoveredReturn(saved: saved.future);
+                    Navigator.of(playerContext).pop();
+                  },
+                  child: const Text('返回详情'),
+                ),
+              );
+            });
+            returned = true;
+          },
           child: const Text('播放'),
         ),
       );
@@ -62,6 +69,10 @@ void main() {
     expect(tester.getSize(find.byKey(player)), detailsSize);
     await tester.pumpAndSettle();
     expect(find.byKey(player), findsNothing);
+    expect(returned, isFalse);
+    saved.complete();
+    await tester.pump();
+    expect(returned, isTrue);
   });
 
   testWidgets('reduced motion opens immediately without sliding',

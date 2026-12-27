@@ -7,6 +7,35 @@ import 'cinema_glass.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
 
+Future<void> showDesktopMediaInfo(
+  BuildContext context, {
+  required JellyfinApi api,
+  required JellyfinItem item,
+}) {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final themes = InheritedTheme.capture(from: context, to: navigator.context);
+  final reduceMotion = MediaQuery.disableAnimationsOf(context);
+  return navigator.push(RawDialogRoute<void>(
+    barrierColor: Colors.black54,
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+    transitionDuration:
+        reduceMotion ? Duration.zero : const Duration(milliseconds: 190),
+    pageBuilder: (_, __, ___) => themes.wrap(SafeArea(
+      child: DesktopMediaInfoDialog(api: api, item: item),
+    )),
+    transitionBuilder: (_, animation, __, child) => reduceMotion
+        ? child
+        : ScaleTransition(
+            key: const ValueKey('desktop-media-info-expand'),
+            scale: animation.drive(Tween(begin: .93, end: 1.0)
+                .chain(CurveTween(curve: Curves.easeInOut))),
+            child: RepaintBoundary(child: child),
+          ),
+  ));
+}
+
 class DesktopMediaInfoDialog extends StatefulWidget {
   const DesktopMediaInfoDialog(
       {super.key, required this.api, required this.item});

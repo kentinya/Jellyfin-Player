@@ -229,7 +229,7 @@ packages:
       path: ".."
       relative: true
     source: path
-    version: "1.1.11+31"
+    version: "1.1.21+40"
   jni:
     dependency: transitive
     description:

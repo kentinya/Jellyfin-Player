@@ -8,18 +8,19 @@ HWND video_window = nullptr;
 int resize_messages = 0;
 bool nested_resize = false;
 bool mismatched_surfaces = false;
+bool erased_video = false;
 bool probing = false;
 constexpr UINT_PTR kFullscreenTimer = 0x4A4646;
 
 LRESULT CALLBACK FramelessProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   // Model the existing window_manager frameless client area without using its
   // defective fullscreen state machine. Production keeps that flag unchanged.
-  if (msg == WM_NCCALCSIZE && wp) return 0;
+  if (msg == WM_NCCALCSIZE) return 0;
   if (msg == WM_SIZE && probing) {
     ++resize_messages;
     if (video_window &&
         SendMessageW(video_window, WM_ERASEBKGND, 0, 0) != 1) {
-      mismatched_surfaces = true;
+      erased_video = true;
     }
     // Model Flutter pumping messages from inside a platform resize.
     const int before = resize_messages;
@@ -43,6 +44,7 @@ bool CheckAnimatedResize(cinema::NativeFullscreen& full, HWND hwnd,
   bool done = false, succeeded = false, intermediate = false;
   bool style_changed = false, cloaked = false;
   resize_messages = 0;
+  mismatched_surfaces = erased_video = false;
   probing = true;
   full.AnimateFullscreen(hwnd, target, [&](bool ok) {
     done = true;
@@ -67,6 +69,12 @@ bool CheckAnimatedResize(cinema::NativeFullscreen& full, HWND hwnd,
         if (!GetWindowRect(hwnd, &current) ||
             !GetWindowRect(video_window, &video) ||
             !EqualRect(&current, &video)) {
+          if (!mismatched_surfaces) {
+            std::cerr << "HDR bounds differ: window " << current.left << ','
+                      << current.top << ',' << current.right << ',' << current.bottom
+                      << ", host " << video.left << ',' << video.top << ','
+                      << video.right << ',' << video.bottom << std::endl;
+          }
           mismatched_surfaces = true;
         }
       }
@@ -88,7 +96,8 @@ bool CheckAnimatedResize(cinema::NativeFullscreen& full, HWND hwnd,
                "animation skipped the real intermediate bounds") &&
          Check(!cloaked && !style_changed, "live frame was hidden or rebuilt") &&
          Check(!nested_resize, "resize reentered on a nested timer message") &&
-         Check(!mismatched_surfaces, "HDR host was out of sync or erased") &&
+         Check(!mismatched_surfaces, "HDR host was out of sync") &&
+         Check(!erased_video, "HDR background erase was not intercepted") &&
          done && succeeded && GetWindowRect(hwnd, &final_bounds) &&
          EqualRect(&final_bounds, &expected) && full.IsFullscreen(hwnd) == target;
 }
@@ -173,8 +182,10 @@ int main() {
       original.right - original.left, original.bottom - original.top,
       nullptr, nullptr, instance, nullptr);
   if (!video_window ||
-      !SetWindowPos(video_window, hwnd, 0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) ||
+      !SetWindowPos(video_window, hwnd, original.left, original.top,
+                    original.right - original.left,
+                    original.bottom - original.top,
+                    SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_SHOWWINDOW) ||
       GetWindow(hwnd, GW_HWNDNEXT) != video_window) {
     return 6;
   }

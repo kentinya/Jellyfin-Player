@@ -88,6 +88,7 @@ class NativeFullscreen {
     animation_entering_ = target;
     animation_start_ = Clock::now();
     completion_ = std::move(done);
+    ProtectVideo(VideoHostBehind(hwnd));
     ScheduleTick();
   }
 
@@ -121,14 +122,10 @@ class NativeFullscreen {
     if (!host || !IsWindowVisible(host)) return nullptr;
     DWORD process = 0;
     wchar_t name[48]{};
-    RECT outer{}, client{}, actual{};
     if (GetWindowThreadProcessId(host, &process) != GetCurrentThreadId() ||
         process != GetCurrentProcessId() ||
         !GetClassNameW(host, name, 48) ||
-        std::wcscmp(name, L"MEDIA_KIT_HDR_HOST_WINDOW") != 0 ||
-        !GetWindowRect(owner, &outer) || !ClientBounds(owner, &client) ||
-        !EqualRect(&outer, &client) || !GetWindowRect(host, &actual) ||
-        !EqualRect(&actual, &client)) {
+        std::wcscmp(name, L"MEDIA_KIT_HDR_HOST_WINDOW") != 0) {
       return nullptr;
     }
     return host;
@@ -167,7 +164,11 @@ class NativeFullscreen {
   }
 
   bool Move(HWND hwnd, const RECT& rect, HWND after, UINT flags) {
-    const HWND video = VideoHostBehind(hwnd);
+    // The verified host can briefly leave the adjacent z-order position as
+    // the owner switches topmost bands. Keep it paired for this animation;
+    // VideoProc clears the stored HWND if that host is destroyed.
+    const HWND video = video_hwnd_ && IsWindowVisible(video_hwnd_)
+                           ? video_hwnd_ : VideoHostBehind(hwnd);
     if (video) {
       if (completion_) ProtectVideo(video);
       // Resize the same two live surfaces in one window-position transaction.
@@ -176,6 +177,10 @@ class NativeFullscreen {
       if (batch) batch = DeferBounds(batch, video, nullptr, rect, SWP_NOZORDER);
       if (batch) batch = DeferBounds(batch, hwnd, after, rect, flags);
       if (batch && EndDeferWindowPos(batch)) return true;
+      // Preserve pairing even if the system rejects the batch. The media
+      // plugin also resyncs its own window when the owner receives WM_SIZE.
+      SetWindowPos(video, nullptr, rect.left, rect.top, rect.right - rect.left,
+                   rect.bottom - rect.top, kMoveFlags | SWP_NOZORDER);
     }
     return SetWindowPos(hwnd, after, rect.left, rect.top,
                         rect.right - rect.left, rect.bottom - rect.top,

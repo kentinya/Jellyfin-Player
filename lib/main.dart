@@ -16,6 +16,7 @@ import 'window_close_options.dart';
 import 'jellyfin_api.dart';
 import 'app_version.dart';
 import 'fullscreen_controller.dart';
+import 'desktop_window_frame.dart';
 import 'video_playback_host.dart';
 import 'playback_preferences.dart';
 import 'video_playback_page.dart';
@@ -32,6 +33,7 @@ Future<void> main() async {
   await windowManager.ensureInitialized();
   await windowManager.setMinimumSize(const Size(860, 560));
   await windowManager.setAsFrameless();
+  if (Platform.isWindows) await CinemaWindow.configureFramelessBorder();
   await windowManager.setTitle('Jellyfin Cinema');
   await windowManager.setPreventClose(true);
   runApp(const JellyfinCinemaApp());
@@ -87,6 +89,8 @@ class JellyfinCinemaApp extends StatelessWidget {
           home: LibraryPage(
             openMediaDetails: (api, item) =>
                 DetailPage(api: api, item: item, actions: _detailActions),
+            openHomeDetails: (api, item) => DetailPage.forPlaybackItem(
+                api: api, item: item, actions: _detailActions),
             openVideo: _videoPage,
             playMusic: _startMusic,
             stopMusic: () => audioSession.stop(),
@@ -114,8 +118,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     super.initState();
     windowManager.addListener(this);
     if (Platform.isWindows) CinemaWindow.onTrayExit(_close);
-    cinemaFullscreen.addListener(_fullscreenChanged);
-    _videoHost.nativeVideoVisible.addListener(_fullscreenChanged);
+    _videoHost.nativeVideoVisible.addListener(_shellChanged);
     unawaited(_syncWindow());
   }
 
@@ -129,7 +132,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     catch (e) { debugPrint('Window focus sync failed: $e'); }
   }
 
-  void _fullscreenChanged() { if (mounted) setState(() {}); }
+  void _shellChanged() { if (mounted) setState(() {}); }
 
   Future<void> _close() async {
     if (closing) return;
@@ -195,8 +198,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   void dispose() {
     windowManager.removeListener(this);
     if (Platform.isWindows) CinemaWindow.onTrayExit(null);
-    cinemaFullscreen.removeListener(_fullscreenChanged);
-    _videoHost.nativeVideoVisible.removeListener(_fullscreenChanged);
+    _videoHost.nativeVideoVisible.removeListener(_shellChanged);
     super.dispose();
   }
 
@@ -204,33 +206,34 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   Widget build(BuildContext context) {
     final palette = CinemaAppearanceScope.of(context).palette;
     final nativeVideo = _videoHost.nativeVideoVisible.value;
+    final windows = Platform.isWindows;
     return Material(
       type: nativeVideo ? MaterialType.transparency : MaterialType.canvas,
       color: nativeVideo ? Colors.transparent : palette.canvas,
-      child: Column(children: [
-        if (!fullscreen)
-          SizedBox(
-            height: desktopWindowCaptionHeight,
-            child: WindowCaption(
-              backgroundColor: palette.canvas,
-              brightness: palette.brightness,
-              title: Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(Icons.play_circle_outline_rounded,
-                    color: palette.accent, size: 18),
-                const SizedBox(width: 9),
-                Text('Jellyfin Cinema · $appVersion',
-                    style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: palette.muted)),
-              ]),
-            ),
-          ),
-        Expanded(child: widget.child),
-        if (!fullscreen)
-          MusicPlayerBar(
-              audio: audioSession, navigatorKey: _cinemaNavigatorKey),
-      ]),
+      child: DesktopWindowFrame(
+        chrome: cinemaFullscreen.windowChrome,
+        caption: windows
+            ? null
+            : WindowCaption(
+                backgroundColor: palette.canvas,
+                brightness: palette.brightness,
+                title: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.play_circle_outline_rounded,
+                      color: palette.accent, size: 18),
+                  const SizedBox(width: 9),
+                  Text('Jellyfin Cinema · $appVersion',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: palette.muted)),
+                ]),
+              ),
+        windowDragRegion:
+            windows ? const DragToMoveArea(child: SizedBox.expand()) : null,
+        footer: MusicPlayerBar(
+            audio: audioSession, navigatorKey: _cinemaNavigatorKey),
+        child: widget.child,
+      ),
     );
   }
 }

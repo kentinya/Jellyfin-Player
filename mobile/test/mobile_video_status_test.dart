@@ -9,6 +9,7 @@ void main() {
     bool loading = true,
     bool recovering = true,
     bool reconnecting = true,
+    bool switchingEpisode = false,
     String? error,
   }) =>
       tester.pumpWidget(
@@ -20,6 +21,7 @@ void main() {
               hasSource: true,
               recovering: recovering,
               reconnecting: reconnecting,
+              switchingEpisode: switchingEpisode,
               connectionTakingLong: false,
             ),
           ),
@@ -60,13 +62,7 @@ void main() {
           home: Scaffold(
             backgroundColor: Colors.black,
             body: Stack(fit: StackFit.expand, children: [
-              if (starting)
-                const MobileStartupBackdrop(
-                  artwork: ColoredBox(
-                    key: ValueKey('cover-pixels'),
-                    color: Colors.deepPurple,
-                  ),
-                ),
+              if (starting) const MobileStartupBackdrop(),
               if (starting || reconnecting)
                 MobileVideoStatus(
                   onStartupBackdrop: starting,
@@ -93,7 +89,11 @@ void main() {
       await t.pumpWidget(screen(starting: true));
       final cover = find.byType(MobileStartupBackdrop);
       expect(t.getSize(cover), size);
-      expect(find.byType(ImageFiltered), findsOneWidget);
+      expect(find.byType(ImageFiltered), findsNothing);
+      expect(find.byType(Image), findsNothing);
+      final backing =
+          find.descendant(of: cover, matching: find.byType(ColoredBox));
+      expect(t.widget<ColoredBox>(backing).color, Colors.black);
       expect(find.text('正在加载视频…'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       await t.tap(find.byTooltip('返回'));
@@ -108,5 +108,12 @@ void main() {
     await render(t, loading: false, recovering: false, reconnecting: false);
     expect(find.byType(Text), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('episode handoff displays a single loading message', (t) async {
+    await render(t,
+        recovering: false, reconnecting: false, switchingEpisode: true);
+    expect(find.text('正在切换剧集…'), findsOneWidget);
+    expect(find.text('正在加载视频…'), findsNothing);
   });
 }

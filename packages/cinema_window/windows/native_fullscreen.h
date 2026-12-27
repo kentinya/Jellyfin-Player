@@ -5,11 +5,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 
-#include <chrono>
-#include <cmath>
 #include <cwchar>
-#include <functional>
-#include <utility>
 
 namespace cinema {
 
@@ -17,12 +13,36 @@ namespace cinema {
 // Keep the original frame and live render surfaces; resize only their bounds.
 class NativeFullscreen {
  public:
-  using Completion = std::function<void(bool)>;
-
   NativeFullscreen() = default;
   NativeFullscreen(const NativeFullscreen&) = delete;
   NativeFullscreen& operator=(const NativeFullscreen&) = delete;
   ~NativeFullscreen() { Detach(); }
+
+  static void ConfigureFramelessBorder(HWND hwnd) {
+    // Keep WS_THICKFRAME for native resize hit testing, maximize and snap,
+    // but remove the caption/border styles and the separate DWM outline,
+    // rounded corners and shadow. Do this once, not during fullscreen.
+    const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    const auto ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_CAPTION);
+    // Win32 can derive WS_EX_WINDOWEDGE from WS_THICKFRAME. Keep native
+    // resizing and suppress the visible non-client frame via DWM below.
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE,
+                      ex_style & ~(WS_EX_CLIENTEDGE | WS_EX_STATICEDGE |
+                                   WS_EX_DLGMODALFRAME));
+    constexpr DWMNCRENDERINGPOLICY no_frame = DWMNCRP_DISABLED;
+    DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &no_frame,
+                          sizeof(no_frame));
+    constexpr COLORREF no_border = DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &no_border,
+                          sizeof(no_border));
+    constexpr DWM_WINDOW_CORNER_PREFERENCE square = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &square,
+                          sizeof(square));
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                     SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+  }
 
   bool IsFullscreen(HWND hwnd) const {
     if (hwnd != hwnd_ || !IsWindow(hwnd) || IsZoomed(hwnd) || IsIconic(hwnd)) {
@@ -39,57 +59,22 @@ class NativeFullscreen {
   }
 
   bool SetFullscreen(HWND hwnd, bool target) {
-    if (!IsWindow(hwnd) || completion_) return false;
-    if (!target) return hwnd_ ? Restore(hwnd) : true;
-    if (hwnd_) return IsFullscreen(hwnd);
-    RECT destination{};
-    return PrepareEntry(hwnd, &destination) && CommitEntry(hwnd, destination);
-  }
+    if (!IsWindow(hwnd) || positioning_) return false;
+    if (target && hwnd_) return IsFullscreen(hwnd);
+    if (!target && !hwnd_) return true;
 
-  void AnimateFullscreen(HWND hwnd, bool target, Completion done) {
-    if (!IsWindow(hwnd) || completion_) {
-      done(false);
-      return;
-    }
-    if (target == (hwnd_ != nullptr) || IsIconic(hwnd) || !IsWindowVisible(hwnd)) {
-      done(SetFullscreen(hwnd, target));
-      return;
-    }
-
-    RECT from{}, to{};
-    if (target) {
-      if (!PrepareEntry(hwnd, &to)) {
-        done(false);
-        return;
-      }
-    } else {
-      if (hwnd != hwnd_) {
-        done(false);
-        return;
-      }
-      if (!CanRestoreInPlace()) {
-        done(Restore(hwnd));
-        return;
-      }
-      // A normal window restores its exact outer rectangle. For a maximized
-      // window, resize to its visible client before restoring invisible
-      // maximize margins via WINDOWPLACEMENT.
-      to = placement_.showCmd == SW_SHOWNORMAL ? windowed_outer_
-                                               : windowed_client_;
-      SuppressSystemTransition(hwnd);
-    }
-    if (!GetWindowRect(hwnd, &from) || EqualRect(&from, &to)) {
-      done(target ? CommitEntry(hwnd, to) : Restore(hwnd));
-      return;
-    }
-
-    animation_from_ = last_frame_ = from;
-    animation_to_ = to;
-    animation_entering_ = target;
-    animation_start_ = Clock::now();
-    completion_ = std::move(done);
+    // Flutter may pump Windows messages while handling a synchronous resize.
+    // Don't start a second placement before the first one has committed.
+    positioning_ = true;
     ProtectVideo(VideoHostBehind(hwnd));
-    ScheduleTick();
+    RECT destination{};
+    const bool ok = target
+                        ? PrepareEntry(hwnd, &destination) &&
+                              CommitEntry(hwnd, destination)
+                        : Restore(hwnd);
+    ProtectVideo(nullptr);
+    positioning_ = false;
+    return ok;
   }
 
   bool SetForeground(HWND hwnd, bool focused) {
@@ -99,11 +84,12 @@ class NativeFullscreen {
   }
 
  private:
-  using Clock = std::chrono::steady_clock;
   static constexpr UINT_PTR kSubclassId = 0x4A4646;
-  static constexpr double kDurationMs = 220.0;
   static constexpr UINT kMoveFlags = SWP_NOOWNERZORDER | SWP_NOACTIVATE |
                                     SWP_NOSENDCHANGING | SWP_DEFERERASE;
+  // Don't let Win32 preserve a strip of the old Flutter client (notably
+  // the caption at its old origin) and blit it into the resized client.
+  static constexpr UINT kFlutterResizeFlags = SWP_NOCOPYBITS;
 
   static bool ClientBounds(HWND window, RECT* bounds) {
     POINT origin{};
@@ -163,19 +149,21 @@ class NativeFullscreen {
     }
   }
 
-  bool Move(HWND hwnd, const RECT& rect, HWND after, UINT flags) {
+  bool Move(HWND hwnd, const RECT& rect, HWND after) {
     // The verified host can briefly leave the adjacent z-order position as
-    // the owner switches topmost bands. Keep it paired for this animation;
+    // the owner switches topmost bands. Keep it paired for this resize;
     // VideoProc clears the stored HWND if that host is destroyed.
     const HWND video = video_hwnd_ && IsWindowVisible(video_hwnd_)
                            ? video_hwnd_ : VideoHostBehind(hwnd);
     if (video) {
-      if (completion_) ProtectVideo(video);
+      ProtectVideo(video);
       // Resize the same two live surfaces in one window-position transaction.
       // Keep HDR behind Flutter; the media plugin still maintains its z-order.
       HDWP batch = BeginDeferWindowPos(2);
       if (batch) batch = DeferBounds(batch, video, nullptr, rect, SWP_NOZORDER);
-      if (batch) batch = DeferBounds(batch, hwnd, after, rect, flags);
+      if (batch) {
+        batch = DeferBounds(batch, hwnd, after, rect, kFlutterResizeFlags);
+      }
       if (batch && EndDeferWindowPos(batch)) return true;
       // Preserve pairing even if the system rejects the batch. The media
       // plugin also resyncs its own window when the owner receives WM_SIZE.
@@ -184,7 +172,7 @@ class NativeFullscreen {
     }
     return SetWindowPos(hwnd, after, rect.left, rect.top,
                         rect.right - rect.left, rect.bottom - rect.top,
-                        kMoveFlags | flags) != FALSE;
+                        kMoveFlags | kFlutterResizeFlags) != FALSE;
   }
 
   static bool SetTopmost(HWND hwnd, bool topmost) {
@@ -197,9 +185,6 @@ class NativeFullscreen {
   }
 
   void SuppressSystemTransition(HWND hwnd) {
-    constexpr COLORREF no_border = DWMWA_COLOR_NONE;
-    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &no_border,
-                          sizeof(no_border));
     if (!transitions_disabled_) {
       constexpr BOOL disabled = TRUE;
       transitions_disabled_ = SUCCEEDED(DwmSetWindowAttribute(
@@ -224,7 +209,6 @@ class NativeFullscreen {
     if (!GetMonitorInfoW(monitor_handle, &monitor) ||
         !GetWindowPlacement(hwnd, &placement_) ||
         !GetWindowRect(hwnd, &windowed_outer_) ||
-        !ClientBounds(hwnd, &windowed_client_) ||
         !SetWindowSubclass(hwnd, &WindowProc, kSubclassId,
                            reinterpret_cast<DWORD_PTR>(this))) {
       return false;
@@ -238,18 +222,18 @@ class NativeFullscreen {
     was_topmost_ = (ex_style & WS_EX_TOPMOST) != 0;
     SuppressSystemTransition(hwnd);
     if (IsZoomed(hwnd)) {
-      // Convert to a normal frameless window at its current *visible* bounds.
-      // SW_RESTORE by itself would jump to the smaller normal rectangle.
-      auto same_size = placement_;
-      same_size.flags = 0;
-      same_size.showCmd = SW_SHOWNOACTIVATE;
-      same_size.rcNormalPosition = windowed_client_;
+      // Leave the maximized state directly at the fullscreen rectangle.
+      // Restoring the normal bounds first would paint an intermediate frame.
+      auto fullscreen_placement = placement_;
+      fullscreen_placement.flags = 0;
+      fullscreen_placement.showCmd = SW_SHOWNOACTIVATE;
+      fullscreen_placement.rcNormalPosition = *destination;
       if ((ex_style & WS_EX_TOOLWINDOW) == 0) {
-        OffsetRect(&same_size.rcNormalPosition,
+        OffsetRect(&fullscreen_placement.rcNormalPosition,
                    monitor.rcMonitor.left - monitor.rcWork.left,
                    monitor.rcMonitor.top - monitor.rcWork.top);
       }
-      if (!SetWindowPlacement(hwnd, &same_size)) {
+      if (!SetWindowPlacement(hwnd, &fullscreen_placement)) {
         Restore(hwnd);
         return false;
       }
@@ -260,7 +244,7 @@ class NativeFullscreen {
   }
 
   bool CommitEntry(HWND hwnd, const RECT& rect) {
-    if (Move(hwnd, rect, HWND_TOPMOST, 0) && IsFullscreen(hwnd)) {
+    if (Move(hwnd, rect, HWND_TOPMOST) && IsFullscreen(hwnd)) {
       RestoreSystemTransition(hwnd);
       return true;
     }
@@ -284,7 +268,7 @@ class NativeFullscreen {
     if (!IsIconic(hwnd) && placement_.showCmd == SW_SHOWNORMAL &&
         CanRestoreInPlace()) {
       placed = Move(hwnd, windowed_outer_,
-                    was_topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST, 0);
+                    was_topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST);
     }
     if (!placed) {
       placed = SetWindowPlacement(hwnd, &placement_) != FALSE &&
@@ -298,15 +282,7 @@ class NativeFullscreen {
   static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wp,
                                      LPARAM lp, UINT_PTR, DWORD_PTR data) {
     auto* self = reinterpret_cast<NativeFullscreen*>(data);
-    if (message == WM_TIMER && wp == kSubclassId) {
-      self->Tick();
-      return 0;
-    }
-    if (message == WM_NCDESTROY) {
-      auto done = std::move(self->completion_);
-      self->Detach();
-      if (done) done(false);
-    }
+    if (message == WM_NCDESTROY) self->Detach();
     // Keep resize borders functional in windowed mode, but prevent a native
     // drag/snap command from modifying the bounds owned by fullscreen.
     if (message == WM_SYSCOMMAND) {
@@ -323,76 +299,22 @@ class NativeFullscreen {
     return result;
   }
 
-  void ScheduleTick() {
-    if (!SetTimer(hwnd_, kSubclassId, 15, nullptr)) FinishAnimation();
-  }
-
-  void Tick() {
-    if (!completion_ || positioning_) return;
-    // Flutter can dispatch nested Windows messages while waiting for the
-    // frame for WM_SIZE. Do not start another resize inside the last one.
-    KillTimer(hwnd_, kSubclassId);
-    positioning_ = true;
-    const auto elapsed =
-        std::chrono::duration<double, std::milli>(Clock::now() - animation_start_)
-            .count();
-    if (elapsed >= kDurationMs) {
-      FinishAnimation();
-      return;
-    }
-    const double t = elapsed / kDurationMs;
-    const double eased = t * t * (3.0 - 2.0 * t);
-    const auto edge = [eased](LONG from, LONG to) {
-      return std::lround(from + (static_cast<double>(to) - from) * eased);
-    };
-    const RECT frame{edge(animation_from_.left, animation_to_.left),
-                     edge(animation_from_.top, animation_to_.top),
-                     edge(animation_from_.right, animation_to_.right),
-                     edge(animation_from_.bottom, animation_to_.bottom)};
-    if (!EqualRect(&frame, &last_frame_)) {
-      last_frame_ = frame;
-      const bool moved = Move(hwnd_, frame, nullptr, SWP_NOZORDER);
-      if (!hwnd_) return;
-      if (!moved) {
-        FinishAnimation();
-        return;
-      }
-    }
-    positioning_ = false;
-    ScheduleTick();
-  }
-
-  void FinishAnimation() {
-    const bool ok = animation_entering_ ? CommitEntry(hwnd_, animation_to_)
-                                       : Restore(hwnd_);
-    ProtectVideo(nullptr);
-    positioning_ = false;
-    auto done = std::move(completion_);
-    if (done) done(ok);
-  }
-
   void Detach() {
     ProtectVideo(nullptr);
     if (!hwnd_) return;
-    KillTimer(hwnd_, kSubclassId);
     RestoreSystemTransition(hwnd_);
     RemoveWindowSubclass(hwnd_, &WindowProc, kSubclassId);
     hwnd_ = nullptr;
-    positioning_ = false;
   }
 
   HWND hwnd_ = nullptr;
   HWND video_hwnd_ = nullptr;
   WINDOWPLACEMENT placement_{};
   HMONITOR windowed_monitor_ = nullptr;
-  RECT windowed_outer_{}, windowed_client_{}, windowed_work_area_{};
+  RECT windowed_outer_{}, windowed_work_area_{};
   bool was_topmost_ = false;
   bool transitions_disabled_ = false;
-  RECT animation_from_{}, animation_to_{}, last_frame_{};
-  Clock::time_point animation_start_{};
-  bool animation_entering_ = false;
   bool positioning_ = false;
-  Completion completion_;
 };
 
 }  // namespace cinema

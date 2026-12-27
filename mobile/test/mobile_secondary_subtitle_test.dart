@@ -128,9 +128,7 @@ void main() {
         player: p,
         title: 'Film',
         ready: true,
-        fullscreen: true,
         back: () {},
-        toggleFullscreen: () {},
         tools: const [],
         activeSegment: () => null,
         secondaryText: cue,
@@ -149,7 +147,7 @@ void main() {
     expect(t.getCenter(line).dy, lessThan(150));
     await t.pump(const Duration(seconds: 5));
     await t.pump(const Duration(milliseconds: 220));
-    expect(find.byTooltip('退出全屏').hitTestable(), findsNothing);
+    expect(find.byTooltip('返回').hitTestable(), findsNothing);
     expect(line, findsOneWidget);
     cue.value = '';
     await t.pump();

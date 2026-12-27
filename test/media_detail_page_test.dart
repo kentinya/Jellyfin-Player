@@ -33,19 +33,18 @@ http.Response _json(Map<String, Object> data) =>
 
 Future<void> _mount(WidgetTester tester, JellyfinApi api, JellyfinItem item,
     Widget Function(JellyfinApi, JellyfinItem) video,
-    {bool light = false}) async {
+    {bool light = false, bool fromPlaybackCard = false}) async {
   await tester.binding.setSurfaceSize(const Size(1000, 675));
   addTearDown(() => tester.binding.setSurfaceSize(null));
+  final actions = MediaDetailActions(
+    videoPage: video,
+    playMusic: (_, item, queue) =>
+        fail('Unexpected music action for ${item.id}'),
+  );
   final app = MaterialApp(
-      home: DetailPage(
-    api: api,
-    item: item,
-    actions: MediaDetailActions(
-      videoPage: video,
-      playMusic: (_, item, queue) =>
-          fail('Unexpected music action for ${item.id}'),
-    ),
-  ));
+      home: fromPlaybackCard
+          ? DetailPage.forPlaybackItem(api: api, item: item, actions: actions)
+          : DetailPage(api: api, item: item, actions: actions));
   if (light) {
     FlutterSecureStorage.setMockInitialValues(
         {'cinema_appearance_v1': 'light'});
@@ -288,4 +287,58 @@ void main() {
     expect(opened?.id, 's2e1');
     expect(opened?.resumeAt, const Duration(seconds: 130));
   });
+
+  for (final fromCard in [true, false]) {
+    testWidgets('series details locate the source episode (home: $fromCard)',
+        (tester) async {
+      Map<String, Object> episode(int season, int index) => {
+            'Id': 's${season}e$index',
+            'Name': '在看 S$season E$index',
+            'Type': 'Episode',
+            'SeriesId': 'show',
+            'SeriesName': _series.name,
+            'ParentIndexNumber': season,
+            'IndexNumber': index,
+          };
+      final api = _api((request) async {
+        switch (request.url.path) {
+          case '/jf/Shows/show/Episodes':
+            return _json({
+              'Items': [
+                episode(1, 1),
+                for (var index = 1; index <= 35; index++) episode(2, index),
+              ],
+            });
+          case '/jf/Users/viewer/Items/show':
+            return _json(
+                {'Id': 'show', 'Name': _series.name, 'Type': 'Series'});
+          case '/jf/Users/viewer/Items/s2e30':
+            return _json(episode(2, 30));
+        }
+        return http.Response('', 404);
+      });
+      JellyfinItem? played;
+      await _mount(tester, api, JellyfinItem.fromJson(episode(2, 30)),
+          (_, item) {
+        played = item;
+        return const Scaffold(body: Text('Episode destination'));
+      }, fromPlaybackCard: fromCard);
+      if (!fromCard) {
+        await tester.tap(find.text('查看全部剧集'));
+        await tester.pumpAndSettle();
+      }
+      expect(
+          tester
+              .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '第 2 季'))
+              .selected,
+          isTrue);
+      expect(find.text('当前集').hitTestable(), findsOneWidget);
+      final current = find.textContaining('在看 S2 E30').hitTestable();
+      expect(current, findsOneWidget);
+      expect(played, isNull);
+      await tester.tap(current);
+      await tester.pumpAndSettle();
+      expect(played?.id, 's2e30');
+    });
+  }
 }

@@ -30,12 +30,23 @@ void main() {
     addTearDown(() => tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null));
     var fps = 24.0;
-    final refresh = MobileRefreshRate(() async => fps);
+    var unreadable = false;
+    var readFailed = false;
+    final refresh = MobileRefreshRate(() async {
+      if (readFailed) throw TimeoutException('fps temporarily unavailable');
+      return unreadable ? null : fps;
+    });
     refresh.setActive(true);
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
     expect(requests, [24.0]);
 
+    unreadable = true;
+    await tester.pump(const Duration(seconds: 2));
+    readFailed = true;
+    await tester.pump(const Duration(seconds: 2));
+    expect(requests, [24.0]);
+    unreadable = readFailed = false;
     fps = 24000 / 1001;
     await tester.pump(const Duration(seconds: 2));
     expect(requests, [24.0, fps]);

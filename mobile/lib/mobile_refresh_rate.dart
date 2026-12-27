@@ -43,10 +43,10 @@ class MobileRefreshRate {
     _reading = true;
     try {
       final fps = await read();
-      if (identical(timer, _timer)) _send(fps);
+      if (identical(timer, _timer) && fps != null) _send(fps);
     } catch (_) {
-      // Diagnostics or an unavailable video property must not affect playback.
-      if (identical(timer, _timer)) _send(null);
+      // Keep the last request during transient unknowns, e.g. a buffer stall.
+      // Only a confirmed rate change or deactivation should alter the mode.
     } finally {
       _reading = false;
     }

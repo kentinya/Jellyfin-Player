@@ -456,6 +456,42 @@ void main() {
     expect(result, same(episode));
   });
 
+  testWidgets('episode panel opens on the playing episode and its season',
+      (tester) async {
+    final api = JellyfinApi()..setServer('https://example.test');
+    addTearDown(api.dispose);
+    // A playback item may not have the season metadata from the series list.
+    const current = JellyfinItem(id: 'active', name: '正在看的剧集', type: 'Episode');
+    final episodes = [
+      for (var season = 1; season < 10; season++)
+        JellyfinItem(
+            id: 's$season',
+            name: '第一集',
+            type: 'Episode',
+            parentIndexNumber: season,
+            indexNumber: 1),
+      for (var index = 1; index <= 30; index++)
+        JellyfinItem(
+            id: index == 28 ? current.id : 's10e$index',
+            name: index == 28 ? current.name : '剧集 $index',
+            type: 'Episode',
+            parentIndexNumber: 10,
+            indexNumber: index),
+    ];
+    JellyfinItem? choice;
+    await _open<JellyfinItem>(
+        tester,
+        (ctx) => buildPlaybackEpisodePanel(ctx,
+            api: api, current: current, load: () async => episodes),
+        (value) => choice = value);
+    final season = find.widgetWithText(ChoiceChip, '第 10 季');
+    expect(season.hitTestable(), findsOneWidget);
+    expect(tester.widget<ChoiceChip>(season).selected, isTrue);
+    expect(find.textContaining(current.name).hitTestable(), findsOneWidget);
+    expect(find.text('正在播放').hitTestable(), findsOneWidget);
+    expect(choice, isNull);
+  });
+
   testWidgets('audio panel stays open until track selection completes',
       (tester) async {
     final switchDone = Completer<void>();

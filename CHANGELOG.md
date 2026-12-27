@@ -1,5 +1,12 @@
 # Jellyfin Cinema changelog
 
+## [1.1.30](docs/releases/v1.1.30.md)
+
+- Windows uses a frameless window that still supports dragging and resizing. Playback opens on black, and fullscreen changes keep app controls in step with the native window.
+- Windows and Android open the series episode list from Continue Watching and keep media details steady during navigation.
+- Android shows a black screen before the first video frame and requests landscape without blocking playback on devices that stay in portrait.
+- Android adds hold-to-play at 2× and 10-second skip by double-tap or keyboard arrows. The in-player episode picker opens on the current season and episode.
+
 ## [1.1.21](docs/releases/v1.1.21.md)
 
 - Save and switch between multiple Jellyfin servers on Windows and Android without signing in each time. Home shows only the active server's content.

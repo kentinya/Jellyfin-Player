@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -60,6 +61,7 @@ void main() {
     expect(find.text('音量 0%'), findsOneWidget);
     expect(levels.writes.last, (VideoGestureKind.volume, 0.0));
     expect(seeks, isEmpty);
+    await t.pump(kDoubleTapMinTime);
   });
 
   testWidgets('letterbox edge, cancellation and disabled gestures do not seek',
@@ -77,6 +79,7 @@ void main() {
     await t.dragFrom(const Offset(170, 140), const Offset(102, 0));
     expect(seeks, isEmpty);
     expect(levels.reads, isEmpty);
+    await t.pump(kDoubleTapMinTime);
   });
 
   testWidgets('late level query cannot adjust after leaving the live video',
@@ -92,6 +95,7 @@ void main() {
     levels.pending!.complete(.5);
     await t.pump();
     expect(levels.writes, isEmpty);
+    await t.pump(kDoubleTapMinTime);
   });
 
   test('window brightness can be restored even after playback has left',

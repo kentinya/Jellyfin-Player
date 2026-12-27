@@ -335,6 +335,10 @@ void main() {
       await wheel(80);
       expect(position.pixels, closeTo(beforeReducedMotion + 80, .01));
     },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
   );
 
   testWidgets(

@@ -74,13 +74,15 @@ class AndroidHdrDisplayCapabilities {
 
   bool get supportsHdr10 => types.contains(2);
 
+  static const luminanceField = '屏幕声明的 HDR 亮度能力';
+
   String? get luminanceLabel {
     final values = [
       if (desiredMaxLuminance case final nits?) '峰值 $nits nit',
       if (desiredMaxAverageLuminance case final nits?) '最大帧均值 $nits nit',
       if (desiredMinLuminance case final nits?) '最小值 $nits nit',
     ];
-    return values.isEmpty ? null : values.join(' · ');
+    return values.isEmpty ? null : '${values.join(' · ')}（非实时亮度）';
   }
 
   String get label {
@@ -181,7 +183,7 @@ class MobileHdrDiagnostics {
     '安卓视频表面',
     '窗口输出',
     '当前屏幕支持的 HDR 格式',
-    '系统报告的 HDR 亮度',
+    AndroidHdrDisplayCapabilities.luminanceField,
     'HDR 渲染目标峰值（mpv）',
     '屏幕实际输出',
   ];
@@ -250,7 +252,8 @@ class MobileHdrDiagnostics {
         '链路观察': chainObservation,
         '安卓视频表面': surface.label,
         '当前屏幕支持的 HDR 格式': display?.label ?? unknown,
-        if (display?.luminanceLabel case final label?) '系统报告的 HDR 亮度': label,
+        if (display?.luminanceLabel case final label?)
+          AndroidHdrDisplayCapabilities.luminanceField: label,
         // These are mpv internal parameters and Android capability declarations,
         // not proof of compositor/display signalling or an HDMI output mode.
         '屏幕实际输出': '未确认（未取得安卓显示链路状态）',

@@ -117,7 +117,7 @@ void main() {
       ..._data,
       '链路观察': '滤镜出口仍为 HDR，渲染目标已报告 SDR。',
       '滤镜后色彩（mpv）': 'PQ · BT.2020',
-      '系统报告的 HDR 亮度': '峰值 725.5 nit',
+      '屏幕声明的 HDR 亮度能力': '峰值 725.5 nit（非实时亮度）',
       'HDR 渲染目标峰值（mpv）': '800 nit（手动校准）',
       '片名': 'secret media name',
     };
@@ -130,6 +130,8 @@ void main() {
     expect(find.byTooltip('复制色彩诊断'), findsNothing);
     await tester.tap(find.text('色彩'));
     await tester.pumpAndSettle();
+    expect(find.text('屏幕声明的 HDR 亮度能力'), findsOneWidget);
+    expect(find.text('峰值 725.5 nit（非实时亮度）'), findsOneWidget);
     expect(find.text('800 nit（手动校准）'), findsOneWidget);
     final action = find.byTooltip('复制色彩诊断');
     final close = find.byTooltip('关闭播放诊断');
@@ -140,7 +142,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('色彩诊断已复制'), findsOneWidget);
     expect(copied, contains('滤镜后色彩（mpv）：PQ · BT.2020'));
-    expect(copied, contains('系统报告的 HDR 亮度：峰值 725.5 nit'));
+    expect(copied, contains('屏幕声明的 HDR 亮度能力：峰值 725.5 nit（非实时亮度）'));
     expect(copied, contains('HDR 渲染目标峰值（mpv）：800 nit（手动校准）'));
     expect(copied, isNot(contains('secret media name')));
   });

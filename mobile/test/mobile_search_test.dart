@@ -25,10 +25,18 @@ class _Session implements SessionStore {
   Future<void> clear() async {}
 }
 
-http.Response page(String? id, String name, int total) => http.Response(
+http.Response page(String? id, String name, int total,
+        {String type = 'Movie', String? overview}) =>
+    http.Response(
       jsonEncode({
         'Items': [
-          if (id != null) {'Id': id, 'Name': name, 'Type': 'Movie'},
+          if (id != null)
+            {
+              'Id': id,
+              'Name': name,
+              'Type': type,
+              if (overview != null) 'Overview': overview,
+            },
         ],
         'TotalRecordCount': total,
       }),
@@ -76,7 +84,7 @@ void main() {
         find.descendant(of: dock, matching: find.byType(CinemaGlassPane));
     expect(dockBounds.bottom - tester.getRect(glass).bottom, 38);
     final pill = find.descendant(
-      of: find.descendant(of: dock, matching: find.byType(AnimatedAlign)),
+      of: find.byKey(const ValueKey('cinema-dock-highlight')),
       matching: find.byType(DecoratedBox),
     );
     final searchPillX = tester.getCenter(pill).dx;
@@ -195,5 +203,66 @@ void main() {
     await tester.tap(find.byTooltip('清空搜索'));
     await tester.pumpAndSettle();
     expect(find.text('新的结果'), findsNothing);
+  });
+
+  for (final (size, slideKey) in [
+    (const Size(390, 844), 'mobile-detail-route-slide'),
+    (const Size(1024, 640), 'mobile-inline-detail-slide'),
+  ]) {
+    testWidgets('search series slides in with its episodes at $size',
+        (tester) async {
+      final episodes = Completer<http.Response>();
+      var episodeRequests = 0;
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/Shows/s/Episodes')) {
+          episodeRequests++;
+          return episodes.future;
+        }
+        return request.url.queryParameters['SearchTerm'] == '剧'
+            ? page('s', '搜索剧集', 1, type: 'Series', overview: '搜索剧集简介')
+            : page(null, '', 0);
+      });
+      await openSearch(tester, size, client);
+      await tester.enterText(find.byType(TextField), '剧');
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('search-item-s')));
+      await tester.pump(const Duration(milliseconds: 200));
+      final slide = find.byKey(ValueKey(slideKey));
+      expect(slide, findsNothing);
+      expect(episodeRequests, 1);
+      episodes.complete(page('e', '搜索单集', 1, type: 'Episode'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(tester.widget<SlideTransition>(slide).position.value.dx,
+          inExclusiveRange(0, .06));
+      expect(find.text('搜索剧集简介'), findsOneWidget);
+      expect(find.text('搜索单集'), findsOneWidget);
+      expect(episodeRequests, 1);
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('leaving the search tab cancels the pending series opening',
+      (tester) async {
+    final episodes = Completer<http.Response>();
+    final client = MockClient((request) async {
+      if (request.url.path.endsWith('/Shows/s/Episodes')) return episodes.future;
+      return request.url.queryParameters['SearchTerm'] == '剧'
+          ? page('s', '搜索剧集', 1, type: 'Series')
+          : page(null, '', 0);
+    });
+    await openSearch(tester, const Size(390, 844), client);
+    await tester.enterText(find.byType(TextField), '剧');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('search-item-s')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('mobile-home-dock')));
+    await tester.pumpAndSettle();
+    episodes.complete(page('e', '搜索单集', 1, type: 'Episode'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mobile-detail-route-slide')), findsNothing);
+    expect(find.text('搜索单集'), findsNothing);
   });
 }

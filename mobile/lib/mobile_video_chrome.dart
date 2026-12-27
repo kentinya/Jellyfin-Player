@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 import 'package:jellyfin_universal_player/video_trickplay.dart';
@@ -29,9 +30,7 @@ class MobileVideoChrome extends StatefulWidget {
     required this.player,
     required this.title,
     required this.ready,
-    required this.fullscreen,
     required this.back,
-    required this.toggleFullscreen,
     required this.tools,
     required this.activeSegment,
     this.eyebrow,
@@ -39,6 +38,8 @@ class MobileVideoChrome extends StatefulWidget {
     this.enterPictureInPicture,
     this.gestureLevels,
     this.gestureCurrent,
+    this.setRate,
+    this.playRequested,
     this.loadPreview,
     this.showFlutterCaptions = true,
     this.secondaryText,
@@ -50,11 +51,13 @@ class MobileVideoChrome extends StatefulWidget {
   final Player player;
   final String title;
   final String? eyebrow;
-  final bool ready, fullscreen, pictureInPicture;
+  final bool ready, pictureInPicture;
   final VoidCallback? enterPictureInPicture;
   final VideoGestureLevels? gestureLevels;
   final bool Function()? gestureCurrent;
-  final VoidCallback back, toggleFullscreen;
+  final Future<void> Function(double)? setRate;
+  final bool Function()? playRequested;
+  final VoidCallback back;
   final List<Widget> tools;
   final VideoSegment? Function() activeSegment;
   final Future<TrickplayPreviewSource?> Function()? loadPreview;
@@ -75,6 +78,8 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
   final _subscriptions = <StreamSubscription<dynamic>>[];
   Timer? _timer;
   bool _shown = true;
+  bool _speedHeld = false, _speedApplied = false, _changingSpeed = false;
+  ({double rate, Future<void> Function(double) write})? _speedBeforeHold;
   double? _scrub;
   Future<TrickplayPreviewSource?>? _preview;
 
@@ -88,13 +93,20 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
   Color get _buttonSurface =>
       _translucent(_palette.surface, _palette.isDark ? .64 : .68);
 
+  bool get _inputCurrent =>
+      widget.ready &&
+      !widget.pictureInPicture &&
+      widget.gestureCurrent?.call() == true &&
+      ModalRoute.isCurrentOf(context) != false;
+
   @override
   void initState() {
     super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_keyboardSeek);
     final player = widget.player;
     _position = player.state.position;
     _duration = player.state.duration;
-    _playing = player.state.playing;
+    _playing = _isPlaybackActive(player.state.playing, player.state.buffering);
     _params = player.state.videoParams;
     _subscriptions.addAll([
       player.stream.position.listen((value) {
@@ -108,14 +120,31 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
         if (mounted) setState(() => _params = value);
       }),
       player.stream.playing.listen((value) {
-        if (!mounted) return;
-        setState(() {
-          _playing = value;
-          if (!value) _shown = true;
-        });
-        _arm();
+        _syncPlaying(value, player.state.buffering);
+      }),
+      player.stream.buffering.listen((value) {
+        _syncPlaying(player.state.playing, value);
+      }),
+      player.stream.completed.listen((_) {
+        _syncPlaying(player.state.playing, player.state.buffering);
       }),
     ]);
+    _arm();
+  }
+
+  bool _isPlaybackActive(bool playing, bool buffering) =>
+      !widget.player.state.completed &&
+      (playing || (widget.playRequested?.call() ?? buffering));
+
+  void _syncPlaying(bool playing, bool buffering) {
+    final active = _isPlaybackActive(playing, buffering);
+    // The engine can briefly report neither playing nor buffering after a
+    // swipe seek. Only an actual pause/completion should reveal controls.
+    if (!mounted || active == _playing) return;
+    setState(() {
+      _playing = active;
+      if (!active) _shown = true;
+    });
     _arm();
   }
 
@@ -136,6 +165,8 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_keyboardSeek);
+    _holdSpeed(false);
     _timer?.cancel();
     for (final s in _subscriptions) {
       unawaited(s.cancel());
@@ -184,6 +215,59 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
     unawaited(_run(() => widget.player.seek(target)));
   }
 
+  void _skip(int seconds) => _seek(_position + Duration(seconds: seconds));
+
+  KeyEventResult _keyboardSeek(KeyEvent event) {
+    final key = event.logicalKey;
+    final keyboard = HardwareKeyboard.instance;
+    if ((key != LogicalKeyboardKey.arrowLeft &&
+            key != LogicalKeyboardKey.arrowRight) ||
+        !_inputCurrent ||
+        keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    // Use the same 10-second steps even when the timeline slider has focus.
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      _skip(key == LogicalKeyboardKey.arrowLeft
+          ? -mobileVideoSkipSeconds
+          : mobileVideoSkipSeconds);
+    }
+    return KeyEventResult.handled;
+  }
+
+  void _holdSpeed(bool held) {
+    if (_speedHeld == held) return;
+    if (held) {
+      final write = widget.setRate;
+      if (!_inputCurrent || !_playing || write == null) return;
+      _speedBeforeHold ??= (rate: widget.player.state.rate, write: write);
+    }
+    _speedHeld = held;
+    unawaited(_syncHeldSpeed());
+  }
+
+  Future<void> _syncHeldSpeed() async {
+    if (_changingSpeed) return;
+    _changingSpeed = true;
+    try {
+      // If the finger lifts while 2× is still being applied, wait for that
+      // write before restoring the previous rate.
+      while (_speedHeld != _speedApplied) {
+        _speedApplied = _speedHeld;
+        final previous = _speedBeforeHold;
+        if (previous != null && previous.rate != mobileVideoHoldRate) {
+          final rate = _speedApplied ? mobileVideoHoldRate : previous.rate;
+          await _run(() => previous.write(rate));
+        }
+      }
+      if (!_speedHeld) _speedBeforeHold = null;
+    } finally {
+      _changingSpeed = false;
+    }
+  }
+
   Future<void> _run(Future<void> Function() action) async {
     try {
       await action();
@@ -215,7 +299,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
           final padding = MediaQuery.paddingOf(context);
           // Video uses BoxFit.contain in the same viewport. In a tall phone,
           // attach the controls to the fitted frame instead of the device seam.
-          final portrait = width < 720 && height > width && !widget.fullscreen;
+          final portrait = width < 720 && height > width;
           final imageHeight = math.min(height, width / _aspect);
           final imageWidth = math.min(width, height * _aspect);
           final frameTop = (height - imageHeight) / 2;
@@ -285,13 +369,15 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                     imageWidth,
                     imageHeight,
                   ),
-                  enabled: widget.ready && widget.gestureCurrent != null,
-                  current: widget.gestureCurrent,
+                  enabled: _inputCurrent,
+                  current: () => _inputCurrent,
                   onTap: _toggle,
                   position: () => _position,
                   duration: () => _duration,
                   seek: _seek,
                   levels: widget.gestureLevels,
+                  onSpeedHold:
+                      _playing && widget.setRate != null ? _holdSpeed : null,
                 ),
               ),
               if (widget.showFlutterCaptions)
@@ -470,15 +556,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _roundButton(
-              tooltip: '后退 10 秒',
-              icon: Icons.replay_10_rounded,
-              size: 45,
-              action: () {
-                _seek(_position - const Duration(seconds: 10));
-                _arm();
-              },
-            ),
+            _skipButton(-mobileVideoSkipSeconds),
             const SizedBox(width: 17),
             _roundButton(
               tooltip: _playing ? '暂停' : '播放',
@@ -491,17 +569,19 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
               },
             ),
             const SizedBox(width: 17),
-            _roundButton(
-              tooltip: '前进 10 秒',
-              icon: Icons.forward_10_rounded,
-              size: 45,
-              action: () {
-                _seek(_position + const Duration(seconds: 10));
-                _arm();
-              },
-            ),
+            _skipButton(mobileVideoSkipSeconds),
           ],
         ),
+      );
+
+  Widget _skipButton(int seconds) => _roundButton(
+        tooltip: '${seconds < 0 ? '后退' : '前进'} ${seconds.abs()} 秒',
+        icon: seconds < 0 ? Icons.replay_10_rounded : Icons.forward_10_rounded,
+        size: 45,
+        action: () {
+          _skip(seconds);
+          _arm();
+        },
       );
 
   Widget _timeline() {
@@ -623,13 +703,6 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                 }),
               ),
               ...widget.tools,
-              IconButton(
-                tooltip: widget.fullscreen ? '退出全屏' : '全屏',
-                icon: Icon(widget.fullscreen
-                    ? Icons.fullscreen_exit_rounded
-                    : Icons.fullscreen_rounded),
-                onPressed: widget.toggleFullscreen,
-              ),
             ],
           ),
         ),

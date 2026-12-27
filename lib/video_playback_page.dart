@@ -128,7 +128,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _exitCover = false;
   VideoPlaybackRoute<dynamic>? _playbackRoute;
   Future<void>? _fullscreenChange;
-  Future<void>? _fullscreenReturn;
   int _entryAttempt = 0;
   HttpsVideoTrackWait? _trackWait;
   int? _segmentEntry, _trickplayEntry;
@@ -371,6 +370,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     try {
       final wasPlaying = player.state.playing;
       await player.playOrPause();
+      _revealControls();
       _showFeedback(wasPlaying ? '已暂停' : '继续播放');
     } catch (_) { _showFeedback('播放操作失败'); }
   }
@@ -384,9 +384,13 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _skip(int seconds) async {
     if (!canControl || player.state.duration <= Duration.zero) return;
-    _revealControls();
     _showFeedback(seconds < 0 ? '快退 ${-seconds} 秒' : '快进 $seconds 秒');
     await _seekTo(player.state.position + Duration(seconds: seconds));
+  }
+
+  void _skipFromControl(int seconds) {
+    _scheduleHide();
+    unawaited(_skip(seconds));
   }
 
   Future<void> _setVolume(double value, {bool notify = false}) async {
@@ -405,9 +409,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     await _setVolume(current > 0 ? 0 : lastVolume, notify: true);
   }
 
-  Future<void> _leaveFullscreen({bool animate = false}) async {
+  Future<void> _leaveFullscreen() async {
     try {
-      await cinemaFullscreen.set(false, animate: animate);
+      await cinemaFullscreen.set(false);
     } catch (_) { /* A native window may already be closing. */ }
   }
 
@@ -425,7 +429,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final route = ModalRoute.of(context);
     final navigator = Navigator.of(context);
     if (_returning || route?.isCurrent != true || !navigator.canPop()) return;
-    final animate = !MediaQuery.disableAnimationsOf(context);
     _returning = true;
     final saved = _engineStarted ? _stopAndSave() : null;
     if (_engineStarted) {
@@ -438,50 +441,40 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       } catch (_) { /* Still restore the window if a resize failed. */ }
     }
     if (!mounted || !route!.isCurrent) return;
-    if (Platform.isWindows && cinemaFullscreen.value &&
-        route is VideoPlaybackRoute<dynamic>) {
-      // Replace the player with the actual destination in one Flutter frame.
-      // No exit artwork, no route slide, and no engine teardown during resize.
-      final handoff = Completer<void>();
-      _fullscreenReturn = handoff.future;
-      route.allowFullscreenReturn(handoff: handoff.future, saved: saved);
+    final windows = Platform.isWindows;
+    if (windows) {
+      // Keep the paused picture until the window is restored, then reveal
+      // the destination directly. Dispose detaches HDR after it has painted.
+      if (!_host.isClosing &&
+          (cinemaFullscreen.value || cinemaFullscreen.transitioning)) {
+        await _leaveFullscreen();
+      }
+      if (!mounted || !route.isCurrent || _host.isClosing) return;
+      _playbackRoute?.allowCoveredReturn(saved: saved);
       nativeSurface = false;
       _host.setNativeVideoVisible(false);
       navigator.pop();
-      try {
-        await route.completed;
-        await _paintFullscreenFrame();
-        if (!_host.isClosing) await _leaveFullscreen(animate: animate);
-      } finally {
-        handoff.complete();
-      }
       return;
     }
-    // Keep an opaque Flutter frame above the native window until the detail
-    // route takes over. _detachVideoHost preserves the desktop flash fix.
+    if (!mounted || !route.isCurrent || _host.isClosing) return;
+    // Cover the native video before sliding the route on other platforms.
     final controller = hdrController;
     final coverVideo = _engineStarted && !widget.item.isAudio;
     if (coverVideo) setState(() => _exitCover = true);
     if (controller != null) {
-      if (Platform.isWindows) {
-        // Once Flutter is opaque, the native window behind it can detach in
-        // parallel. Keep the controller so dispose waits before freeing mpv.
-        await _detachVideoHost(controller, waitForDetach: false);
-      } else {
-        if (coverVideo) await WidgetsBinding.instance.endOfFrame;
-        if (!mounted) return;
-        await _detachVideoHost(controller);
-        hdrController = null;
-        if (!mounted) return;
-        if (nativeSurface) setState(() => nativeSurface = false);
-        _host.setNativeVideoVisible(false);
-      }
+      if (coverVideo) await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      await _detachVideoHost(controller);
+      hdrController = null;
+      if (!mounted) return;
+      if (nativeSurface) setState(() => nativeSurface = false);
+      _host.setNativeVideoVisible(false);
     } else if (coverVideo) {
       await WidgetsBinding.instance.endOfFrame;
     }
     if (!mounted) return;
     if (cinemaFullscreen.value || cinemaFullscreen.transitioning) {
-      await _leaveFullscreen(animate: animate);
+      await _leaveFullscreen();
     }
     if (!mounted || !route.isCurrent) return;
     _playbackRoute?.allowCoveredReturn(saved: saved);
@@ -540,23 +533,19 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         transitionBuilder: (_, animation, __, panel) {
           if (reduceMotion) return panel;
           final progress = animation.drive(CurveTween(curve: Curves.easeOutCubic));
-          if (anchor != null) {
-            return AnimatedBuilder(
-              animation: progress,
-              child: panel,
-              builder: (_, child) => Transform.translate(
-                offset: Offset(0, 8 * (1 - progress.value)), child: child),
-            );
-          }
-          return AnimatedBuilder(
+          final slides = AnimatedBuilder(
             animation: progress,
-            child: panel,
-            builder: (_, child) => Opacity(
-              opacity: progress.value,
-              child: Transform.translate(
-                offset: Offset(12 * (1 - progress.value), 0), child: child),
+            child: RepaintBoundary(child: panel),
+            builder: (_, child) => Transform.translate(
+              offset: anchor == null
+                  ? Offset(12 * (1 - progress.value), 0)
+                  : Offset(0, 8 * (1 - progress.value)),
+              child: child,
             ),
           );
+          return anchor == null
+              ? FadeTransition(opacity: progress, child: slides)
+              : slides;
         },
       );
       final result = await navigator.push(route);
@@ -616,14 +605,16 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   Future<void> _startAfterEntrance(VideoPlaybackRoute<dynamic>? route) async {
     if (route != null && !await route.waitForEntrance()) return;
     if (!mounted || _returning || _host.isClosing) return;
-    // Paint the final slide frame before initializing libmpv and its output.
+    // Paint the player once before initializing libmpv and its output.
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || _returning || _host.isClosing) return;
     setState(() => _engineStarted = true);
     // Avoid simultaneous audio from the persistent mini-player and a video.
     unawaited(_host.stopMusic());
     _host.setProgressFlusher(_stopAndSave);
-    subscriptions.add(player.stream.playing.listen((_) => _revealControls()));
+    // Engine events (including those from a seek) can rearm hiding, but must
+    // not bring back controls. Explicit user interactions reveal them.
+    subscriptions.add(player.stream.playing.distinct().listen((_) => _scheduleHide()));
     subscriptions.add(player.stream.error.listen((message) {
       if (disposed || stopReported || _host.isClosing) return;
       if (opening || rendererStarting) {
@@ -708,9 +699,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     return false;
   }
 
-  Future<void> _detachVideoHost(HdrVideoController controller,
-      {bool waitForDetach = true}) async {
-    if (Platform.isWindows && mounted && (nativeSurface || !waitForDetach)) {
+  Future<void> _detachVideoHost(HdrVideoController controller) async {
+    if (Platform.isWindows && mounted && nativeSurface) {
       await detachWindowsVideoHost(
         cover: () {
           if (nativeSurface) setState(() => nativeSurface = false);
@@ -718,7 +708,6 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         },
         afterFrame: () => WidgetsBinding.instance.endOfFrame,
         detach: controller.detach,
-        waitForDetach: waitForDetach,
       );
     } else {
       await controller.detach();
@@ -897,15 +886,20 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     // Keep the cover for the frame scheduling the texture/host update.
     WidgetsBinding.instance.ensureVisualUpdate();
     await WidgetsBinding.instance.endOfFrame;
-    if (!current()) return;
+    if (!mounted || !current()) return;
     if (openingPlaybackError != null) throw StateError(openingPlaybackError!);
+
+    if (!usePlaybackArtworkWipe(context)) {
+      setState(() => _entryPictureShown = true);
+      await WidgetsBinding.instance.endOfFrame;
+      return;
+    }
 
     final reveal = Completer<void>();
     _entryReveal = reveal;
     setState(() => _entryPictureShown = true);
     try {
-      // Normally onEnd follows the wipe. Also allow reduced-motion / hidden
-      // windows to proceed when Flutter next paints a frame.
+      // Normally onEnd follows the wipe; don't stall an offscreen window.
       await reveal.future.timeout(const Duration(milliseconds: 450),
         onTimeout: () {});
       if (!_currentEntry(attempt)) return;
@@ -1091,7 +1085,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (_engineStarted) _toneMapping?.stopWatching();
     WidgetsBinding.instance.removeObserver(this);
     cinemaFullscreen.removeListener(_fullscreenChanged);
-    if (_fullscreenReturn == null && !_host.isClosing &&
+    if (!_host.isClosing &&
         (cinemaFullscreen.value || cinemaFullscreen.transitioning)) {
       unawaited(_leaveFullscreen());
     }
@@ -1109,10 +1103,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (_engineStarted) {
       unawaited(() async {
         // Paint the revealed route once before releasing engine resources.
-        final fullscreenReturn = _fullscreenReturn;
-        if (fullscreenReturn != null) {
-          await fullscreenReturn;
-        } else if (!_host.isClosing && _returning) {
+        if (!_host.isClosing && _returning) {
+          final route = _playbackRoute;
+          if (route != null) await route.completed;
+          // Dispose can run during finalization of the frame that removed
+          // the route. Wait until the destination has been painted.
           await WidgetsBinding.instance.endOfFrame;
         }
         if (controller != null) await controller.detach();
@@ -1635,14 +1630,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     body: MouseRegion(cursor: showControls ? SystemMouseCursors.basic : SystemMouseCursors.none,
       onHover: (event) => _pointerMoved(event.position),
       child: Stack(children: [
-      // The window caption is outside the route. Keep the Windows video
-      // texture fitted to the same full client bounds as the native HDR host
-      // so removing/restoring the caption doesn't re-fit the picture.
-      Positioned(
-        top: Platform.isWindows && !activeItem.isAudio && textureSurface &&
-                !nativeSurface && !cinemaFullscreen.value
-            ? -desktopWindowCaptionHeight : 0,
-        left: 0, right: 0, bottom: 0,
+      Positioned.fill(
         child: activeItem.isAudio
         ? DecoratedBox(
             decoration: const BoxDecoration(gradient: RadialGradient(
@@ -1728,8 +1716,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
           onVolume: (value) => unawaited(_setVolume(value)),
           onAdjustingVolume: (held) => _holdControls('volume', held),
           onRetry: () { _resetPlaybackRecovery(); unawaited(_start()); },
-          onRewind: () => _skip(-10),
-          onForward: () => _skip(10),
+          onRewind: () => _skipFromControl(-10),
+          onForward: () => _skipFromControl(10),
           onTogglePlaying: _togglePlaying,
           onMute: _mute,
           onNext: _advance,
@@ -1784,17 +1772,12 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _toggleFullscreen() => _changeFullscreen(!cinemaFullscreen.value);
 
-  Future<void> _paintFullscreenFrame() =>
-      WidgetsBinding.instance.endOfFrame.timeout(
-        const Duration(milliseconds: 80), onTimeout: () {});
-
   Future<void> _changeFullscreen(bool target) async {
     if (_returning || cinemaFullscreen.transitioning ||
         cinemaFullscreen.value == target) {
       return;
     }
-    final change = cinemaFullscreen.set(target,
-      animate: !MediaQuery.disableAnimationsOf(context));
+    final change = cinemaFullscreen.set(target);
     _fullscreenChange = change;
     try {
       await change;

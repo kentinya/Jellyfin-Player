@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_universal_player/fullscreen_controller.dart';
 
@@ -9,15 +10,13 @@ class FakeWindow implements FullscreenWindow {
   bool failExit = false;
   Completer<void>? enterGate, exitGate;
   final calls = <String>[];
-  final animationFlags = <bool>[];
 
   @override
   Future<bool> isFullScreen() async => full;
 
   @override
-  Future<void> setFullScreen(bool target, {bool animate = false}) async {
+  Future<void> setFullScreen(bool target) async {
     calls.add('fullscreen:$target');
-    animationFlags.add(animate);
     if (target) {
       if (enterGate != null) await enterGate!.future;
       if (failEnter) throw StateError('entry failed');
@@ -36,44 +35,75 @@ class FakeWindow implements FullscreenWindow {
 }
 
 void main() {
-  test('both directions can animate while rollback is always immediate',
-      () async {
-    final window = FakeWindow();
-    final controller = CinemaFullscreen(window: window);
-    await controller.set(true, animate: true);
-    await controller.set(false, animate: true);
-    window.failEnter = true;
-    await expectLater(controller.set(true, animate: true), throwsStateError);
-    expect(window.animationFlags, [true, true, true, false]);
-    expect(controller.value, false);
-    controller.dispose();
-  });
+  const windowed = Size(960, 600);
+  const fullscreen = Size(1920, 1080);
 
-  test('window chrome changes only after the native resize in each direction',
+  test('Windows changes chrome on the resized frame in either direction',
       () async {
+    var viewport = windowed;
     final window = FakeWindow()
       ..enterGate = Completer<void>()
       ..exitGate = Completer<void>();
-    final controller = CinemaFullscreen(window: window);
-    final states = <bool>[];
-    controller.addListener(() => states.add(controller.value));
+    final controller = CinemaFullscreen(
+      window: window,
+      readClientSize: () => viewport,
+    );
+    bool chromeVisible() => controller.windowChrome.value.visibleAt(viewport);
 
-    final entering = controller.set(true, animate: true);
+    final entering = controller.set(true);
     await Future<void>.delayed(Duration.zero);
-    expect(states, isEmpty);
-    expect(controller.transitioning, isTrue);
+    expect(window.calls, ['fullscreen:true']);
+    expect(chromeVisible(), isTrue);
+    viewport = fullscreen;
+    expect(chromeVisible(), isFalse);
+    expect(controller.value, isFalse);
     window.enterGate!.complete();
     await entering;
-    expect(states, [true]);
+    expect(controller.value, isTrue);
+    expect(chromeVisible(), isFalse);
 
-    final leaving = controller.set(false, animate: true);
+    final leaving = controller.set(false);
     await Future<void>.delayed(Duration.zero);
-    expect(states, [true]);
-    expect(controller.transitioning, isTrue);
+    expect(chromeVisible(), isFalse);
+    viewport = windowed;
+    expect(chromeVisible(), isTrue);
+    expect(controller.value, isTrue);
     window.exitGate!.complete();
     await leaving;
-    expect(states, [true, false]);
+    expect(controller.value, isFalse);
+    expect(chromeVisible(), isTrue);
     expect(controller.transitioning, isFalse);
+    controller.dispose();
+  });
+
+  test('confirmed fullscreen controls chrome when the size is unchanged',
+      () async {
+    final window = FakeWindow()..enterGate = Completer<void>();
+    final controller = CinemaFullscreen(
+      window: window,
+      readClientSize: () => windowed,
+    );
+    final entering = controller.set(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.windowChrome.value.visibleAt(windowed), isTrue);
+    window.enterGate!.complete();
+    await entering;
+    expect(controller.windowChrome.value.visibleAt(windowed), isFalse);
+    await controller.set(false);
+    expect(controller.windowChrome.value.visibleAt(windowed), isTrue);
+    controller.dispose();
+  });
+
+  test('failed entry resets the pending chrome change', () async {
+    final window = FakeWindow()..failEnter = true;
+    final controller = CinemaFullscreen(
+      window: window,
+      readClientSize: () => windowed,
+    );
+    await expectLater(controller.set(true), throwsStateError);
+    expect(controller.value, isFalse);
+    expect(controller.windowChrome.value.visibleAt(fullscreen), isTrue);
+    expect(window.calls, ['fullscreen:true', 'fullscreen:false']);
     controller.dispose();
   });
 
@@ -150,6 +180,7 @@ void main() {
     window.failExit = true;
     await expectLater(controller.set(false), throwsStateError);
     expect(controller.value, true);
+    expect(controller.windowChrome.value.visibleAt(windowed), isFalse);
     window.failExit = false;
     await controller.set(false);
     expect(controller.value, false);

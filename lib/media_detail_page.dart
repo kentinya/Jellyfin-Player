@@ -111,8 +111,33 @@ class DetailPage extends StatefulWidget {
     required this.api,
     required this.item,
     required this.actions,
+    this.focusedEpisode,
   });
+
+  /// An episode opened from a playback card lands on its show's episode list.
+  factory DetailPage.forPlaybackItem({
+    required JellyfinApi api,
+    required JellyfinItem item,
+    required MediaDetailActions actions,
+  }) {
+    final seriesId = item.seriesId?.trim();
+    if (item.type != 'Episode' || seriesId == null || seriesId.isEmpty) {
+      return DetailPage(api: api, item: item, actions: actions);
+    }
+    final name = item.seriesName?.trim();
+    return DetailPage(
+      api: api,
+      item: JellyfinItem(
+          id: seriesId,
+          name: name == null || name.isEmpty ? '剧集' : name,
+          type: 'Series'),
+      actions: actions,
+      focusedEpisode: item,
+    );
+  }
+
   final MediaDetailActions actions;
+  final JellyfinItem? focusedEpisode;
   @override
   State<DetailPage> createState() => _DetailPageState();
 }
@@ -263,28 +288,16 @@ class _DetailPageState extends State<DetailPage> {
                                   label: Text(item.hasResume ? '继续播放' : '播放',
                                       style: const TextStyle(
                                           fontWeight: FontWeight.w700))),
-                              if (episode && item.seriesId != null)
+                              if (episode &&
+                                  item.seriesId?.trim().isNotEmpty == true)
                                 OutlinedButton.icon(
-                                    onPressed: () async {
-                                      try {
-                                        final series = await widget.api
-                                            .fetchDetail(item.seriesId!);
-                                        if (context.mounted) {
-                                          await pushDesktopPage<void>(
-                                              context,
-                                              (_) => DetailPage(
-                                                  api: widget.api,
-                                                  item: series,
-                                                  actions: widget.actions), mediaDetail: true);
-                                        }
-                                      } catch (_) {
-                                        if (context.mounted) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(const SnackBar(
-                                                  content: Text('暂时无法加载剧集列表')));
-                                        }
-                                      }
-                                    },
+                                    onPressed: () => pushDesktopPage<void>(
+                                        context,
+                                        (_) => DetailPage.forPlaybackItem(
+                                            api: widget.api,
+                                            item: item,
+                                            actions: widget.actions),
+                                        mediaDetail: true),
                                     icon: const Icon(
                                         Icons.video_library_outlined),
                                     label: const Text('查看全部剧集')),
@@ -422,6 +435,8 @@ class _DetailPageState extends State<DetailPage> {
                     Expanded(
                         child: EpisodeBrowser(
                             api: widget.api,
+                            current: widget.focusedEpisode,
+                            currentLabel: '当前集',
                             load: () => item.type == 'Series'
                                 ? widget.api.fetchSeriesEpisodes(item.id)
                                 : widget.api.children(item),

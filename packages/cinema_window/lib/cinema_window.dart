@@ -4,14 +4,14 @@ import 'package:flutter/services.dart';
 class CinemaWindow {
   static const _channel = MethodChannel('jellyfin_cinema/native_window');
 
+  static Future<void> configureFramelessBorder() =>
+      _channel.invokeMethod<void>('configureFramelessBorder');
+
   static Future<bool> isFullScreen() async =>
       await _channel.invokeMethod<bool>('isFullScreen') ?? false;
 
-  static Future<void> setFullScreen(bool value, {bool animate = false}) =>
-      _channel.invokeMethod<void>(
-        animate ? 'animateFullScreen' : 'setFullScreen',
-        value,
-      );
+  static Future<void> setFullScreen(bool value) =>
+      _channel.invokeMethod<void>('setFullScreen', value);
 
   static Future<void> setForeground(bool focused) async {
     await _channel.invokeMethod<void>('setForeground', focused);

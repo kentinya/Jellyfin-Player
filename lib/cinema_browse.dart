@@ -164,24 +164,36 @@ class CinemaDock extends StatelessWidget {
                 padding: const EdgeInsets.all(4),
                 child: Stack(children: [
                   Positioned.fill(
-                    child: AnimatedAlign(
-                      duration: MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero
-                          : const Duration(milliseconds: 280),
-                      curve: Curves.easeOutCubic,
-                      alignment: AlignmentDirectional(
-                        -1 + 2 * selected.index / (CinemaTab.values.length - 1),
-                        0,
-                      ),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
                       child: FractionallySizedBox(
                         widthFactor: 1 / CinemaTab.values.length,
-                        heightFactor: 1,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: CinemaGlassPalette.of(context)
-                                .selection
-                                .withValues(alpha: .90),
-                            borderRadius: BorderRadius.circular(28),
+                        // Keep the highlight laid out at a fixed size and
+                        // move it during paint instead of relayout.
+                        child: TweenAnimationBuilder<double>(
+                          duration: MediaQuery.disableAnimationsOf(context)
+                              ? Duration.zero
+                              : const Duration(milliseconds: 280),
+                          curve: Curves.easeOutCubic,
+                          tween: Tween(end: selected.index.toDouble()),
+                          builder: (context, slot, child) =>
+                              FractionalTranslation(
+                            key: const ValueKey('cinema-dock-highlight'),
+                            translation: Offset(
+                              Directionality.of(context) == TextDirection.rtl
+                                  ? -slot
+                                  : slot,
+                              0,
+                            ),
+                            child: child,
+                          ),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: CinemaGlassPalette.of(context)
+                                  .selection
+                                  .withValues(alpha: .90),
+                              borderRadius: BorderRadius.circular(28),
+                            ),
                           ),
                         ),
                       ),

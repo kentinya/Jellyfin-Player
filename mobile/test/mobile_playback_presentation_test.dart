@@ -34,8 +34,8 @@ void main() {
       () async {
     stub();
     final presentation = MobilePlaybackPresentation();
-    await presentation.setLandscape(true);
-    await presentation.setLandscape(true);
+    await presentation.enter();
+    await presentation.enter();
     expect(orientations(), [
       ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
     ]);
@@ -48,7 +48,7 @@ void main() {
     final nativeRotation = Completer<void>();
     stub(nativeRotation.future);
     final presentation = MobilePlaybackPresentation();
-    final enter = presentation.setLandscape(true);
+    final enter = presentation.enter();
     final leave = presentation.release();
     nativeRotation.complete();
     await Future.wait([enter, leave]);
@@ -56,18 +56,92 @@ void main() {
       ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
       [],
     ]);
-    await presentation.setLandscape(true);
+    await presentation.enter();
     expect(orientations(), hasLength(2));
   });
 
-  test('manual exit releases rotation without a second reset on close',
-      () async {
+  test('closing twice resets orientation only once', () async {
     stub();
     final presentation = MobilePlaybackPresentation();
-    await presentation.setLandscape(true);
-    await presentation.setLandscape(false);
+    await presentation.enter();
+    await presentation.release();
     await presentation.release();
     expect(orientations(), hasLength(2));
     expect(orientations().last, isEmpty);
+  });
+
+  testWidgets('phone paints its cover and waits for rotation before startup',
+      (tester) async {
+    stub();
+    tester.view.devicePixelRatio = 1;
+    tester.view.display.size = const Size(390, 844);
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final presentation = MobilePlaybackPresentation();
+    var ready = false;
+    unawaited(presentation
+        .prepareEntrance(tester.view, current: () => true)
+        .then((_) => ready = true));
+    expect(orientations(), isEmpty);
+    await tester.pump();
+    expect(orientations(), hasLength(1));
+    expect(ready, isFalse);
+    tester.view.physicalSize = const Size(844, 390);
+    await tester.pump();
+    expect(ready, isTrue);
+    await presentation.release();
+  });
+
+  for (final window in [
+    const Size(800, 1280),
+    const Size(1280, 800),
+    const Size(400, 800),
+  ]) {
+    testWidgets('tablet requests landscape and can play in a $window window',
+        (tester) async {
+      stub();
+      tester.view.devicePixelRatio = 2;
+      tester.view.display.size = const Size(2560, 1600);
+      tester.view.physicalSize = window * 2;
+      addTearDown(tester.view.reset);
+      final presentation = MobilePlaybackPresentation();
+      var ready = false;
+      unawaited(presentation
+          .prepareEntrance(tester.view, current: () => true)
+          .then((_) => ready = true));
+      await tester.pump();
+      expect(orientations(), [
+        ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
+      ]);
+      if (window.width < window.height) {
+        expect(ready, isFalse);
+        await tester.pump(const Duration(milliseconds: 650));
+      }
+      await tester.pump();
+      expect(ready, isTrue);
+      expect(tester.view.physicalSize, window * 2);
+      expect(calls.last.arguments, 'SystemUiMode.immersiveSticky');
+      await presentation.release();
+      expect(orientations().last, isEmpty);
+      expect(calls.last.arguments, 'SystemUiMode.edgeToEdge');
+    });
+  }
+
+  testWidgets('startup continues when the system ignores phone rotation',
+      (tester) async {
+    stub();
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    final presentation = MobilePlaybackPresentation();
+    var ready = false;
+    unawaited(presentation
+        .prepareEntrance(tester.view, current: () => true)
+        .then((_) => ready = true));
+    await tester.pump();
+    expect(ready, isFalse);
+    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pump();
+    expect(ready, isTrue);
+    await presentation.release();
   });
 }

@@ -17,6 +17,7 @@ import 'package:jellyfin_universal_player/screen_library_data.dart';
 import 'mobile_advanced_audio.dart';
 import 'mobile_catalog.dart';
 import 'mobile_decoder_choice.dart';
+import 'mobile_detail_entry.dart';
 import 'mobile_home.dart';
 import 'mobile_lan_http.dart';
 import 'mobile_media_details.dart';
@@ -721,6 +722,7 @@ class _Library extends StatefulWidget {
 class _LibraryState extends State<_Library>
     with SingleTickerProviderStateMixin {
   var _tab = CinemaTab.home;
+  final _detailEntry = MobileDetailEntry();
   final _avatarCancellation = Completer<void>();
   Timer? _avatarTimeout;
   late final _avatar = _fetchAvatar();
@@ -882,6 +884,7 @@ class _LibraryState extends State<_Library>
   }
 
   void _openLibrary(JellyfinLibrary library) {
+    _detailEntry.cancel();
     unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => library.isMusic
           ? MobileMusicPage(
@@ -894,54 +897,31 @@ class _LibraryState extends State<_Library>
               api: widget.api,
               library: library,
               details: _details,
-              openDetails: _open,
             ),
     )));
   }
 
-  Widget _details(JellyfinItem item) => MobileMediaDetails(
-        key: ValueKey(item.id),
+  Widget _details(MobileDetailData data) => MobileMediaDetails(
+        key: ValueKey(data.item.id),
         api: widget.api,
-        item: item,
+        item: data.item,
+        currentEpisodeId: data.currentEpisodeId,
+        initialEpisodes: data.episodes,
         play: _play,
         trial: _hdrLab ? _offerHdr10Trial : null,
       );
 
-  void _open(JellyfinItem item) {
-    unawaited(pushMobileMediaDetails(
-      context,
-      title: item.seriesName ?? item.name,
-      details: (_) => _details(item),
-    ));
-  }
-
-  void _openHomeDetails(JellyfinItem item) {
-    final seriesId = item.seriesId?.trim();
-    if (item.type != 'Episode' || seriesId == null || seriesId.isEmpty) {
-      _open(item);
-      return;
-    }
-    // Open the show immediately using the episode's parent ID. Metadata can
-    // arrive later without blocking browsing the show's episodes.
-    final series = JellyfinItem(
-      id: seriesId,
-      name: item.seriesName?.trim().isNotEmpty == true
-          ? item.seriesName!
-          : '剧集',
-      type: 'Series',
-    );
-    unawaited(pushMobileMediaDetails(
-      context,
-      title: series.name,
-      details: (_) => MobileMediaDetails(
+  Future<void> _openHomeDetails(JellyfinItem item) => _detailEntry.open(
+        context,
         api: widget.api,
-        item: series,
-        loadMetadata: true,
-        play: _play,
-        trial: _hdrLab ? _offerHdr10Trial : null,
-      ),
-    ));
-  }
+        item: item,
+        openParentSeries: true,
+        show: (data) => unawaited(pushMobileMediaDetails(
+          context,
+          title: data.item.seriesName ?? data.item.name,
+          details: (_) => _details(data),
+        )),
+      );
 
   Future<void> _offerHdr10Trial(JellyfinItem item) async {
     final choice = await showDialog<_HdrTrialPath>(
@@ -974,8 +954,8 @@ class _LibraryState extends State<_Library>
       final navigator = Navigator.of(context);
       await _withVideoAudio(() async {
         if (!navigator.mounted) return;
-        await navigator.push<void>(MaterialPageRoute(
-          builder: (_) => MobileHdrSurfacePage(api: widget.api, item: item),
+        await navigator.push<void>(MobileVideoRoute<void>(
+          page: (_) => MobileHdrSurfacePage(api: widget.api, item: item),
         ));
       });
     } else {
@@ -984,6 +964,7 @@ class _LibraryState extends State<_Library>
   }
 
   Future<void> _play(JellyfinItem item, {bool hdr10Trial = false}) async {
+    _detailEntry.cancel();
     final custom = widget.playbackBuilder;
     final cacheSizeMiB = custom == null ? await _cacheSizeMiB : null;
     final videoOutput = custom == null && !hdr10Trial
@@ -1003,35 +984,67 @@ class _LibraryState extends State<_Library>
       try {
         var target = item;
         var episodeTracks = const MobileEpisodeTracks();
-        var continueFullscreen = !hdr10Trial;
+        var switchingEpisode = false;
         var decoder = savedDecoder;
         Duration? decoderResume;
         String? decoderMediaSource;
         while (mounted && navigator.mounted) {
-          final playing = target;
-          final inheritedTracks = episodeTracks;
-          final resumeFullscreen = continueFullscreen;
-          final playingDecoder = decoder;
-          final playingResume = decoderResume;
-          final playingSource = decoderMediaSource;
+          final routeDecoder = decoder;
+          var entry = (
+            item: target,
+            tracks: episodeTracks,
+            resume: decoderResume,
+            source: decoderMediaSource,
+            switching: switchingEpisode,
+          );
           final exit = await navigator.push<MobilePlaybackExitResult>(
-            MaterialPageRoute(
-              builder: (context) =>
-                  custom?.call(widget.api, playing) ??
-                  MobileVideoPage(
-                    api: widget.api,
-                    item: playing,
-                    videoOutput: videoOutput,
-                    decoderChoice: playingDecoder,
-                    decoderResume: playingResume,
-                    decoderMediaSourceId: playingSource,
-                    videoCacheMiB: cacheSizeMiB,
-                    audioOutput: audioOutput,
-                    hdr10Trial: hdr10Trial,
-                    episodeTracks: inheritedTracks,
-                    startFullscreen: resumeFullscreen,
-                    presentation: presentation,
-                  ),
+            MobileVideoRoute<MobilePlaybackExitResult>(
+              page: (_) => StatefulBuilder(
+                builder: (context, updatePlayer) {
+                  final current = entry;
+                  return MobileEpisodeHandoff(
+                    onSwitch: (result) {
+                      final next = result.next;
+                      if (hdr10Trial ||
+                          next == null ||
+                          next.id == current.item.id ||
+                          !identical(entry.item, current.item)) {
+                        return false;
+                      }
+                      updatePlayer(() {
+                        target = next;
+                        entry = (
+                          item: next,
+                          tracks: result.episodeTracks ??
+                              const MobileEpisodeTracks(),
+                          resume: null,
+                          source: null,
+                          switching: true,
+                        );
+                      });
+                      return true;
+                    },
+                    child: KeyedSubtree(
+                      key: ValueKey(current.item.id),
+                      child: custom?.call(widget.api, current.item) ??
+                          MobileVideoPage(
+                            api: widget.api,
+                            item: current.item,
+                            videoOutput: videoOutput,
+                            decoderChoice: routeDecoder,
+                            decoderResume: current.resume,
+                            decoderMediaSourceId: current.source,
+                            videoCacheMiB: cacheSizeMiB,
+                            audioOutput: audioOutput,
+                            hdr10Trial: hdr10Trial,
+                            episodeTracks: current.tracks,
+                            switchingEpisode: current.switching,
+                            presentation: presentation,
+                          ),
+                    ),
+                  );
+                },
+              ),
             ),
           );
           if (exit?.decoderChoice case final choice? when !hdr10Trial) {
@@ -1050,13 +1063,13 @@ class _LibraryState extends State<_Library>
             decoderResume = change.resumeAt;
             decoderMediaSource = change.mediaSourceId;
             episodeTracks = change.episodeTracks ?? const MobileEpisodeTracks();
-            continueFullscreen = change.continueFullscreen;
+            switchingEpisode = false;
             continue;
           }
           final next = exit?.next;
-          if (!hdr10Trial && next != null && next.id != playing.id) {
+          if (!hdr10Trial && next != null && next.id != target.id) {
             episodeTracks = exit?.episodeTracks ?? const MobileEpisodeTracks();
-            continueFullscreen = exit?.continueFullscreen == true;
+            switchingEpisode = true;
             target = next;
             decoderResume = null;
             decoderMediaSource = null;
@@ -1094,6 +1107,7 @@ class _LibraryState extends State<_Library>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false) _detailEntry.cancel();
     if (!_entered) {
       _entered = true;
       _playTabEntrance();
@@ -1111,6 +1125,7 @@ class _LibraryState extends State<_Library>
   @override
   void dispose() {
     _cancelAvatar();
+    _detailEntry.dispose();
     _tabEnter.dispose();
     _homeScroll.dispose();
     super.dispose();
@@ -1118,6 +1133,7 @@ class _LibraryState extends State<_Library>
 
   void _selectTab(CinemaTab tab) {
     if (tab != _tab) {
+      _detailEntry.cancel();
       FocusManager.instance.primaryFocus?.unfocus();
       _playTabEntrance();
       setState(() => _tab = tab);
@@ -1171,6 +1187,7 @@ class _LibraryState extends State<_Library>
                         api: widget.api,
                         details: _details,
                         embedded: true,
+                        active: _tab == CinemaTab.search,
                       ),
                   },
                 ),
@@ -1194,7 +1211,11 @@ class _LibraryState extends State<_Library>
         child: Stack(
           children: [
             Positioned.fill(
-                child: _home(layout, headerTop + MobileServerAvatar.size + 4)),
+              child: _detailEntry.withProgress(
+                _home(layout, headerTop + MobileServerAvatar.size + 4),
+                top: headerTop + MobileServerAvatar.size + 4,
+              ),
+            ),
             if (inset.bottom > 0)
               Positioned(
                 bottom: 0,
@@ -1323,20 +1344,49 @@ class _VideoLibraryPage extends StatefulWidget {
     required this.api,
     required this.library,
     required this.details,
-    required this.openDetails,
   });
 
   final JellyfinApi api;
   final JellyfinLibrary library;
-  final Widget Function(JellyfinItem) details;
-  final ValueChanged<JellyfinItem> openDetails;
+  final MobileDetailsBuilder details;
 
   @override
   State<_VideoLibraryPage> createState() => _VideoLibraryPageState();
 }
 
 class _VideoLibraryPageState extends State<_VideoLibraryPage> {
-  JellyfinItem? _selected;
+  final _detailEntry = MobileDetailEntry();
+  MobileDetailData? _selected;
+
+  void _open(JellyfinItem item) => unawaited(_detailEntry.open(
+        context,
+        api: widget.api,
+        item: item,
+        show: (data) {
+          if (CinemaBrowseLayout.androidUsesDetailPane(
+              MediaQuery.sizeOf(context))) {
+            setState(() => _selected = data);
+          } else {
+            unawaited(pushMobileMediaDetails(
+              context,
+              title: data.item.seriesName ?? data.item.name,
+              details: (_) => widget.details(data),
+            ));
+          }
+        },
+      ));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false) _detailEntry.cancel();
+  }
+
+  @override
+  void dispose() {
+    _detailEntry.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -1348,6 +1398,7 @@ class _VideoLibraryPageState extends State<_VideoLibraryPage> {
               tooltip: '搜索此媒体库',
               icon: const Icon(Icons.search_rounded),
               onPressed: () {
+                _detailEntry.cancel();
                 unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
                   builder: (_) => MobileSearchPage(
                     api: widget.api,
@@ -1369,13 +1420,13 @@ class _VideoLibraryPageState extends State<_VideoLibraryPage> {
               return Row(
                 children: [
                   Expanded(
-                    child: MobileCatalog(
-                      api: widget.api,
-                      library: widget.library,
-                      layout: CinemaBrowseLayout.android(window),
-                      onOpen: split
-                          ? (item) => setState(() => _selected = item)
-                          : widget.openDetails,
+                    child: _detailEntry.withProgress(
+                      MobileCatalog(
+                        api: widget.api,
+                        library: widget.library,
+                        layout: CinemaBrowseLayout.android(window),
+                        onOpen: _open,
+                      ),
                     ),
                   ),
                   if (selected != null)
@@ -1389,12 +1440,19 @@ class _VideoLibraryPageState extends State<_VideoLibraryPage> {
                               alignment: Alignment.centerRight,
                               child: IconButton(
                                 tooltip: '关闭详情',
-                                onPressed: () =>
-                                    setState(() => _selected = null),
+                                onPressed: () {
+                                  _detailEntry.cancel();
+                                  setState(() => _selected = null);
+                                },
                                 icon: const Icon(Icons.close),
                               ),
                             ),
-                            Expanded(child: widget.details(selected)),
+                            Expanded(
+                              child: MobileInlineMediaDetails(
+                                key: ObjectKey(selected),
+                                child: widget.details(selected),
+                              ),
+                            ),
                           ],
                         ),
                       ),

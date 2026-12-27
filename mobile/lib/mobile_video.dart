@@ -38,7 +38,6 @@ import 'mobile_playback_visibility.dart';
 import 'mobile_playback_presentation.dart';
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_hdr_format.dart';
-import 'mobile_home.dart' show CinemaArtwork;
 import 'mobile_network_recovery.dart';
 import 'mobile_output_badge.dart';
 import 'mobile_original_output.dart';
@@ -89,7 +88,7 @@ class MobileVideoPage extends StatefulWidget {
     this.audioOutput = MobileAudioOutput.pcm,
     this.hdr10Trial = false,
     this.episodeTracks = const MobileEpisodeTracks(),
-    this.startFullscreen = true,
+    this.switchingEpisode = false,
     this.presentation,
   });
   final JellyfinApi api;
@@ -102,7 +101,7 @@ class MobileVideoPage extends StatefulWidget {
   final MobileAudioOutput audioOutput;
   final bool hdr10Trial;
   final MobileEpisodeTracks episodeTracks;
-  final bool startFullscreen;
+  final bool switchingEpisode;
   final MobilePlaybackPresentation? presentation;
 
   @override
@@ -144,9 +143,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _canUseTools &&
       _hasShownInitialPicture &&
       !_background &&
-      _videoFullscreen &&
       (_pip?.fullSizeVisible ?? true) &&
-      _player.state.playing &&
+      (_pipPlaying ||
+          (_playback.requestedPlaying &&
+              (_waitingForConnection || _media3Recovering))) &&
       !_player.state.completed;
 
   void _syncRefreshRate() => _refreshRate.setActive(_canMatchRefreshRate);
@@ -333,7 +333,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _dolbyQualityReady &&
       _dolbyQuality?.nativeHdrSubtitles == true;
   bool _nativeFailed = false;
-  bool _videoFullscreen = false;
   bool _disposeStarted = false;
 
   bool get _nativeCurrent =>
@@ -553,19 +552,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   late final _presentation =
       widget.presentation ?? MobilePlaybackPresentation();
-
-  Future<void> _setVideoFullscreen(bool enabled) {
-    if (!mounted || _leaving) return Future<void>.value();
-    setState(() => _videoFullscreen = enabled);
-    _syncRefreshRate();
-    return _presentation.setLandscape(enabled);
-  }
-
-  // Keep both engines on the playback route. Back leaves playback; the
-  // dedicated fullscreen control only toggles presentation.
-  void _toggleVideoFullscreen() {
-    unawaited(_setVideoFullscreen(!_videoFullscreen).catchError((Object _) {}));
-  }
+  Future<void>? _entrance;
 
   late final _subtitles = MobileSubtitleSelection(
     apply: _applyPrimarySubtitle,
@@ -850,8 +837,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (!widget.hdr10Trial) {
-      _videoFullscreen = widget.startFullscreen;
-      if (_videoFullscreen) unawaited(_presentation.setLandscape(true));
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         _gestureLevels =
             AndroidVideoGestureLevels(current: () => _gesturesCurrent);
@@ -873,6 +858,18 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       unawaited(_probePip());
     }
     _observePlayer();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_entrance != null) return;
+    _entrance = widget.hdr10Trial
+        ? WidgetsBinding.instance.endOfFrame
+        : _presentation.prepareEntrance(
+            View.of(context),
+            current: () => mounted && !_leaving && !_disposeStarted,
+          );
     unawaited(_open());
   }
 
@@ -1493,6 +1490,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         mediaSourceId: widget.decoderMediaSourceId,
         resumeAt: widget.decoderResume);
     bool current() => mounted && !_leaving && !_disposeStarted;
+    await _entrance;
     if (!current()) return;
     _source = original;
     final video = original.plan.videoTrack;
@@ -1961,6 +1959,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (!mounted || _leaving) return;
     final source =
         await negotiateMobileHdr10Trial(widget.api, widget.item, audio: audio);
+    await _entrance;
     if (!mounted || _leaving) return;
     _source = source;
     await _prepareTexture();
@@ -2111,7 +2110,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (dolbyPending != null && !dolbyPending.isCompleted) {
       dolbyPending.complete(null);
     }
-    if (widget.presentation == null) unawaited(_presentation.release());
+    if (!widget.hdr10Trial && widget.presentation == null) {
+      unawaited(_presentation.release());
+    }
     WidgetsBinding.instance.removeObserver(this);
     _pip?.dispose();
     unawaited(_cancelPlayerObservers());
@@ -2272,7 +2273,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       if (sourceRange != MobileHdrDiagnostics.unknown)
         '原片动态范围（Jellyfin）': sourceRange,
       if (display != null) '当前屏幕支持的 HDR 格式': display.label,
-      if (display?.luminanceLabel case final label?) '系统报告的 HDR 亮度': label,
+      if (display?.luminanceLabel case final label?)
+        AndroidHdrDisplayCapabilities.luminanceField: label,
       if (codec != null && codec.isNotEmpty) '当前送入的音轨编码': codec.toUpperCase(),
       if (channels != null && channels > 0) '当前音轨声道（Media3）': '$channels',
       if (sampleRate != null && sampleRate > 0)
@@ -2428,17 +2430,26 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
+  bool _episodePickerOpen = false;
+
   Future<void> _chooseEpisode(
       BuildContext surface, MobilePlayerAnchor? anchor) async {
     final id = widget.item.seriesId;
-    if (!_canUseTools || id == null || id.isEmpty) return;
+    if (_episodePickerOpen || !_canUseTools || id == null || id.isEmpty) return;
     _cancelAutoplay();
-    final next = await showMobileEpisodes(
-      surface,
-      episodes: widget.api.fetchSeriesEpisodes(id),
-      activeId: widget.item.id,
-      anchor: anchor,
-    );
+    _episodePickerOpen = true;
+    final JellyfinItem? next;
+    try {
+      next = await showMobileEpisodes(
+        surface,
+        episodes: widget.api.fetchSeriesEpisodes(id),
+        activeId: widget.item.id,
+        anchor: anchor,
+        current: () => _canUseTools && !_background,
+      );
+    } finally {
+      _episodePickerOpen = false;
+    }
     if (next == null || !surface.mounted || !_canUseTools) return;
     await _advanceEpisode(surface, next);
   }
@@ -2454,7 +2465,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final resume = _source == null
         ? (widget.decoderResume ?? widget.item.resumeAt)
         : current;
-    final fullscreen = _videoFullscreen;
     final settled = _leave();
     await settled.timeout(MobilePlaybackExit.gracePeriod, onTimeout: () {});
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
@@ -2466,7 +2476,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             _source?.plan.mediaSourceId ??
             widget.decoderMediaSourceId,
         episodeTracks: _episodeTracks,
-        continueFullscreen: fullscreen,
       ));
     }
   }
@@ -2479,7 +2488,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return;
     }
     _advancing = true;
-    final keepFullscreen = _videoFullscreen;
     _cancelAutoplay();
     if (!_canUseTools || _background) {
       _advancing = false;
@@ -2488,12 +2496,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     final settled = _leave();
     await settled.timeout(MobilePlaybackExit.gracePeriod, onTimeout: () {});
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.of(context).pop(MobilePlaybackExitResult(
+      final result = MobilePlaybackExitResult(
         settled,
         next: next,
         episodeTracks: _episodeTracks,
-        continueFullscreen: keepFullscreen,
-      ));
+      );
+      if (!MobileEpisodeHandoff.switchTo(context, result)) {
+        Navigator.of(context).pop(result);
+      }
     }
   }
 
@@ -2538,19 +2548,24 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         const [];
   }
 
+  Future<void> _setPlaybackRate(double rate) async {
+    // A held speed can be restored while the app is backgrounding or the
+    // decoder is recovering, as long as this playback session still exists.
+    if (!mounted || !_opened || _leaving) return;
+    _mpvAudioChanging = true;
+    try {
+      if (rate != 1) await _mpvDirectAudio?.clear();
+      if (mounted && !_leaving) await _player.setRate(rate);
+    } finally {
+      _mpvAudioChanging = false;
+      unawaited(_refreshMpvAudio());
+    }
+  }
+
   Widget _optionsButton() => MobileVideoOptionsButton(
         readRate: () => _player.state.rate,
         setRate: (rate) async {
-          if (_canUseTools) {
-            _mpvAudioChanging = true;
-            try {
-              if (rate != 1) await _mpvDirectAudio?.clear();
-              if (_canUseTools) await _player.setRate(rate);
-            } finally {
-              _mpvAudioChanging = false;
-              unawaited(_refreshMpvAudio());
-            }
-          }
+          if (_canUseTools) await _setPlaybackRate(rate);
         },
         readChapters: _readChapters,
         readDiagnostics: _readDiagnostics,
@@ -2627,15 +2642,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _playbackSurface = surface;
     Widget controls(bool compact) => Stack(fit: StackFit.expand, children: [
           if (!compact && !_hasShownInitialPicture)
-            MobileStartupBackdrop(
-              artwork: CinemaArtwork(
-                api: widget.api,
-                item: widget.item,
-                wide: true,
-                width: 720,
-                showFallbackIcon: false,
-              ),
-            ),
+            const MobileStartupBackdrop(),
           MobileVideoChrome(
             player: _player,
             title: widget.item.name,
@@ -2647,7 +2654,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
                         .join('  ·  ')
                     : widget.item.subtitle,
             ready: _canUseTools,
-            fullscreen: _videoFullscreen,
+            playRequested: () => _playback.requestedPlaying,
             playbackStatus: _playbackStatus(),
             decoderPicker: !compact && !widget.hdr10Trial
                 ? MobileDecoderPicker(
@@ -2659,14 +2666,11 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             gestureLevels: _gestureLevels,
             gestureCurrent: _gestureLevels == null
                 ? null
-                : () =>
-                    _gesturesCurrent &&
-                    surface.mounted &&
-                    ModalRoute.of(surface)?.isCurrent == true,
+                : () => _gesturesCurrent,
+            setRate: _setPlaybackRate,
             enterPictureInPicture:
                 _canEnterPip ? () => unawaited(_enterPip(surface)) : null,
             back: () => unawaited(Navigator.of(surface).maybePop()),
-            toggleFullscreen: _toggleVideoFullscreen,
             activeSegment: _activeSegment,
             showFlutterCaptions: !_mpvNativeHdrSubtitles,
             secondaryText: !_playback.usingAlternate ? _secondary?.text : null,
@@ -2713,6 +2717,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     if (_error == null && !loading && !recovering && !reconnecting) return null;
     return MobileVideoStatus(
       onStartupBackdrop: !_hasShownInitialPicture,
+      switchingEpisode: widget.switchingEpisode && !_hasShownInitialPicture,
       error: _error,
       loading: loading,
       hasSource: _source != null,

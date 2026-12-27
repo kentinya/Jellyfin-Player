@@ -32,7 +32,7 @@ Future<T?> pushDesktopPage<T>(BuildContext context, WidgetBuilder page,
               Tween(begin: const Offset(.028, 0), end: Offset.zero),
             ),
             textDirection: Directionality.of(context),
-            child: child,
+            child: RepaintBoundary(child: child),
           ),
         ),
       );

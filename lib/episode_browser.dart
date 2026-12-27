@@ -8,20 +8,23 @@ class EpisodeBrowser extends StatefulWidget {
   final JellyfinApi api;
   final Future<List<JellyfinItem>> Function() load;
   final JellyfinItem? current;
+  final String currentLabel;
   final ValueChanged<JellyfinItem> onSelect;
   const EpisodeBrowser({super.key, required this.api, required this.load,
-    this.current, required this.onSelect});
+    this.current, this.currentLabel = '正在播放', required this.onSelect});
 
   @override
   State<EpisodeBrowser> createState() => _EpisodeBrowserState();
 }
 
 class _EpisodeBrowserState extends State<EpisodeBrowser> {
+  static const _episodeExtent = 96.0;
   late Future<List<JellyfinItem>> future = widget.load();
   int? selectedSeason;
   bool seasonChosen = false;
   bool positionedCurrent = false;
   final scroll = ScrollController();
+  final _currentSeasonChip = GlobalKey();
 
   @override
   void dispose() { scroll.dispose(); super.dispose(); }
@@ -57,25 +60,32 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
       final episodes = sortEpisodes(snapshot.data ?? []);
       if (episodes.isEmpty) return const Center(child: Text('暂无可播放剧集'));
       final groups = <int?, List<JellyfinItem>>{};
+      JellyfinItem? listedCurrent;
       for (final episode in episodes) {
         groups.putIfAbsent(episode.parentIndexNumber, () => []).add(episode);
+        if (episode.id == widget.current?.id) listedCurrent = episode;
       }
+      final currentSeason =
+          (listedCurrent ?? widget.current)?.parentIndexNumber;
       final season = seasonChosen && groups.containsKey(selectedSeason) ? selectedSeason :
-        widget.current != null && groups.containsKey(widget.current!.parentIndexNumber)
-          ? widget.current!.parentIndexNumber :
+        widget.current != null && groups.containsKey(currentSeason)
+          ? currentSeason :
           groups.keys.firstWhere((key) => key != null && key > 0, orElse: () => groups.keys.first);
       final items = groups[season]!;
       final colors = Theme.of(context).colorScheme;
-      if (!positionedCurrent && widget.current != null) {
+      if (!positionedCurrent && !seasonChosen && listedCurrent != null) {
         positionedCurrent = true;
-        final index = items.indexWhere((item) => item.id == widget.current!.id);
-        if (index >= 0) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && scroll.hasClients) {
-              scroll.jumpTo((index * 96.0).clamp(0.0, scroll.position.maxScrollExtent).toDouble());
-            }
-          });
-        }
+        final index = items.indexOf(listedCurrent);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || seasonChosen || !scroll.hasClients) return;
+          final position = scroll.position;
+          final offset = index * _episodeExtent -
+              (position.viewportDimension - _episodeExtent) / 2;
+          scroll.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
+          if (_currentSeasonChip.currentContext case final chip?) {
+            Scrollable.ensureVisible(chip, alignment: .5);
+          }
+        });
       }
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
@@ -83,7 +93,11 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
             child: Row(children: [
               for (final entry in groups.entries)
                 Padding(padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(label: Text(_seasonName(entry.key)), selected: entry.key == season,
+                  child: ChoiceChip(
+                    key: listedCurrent != null && entry.key == currentSeason
+                        ? _currentSeasonChip
+                        : null,
+                    label: Text(_seasonName(entry.key)), selected: entry.key == season,
                     onSelected: (_) => setState(() {
                       selectedSeason = entry.key;
                       seasonChosen = true;
@@ -92,7 +106,9 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
             ]))),
         Padding(padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
           child: Text('${items.length} 集', style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12))),
-        Expanded(child: ListView.builder(key: ValueKey(season), controller: scroll, itemExtent: 96, padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        Expanded(child: ListView.builder(
+          key: ValueKey(season), controller: scroll, itemExtent: _episodeExtent,
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
           itemCount: items.length, itemBuilder: (context, index) {
             final item = items[index];
             final current = item.id == widget.current?.id;
@@ -121,7 +137,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                         maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontWeight: FontWeight.w600, color: current ? colors.primary : null)),
                       const SizedBox(height: 5),
-                      Text(current ? '正在播放' : _progress(item),
+                      Text(current ? widget.currentLabel : _progress(item),
                         style: TextStyle(color: current ? colors.primary : colors.onSurfaceVariant, fontSize: 12)),
                       if (item.overview?.isNotEmpty == true) Padding(padding: const EdgeInsets.only(top: 5),
                         child: Text(item.overview!, maxLines: 1, overflow: TextOverflow.ellipsis,

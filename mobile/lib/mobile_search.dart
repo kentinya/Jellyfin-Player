@@ -6,6 +6,7 @@ import 'package:jellyfin_universal_player/cinema_browse.dart';
 import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
+import 'mobile_detail_entry.dart';
 import 'mobile_home.dart';
 import 'mobile_page_route.dart';
 
@@ -16,12 +17,14 @@ class MobileSearchPage extends StatefulWidget {
     required this.details,
     this.library,
     this.embedded = false,
+    this.active = true,
   });
 
   final JellyfinApi api;
-  final Widget Function(JellyfinItem) details;
+  final MobileDetailsBuilder details;
   final JellyfinLibrary? library;
   final bool embedded;
+  final bool active;
 
   @override
   State<MobileSearchPage> createState() => _MobileSearchPageState();
@@ -40,11 +43,13 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
   var _busy = false;
   var _more = false;
   String? _error;
-  JellyfinItem? _selected;
+  MobileDetailData? _selected;
+  final _detailEntry = MobileDetailEntry();
 
   void _change(String value) {
     final term = value.trim();
     if (term == _term) return;
+    _detailEntry.cancel();
     _debounce?.cancel();
     final generation = ++_generation;
     if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -113,21 +118,44 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
     }
   }
 
-  void _open(JellyfinItem item, {required bool split}) {
+  void _open(JellyfinItem item) {
     FocusManager.instance.primaryFocus?.unfocus();
-    if (split) {
-      setState(() => _selected = item);
-      return;
-    }
-    unawaited(pushMobileMediaDetails(
+    unawaited(_detailEntry.open(
       context,
-      title: item.seriesName ?? item.name,
-      details: (_) => widget.details(item),
+      api: widget.api,
+      item: item,
+      show: (data) {
+        final window = MediaQuery.sizeOf(context);
+        final width = window.width - MediaQuery.paddingOf(context).horizontal;
+        if (CinemaBrowseLayout.androidUsesDetailPane(
+            Size(width, window.height))) {
+          setState(() => _selected = data);
+        } else {
+          unawaited(pushMobileMediaDetails(
+            context,
+            title: data.item.seriesName ?? data.item.name,
+            details: (_) => widget.details(data),
+          ));
+        }
+      },
     ));
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false) _detailEntry.cancel();
+  }
+
+  @override
+  void didUpdateWidget(covariant MobileSearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active) _detailEntry.cancel();
+  }
+
+  @override
   void dispose() {
+    _detailEntry.dispose();
     _debounce?.cancel();
     _input.dispose();
     _scroll.dispose();
@@ -175,7 +203,7 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
                   final split = CinemaBrowseLayout.androidUsesDetailPane(
                     Size(size.maxWidth, MediaQuery.sizeOf(context).height),
                   );
-                  final results = _results(split);
+                  final results = _detailEntry.withProgress(_results(split));
                   if (!split) return results;
                   return Row(children: [
                     Expanded(flex: 3, child: results),
@@ -186,8 +214,8 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
                           ? const Center(child: Text('选一项查看详情'))
                           : Material(
                               color: palette.surface,
-                              child: KeyedSubtree(
-                                key: ValueKey(_selected!.id),
+                              child: MobileInlineMediaDetails(
+                                key: ObjectKey(_selected),
                                 child: widget.details(_selected!),
                               ),
                             ),
@@ -240,7 +268,7 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
             key: ValueKey('search-item-${item.id}'),
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            selected: split && _selected?.id == item.id,
+            selected: split && _selected?.item.id == item.id,
             selectedTileColor: CinemaGlassPalette.of(context).selection,
             leading: SizedBox(
               width: 41,
@@ -262,7 +290,7 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
               overflow: TextOverflow.ellipsis,
             ),
             trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => _open(item, split: split),
+            onTap: () => _open(item),
           ),
         );
       },

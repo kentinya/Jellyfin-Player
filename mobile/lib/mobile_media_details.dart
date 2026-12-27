@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -14,25 +15,66 @@ class MobileMediaDetails extends StatefulWidget {
     required this.item,
     required this.play,
     this.trial,
-    this.loadMetadata = false,
+    this.currentEpisodeId,
+    this.initialEpisodes,
   });
 
   final JellyfinApi api;
   final JellyfinItem item;
   final ValueChanged<JellyfinItem> play;
   final ValueChanged<JellyfinItem>? trial;
-  final bool loadMetadata;
+  final String? currentEpisodeId;
+  final AsyncSnapshot<List<JellyfinItem>>? initialEpisodes;
 
   @override
   State<MobileMediaDetails> createState() => _MobileMediaDetailsState();
 }
 
 class _MobileMediaDetailsState extends State<MobileMediaDetails> {
-  late final Future<JellyfinItem>? _metadata =
-      widget.loadMetadata ? widget.api.fetchItem(widget.item.id) : null;
-  late Future<List<JellyfinItem>> _episodes =
-      widget.api.fetchSeriesEpisodes(widget.item.id);
+  static const _episodeLoadingDelay = Duration(milliseconds: 300);
+  static const _minimumEpisodeLoading = Duration(milliseconds: 160);
+  late Future<List<JellyfinItem>>? _episodes =
+      widget.initialEpisodes == null ? _loadEpisodes() : null;
+  Timer? _episodeLoadingTimer, _episodeLoadingHoldTimer;
+  Completer<void>? _episodeLoadingHold;
+  final _showEpisodeLoading = ValueNotifier(false);
   int _seasonIndex = 0;
+
+  Future<List<JellyfinItem>> _loadEpisodes() async {
+    _cancelEpisodeLoading();
+    _episodeLoadingHold = null;
+    _showEpisodeLoading.value = false;
+    final timer = _episodeLoadingTimer = Timer(
+      _episodeLoadingDelay,
+      () {
+        final hold = _episodeLoadingHold = Completer<void>();
+        _episodeLoadingHoldTimer = Timer(_minimumEpisodeLoading, hold.complete);
+        _showEpisodeLoading.value = true;
+      },
+    );
+    try {
+      return await widget.api.fetchSeriesEpisodes(widget.item.id);
+    } finally {
+      timer.cancel();
+      // Don't let a reply just after the threshold flash the bar for one frame.
+      if (_episodeLoadingHold case final hold?) await hold.future;
+    }
+  }
+
+  void _cancelEpisodeLoading() {
+    _episodeLoadingTimer?.cancel();
+    _episodeLoadingHoldTimer?.cancel();
+    if (_episodeLoadingHold case final hold? when !hold.isCompleted) {
+      hold.complete();
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelEpisodeLoading();
+    _showEpisodeLoading.dispose();
+    super.dispose();
+  }
 
   Future<void> _openSpecifications(JellyfinItem item) async {
     var request = widget.api.fetchMediaSpecifications(item);
@@ -104,9 +146,9 @@ class _MobileMediaDetailsState extends State<MobileMediaDetails> {
           final palette = CinemaGlassPalette.of(context);
           final margin = bounds.maxWidth >= 620 ? 28.0 : 16.0;
           final gutter = math.max(margin, (bounds.maxWidth - 1060) / 2);
-          final topInset = bounds.maxWidth >= 350 && bounds.maxHeight >= 450
-              ? margin + 16
-              : margin;
+          // A keyboard or window inset may change height during navigation;
+          // keep the header anchored at the same inset for this width.
+          final topInset = bounds.maxWidth >= 350 ? margin + 16 : margin;
           final contentWidth = math.max(0.0, bounds.maxWidth - gutter * 2);
           final heroHeight = math.min(
             bounds.maxHeight,
@@ -152,22 +194,13 @@ class _MobileMediaDetailsState extends State<MobileMediaDetails> {
               Material(
                 type: MaterialType.transparency,
                 child: CustomScrollView(
+                  primary: false,
                   slivers: [
                     SliverPadding(
                       padding:
                           EdgeInsets.fromLTRB(gutter, topInset, gutter, 16),
                       sliver: SliverToBoxAdapter(
-                        child: FutureBuilder<JellyfinItem>(
-                          future: _metadata,
-                          builder: (_, snapshot) {
-                            final found = snapshot.data;
-                            final item = found?.type == widget.item.type &&
-                                    found?.id == widget.item.id
-                                ? found!
-                                : widget.item;
-                            return _header(item, width: contentWidth);
-                          },
-                        ),
+                        child: _header(widget.item, width: contentWidth),
                       ),
                     ),
                     if (widget.item.type == 'Series')
@@ -201,12 +234,16 @@ class _MobileMediaDetailsState extends State<MobileMediaDetails> {
       borderRadius: BorderRadius.circular(roomy ? 20 : 13),
       child: AspectRatio(
         aspectRatio: compactRow ? 2 / 3 : 16 / 9,
-        child: CinemaArtwork(
-          api: widget.api,
-          item: item,
-          wide: !compactRow,
-          preferPoster: compactRow,
-          width: roomy ? 620 : 360,
+        child: ColoredBox(
+          color: CinemaGlassPalette.of(context).selection,
+          child: CinemaArtwork(
+            api: widget.api,
+            item: item,
+            wide: !compactRow,
+            preferPoster: compactRow,
+            easeIn: true,
+            width: roomy ? 620 : 360,
+          ),
         ),
       ),
     );
@@ -272,10 +309,10 @@ class _MobileMediaDetailsState extends State<MobileMediaDetails> {
   }
 
   Widget _detailCard({required bool roomy, required Widget child}) {
-    final palette = CinemaGlassPalette.of(context);
     return CinemaGlassPane(
       radius: roomy ? 22 : 17,
-      opacity: palette.isDark ? .76 : .88,
+      // Keep the card color stable as the artwork behind it resolves.
+      opacity: 1,
       shadow: false,
       child: Padding(
         padding: EdgeInsets.all(roomy ? 20 : 12),
@@ -441,15 +478,39 @@ class _MobileMediaDetailsState extends State<MobileMediaDetails> {
         ],
       );
 
+  Widget _episodeHeading(BuildContext context) =>
+      Text('剧集', style: Theme.of(context).textTheme.titleLarge);
+
   Widget _episodeList() => FutureBuilder<List<JellyfinItem>>(
         future: _episodes,
-        builder: (context, snapshot) {
+        builder: (context, loading) {
+          final snapshot = _episodes == null ? widget.initialEpisodes! : loading;
+          if (snapshot.connectionState != ConnectionState.done) {
+            // For fast responses the heading, season tabs, and rows appear
+            // together, without painting an incomplete section first.
+            return ValueListenableBuilder<bool>(
+              valueListenable: _showEpisodeLoading,
+              builder: (context, show, _) => SliverToBoxAdapter(
+                child: show
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _episodeHeading(context),
+                          const SizedBox(height: 10),
+                          const LinearProgressIndicator(minHeight: 2),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            );
+          }
           final palette = CinemaGlassPalette.of(context);
           final seasons = <int?, List<JellyfinItem>>{};
           for (final episode in snapshot.data ?? const <JellyfinItem>[]) {
             (seasons[episode.parentIndexNumber] ??= []).add(episode);
           }
           final entries = seasons.entries.toList();
+          final currentId = widget.currentEpisodeId;
           final index = math.min(_seasonIndex, math.max(0, entries.length - 1));
           final episodes =
               entries.isEmpty ? const <JellyfinItem>[] : entries[index].value;
@@ -458,6 +519,50 @@ class _MobileMediaDetailsState extends State<MobileMediaDetails> {
                 0 => '特别篇',
                 _ => '第 $number 季',
               };
+          Widget episodeTile(BuildContext context, int index) {
+            final episode = episodes[index];
+            final current = episode.id == currentId;
+            final status = [
+              if (episode.indexNumber case final n?) '第 $n 集',
+              if (current) '当前集',
+              if (episode.hasResume) '继续观看' else if (episode.played) '已观看',
+            ].join(' · ');
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: ListTile(
+                key: ValueKey('mobile-detail-episode-${episode.id}'),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+                selected: current,
+                selectedTileColor: palette.accent.withValues(alpha: .12),
+                tileColor: palette.selection,
+                leading: Icon(
+                  Icons.play_circle_outline_rounded,
+                  color: palette.accent,
+                ),
+                title: Text(episode.name,
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+                subtitle: status.isEmpty ? null : Text(status),
+                onTap: () => widget.play(episode),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    tooltip: '媒体规格',
+                    onPressed: () => _openSpecifications(episode),
+                    icon: const Icon(Icons.info_outline_rounded),
+                  ),
+                  if (widget.trial != null)
+                    PopupMenuButton<String>(
+                      tooltip: '剧集播放选项',
+                      onSelected: (_) => widget.trial?.call(episode),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 'hdr10', child: Text('HDR10 试播')),
+                      ],
+                    ),
+                ]),
+              ),
+            );
+          }
+
           return SliverMainAxisGroup(slivers: [
             SliverToBoxAdapter(
               child: Padding(
@@ -465,7 +570,7 @@ class _MobileMediaDetailsState extends State<MobileMediaDetails> {
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('剧集', style: Theme.of(context).textTheme.titleLarge),
+                      _episodeHeading(context),
                       if (seasons.length > 1)
                         SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
@@ -485,19 +590,21 @@ class _MobileMediaDetailsState extends State<MobileMediaDetails> {
                     ]),
               ),
             ),
-            if (snapshot.connectionState != ConnectionState.done)
-              const SliverToBoxAdapter(
-                  child: LinearProgressIndicator(minHeight: 2))
-            else if (snapshot.hasError)
+            if (snapshot.hasError)
               SliverToBoxAdapter(
                 child: ListTile(
                   title: Text(switch (snapshot.error) {
                     JellyfinApiException(:final message) => message,
+                    TimeoutException() => '剧集加载超时，请重试。',
                     _ => '暂时无法读取剧集',
                   }),
                   trailing: TextButton(
-                    onPressed: () => setState(() => _episodes =
-                        widget.api.fetchSeriesEpisodes(widget.item.id)),
+                    onPressed: () {
+                      final request = _loadEpisodes();
+                      setState(() {
+                        _episodes = request;
+                      });
+                    },
                     child: const Text('重试'),
                   ),
                 ),
@@ -507,49 +614,7 @@ class _MobileMediaDetailsState extends State<MobileMediaDetails> {
             else
               SliverList.builder(
                 itemCount: episodes.length,
-                itemBuilder: (_, index) {
-                  final episode = episodes[index];
-                  final status = [
-                    if (episode.indexNumber case final n?) '第 $n 集',
-                    if (episode.hasResume)
-                      '继续观看'
-                    else if (episode.played)
-                      '已观看',
-                  ].join(' · ');
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: ListTile(
-                      key: ValueKey('mobile-detail-episode-${episode.id}'),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                      tileColor: palette.selection,
-                      leading: Icon(
-                        Icons.play_circle_outline_rounded,
-                        color: palette.accent,
-                      ),
-                      title: Text(episode.name,
-                          maxLines: 2, overflow: TextOverflow.ellipsis),
-                      subtitle: status.isEmpty ? null : Text(status),
-                      onTap: () => widget.play(episode),
-                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                        IconButton(
-                          tooltip: '媒体规格',
-                          onPressed: () => _openSpecifications(episode),
-                          icon: const Icon(Icons.info_outline_rounded),
-                        ),
-                        if (widget.trial != null)
-                          PopupMenuButton<String>(
-                            tooltip: '剧集播放选项',
-                            onSelected: (_) => widget.trial?.call(episode),
-                            itemBuilder: (_) => const [
-                              PopupMenuItem(
-                                  value: 'hdr10', child: Text('HDR10 试播')),
-                            ],
-                          ),
-                      ]),
-                    ),
-                  );
-                },
+                itemBuilder: episodeTile,
               ),
           ]);
         },

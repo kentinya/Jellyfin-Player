@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,11 +10,14 @@ import 'package:jellyfin_universal_player/video_first_picture.dart';
 import 'package:jellyfin_universal_player/video_playback_loading.dart';
 import 'package:jellyfin_universal_player/video_playback_route.dart';
 
+const _windows = TargetPlatformVariant({TargetPlatform.windows});
+
 Widget _screen(Widget child) => MaterialApp(home: Scaffold(body: child));
 
 void main() {
-  testWidgets('covered playback transitions keep the viewport at full size',
+  testWidgets('Windows playback opens and returns without sliding',
       (tester) async {
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
     const player = Key('video-surface');
     const details = Key('details');
     bool? entered;
@@ -52,70 +56,39 @@ void main() {
     final detailsSize = tester.getSize(find.byKey(details));
     await tester.tap(find.text('播放'));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 90));
-    expect(offset(), allOf(greaterThan(0), lessThan(1)));
-    expect(entered, isNull);
-    expect(find.byKey(details), findsOneWidget);
+    if (windows) {
+      expect(slide, findsNothing);
+    } else {
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(offset(), allOf(greaterThan(0), lessThan(1)));
+      expect(entered, isNull);
+      expect(find.byKey(details), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(offset(), 0);
+    }
     expect(tester.getSize(find.byKey(player)), detailsSize);
-    await tester.pumpAndSettle();
     expect(entered, isTrue);
-    expect(offset(), 0);
     expect(find.byKey(details), findsNothing);
     await tester.tap(find.text('返回详情'));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 110));
-    expect(offset(), allOf(greaterThan(0), lessThan(1)));
+    if (!windows) {
+      await tester.pump(const Duration(milliseconds: 110));
+      expect(offset(), allOf(greaterThan(0), lessThan(1)));
+      expect(tester.getSize(find.byKey(player)), detailsSize);
+      await tester.pumpAndSettle();
+    }
     expect(find.byKey(details), findsOneWidget);
-    expect(tester.getSize(find.byKey(player)), detailsSize);
-    await tester.pumpAndSettle();
+    expect(slide, findsNothing);
     expect(find.byKey(player), findsNothing);
     expect(returned, isFalse);
     saved.complete();
     await tester.pump();
     expect(returned, isTrue);
-  });
-
-  testWidgets('fullscreen back exposes details without a reverse slide',
-      (tester) async {
-    final resize = Completer<void>();
-    final saved = Completer<void>();
-    var returned = false;
-    await tester.pumpWidget(_screen(Builder(builder: (context) {
-      return TextButton(
-        onPressed: () async {
-          await pushVideoPlayback<void>(context, (playerContext) {
-            final route = ModalRoute.of(playerContext)! as VideoPlaybackRoute;
-            return TextButton(
-              onPressed: () {
-                route.allowFullscreenReturn(
-                  handoff: resize.future,
-                  saved: saved.future,
-                );
-                Navigator.of(playerContext).pop();
-              },
-              child: const Text('退出全屏播放'),
-            );
-          });
-          returned = true;
-        },
-        child: const Text('详情'),
-      );
-    })));
-    await tester.tap(find.text('详情'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('退出全屏播放'));
-    await tester.pump();
-    expect(find.text('详情'), findsOneWidget);
-    expect(find.byKey(const ValueKey('video-route-slide')), findsNothing);
-    expect(find.text('退出全屏播放'), findsNothing);
-    expect(returned, isFalse);
-    resize.complete();
-    await tester.pump();
-    expect(returned, isFalse);
-    saved.complete();
-    await tester.pump();
-    expect(returned, isTrue);
-  });
+  },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.windows,
+      }));
 
   testWidgets('reduced motion opens immediately without sliding',
       (tester) async {
@@ -133,9 +106,8 @@ void main() {
     ));
     await tester.tap(find.text('播放'));
     await tester.pump();
-    final video = find.byKey(const ValueKey('video-route-slide'));
-    expect(
-        tester.widget<FractionalTranslation>(video).translation, Offset.zero);
+    expect(find.byKey(const ValueKey('video-route-slide')), findsNothing);
+    expect(find.text('画面'), findsOneWidget);
     expect(find.text('播放'), findsNothing);
   });
 
@@ -214,6 +186,27 @@ void main() {
     expect(covers, 1);
     expect(reveals, 1);
   });
+
+  testWidgets('Windows holds the artwork still and reveals in one frame',
+      (tester) async {
+    final image = MemoryImage(base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==',
+    ));
+    Widget cover(bool loading) => _screen(SizedBox.expand(
+          child: VideoPlaybackArtwork(visible: loading, image: image),
+        ));
+    final coverFinder = find.byKey(const ValueKey('video-artwork-wipe'));
+    double visibleWidth() => tester
+        .widget<ClipRect>(coverFinder)
+        .clipper!
+        .getClip(tester.getSize(coverFinder))
+        .width;
+
+    await tester.pumpWidget(cover(true));
+    expect(visibleWidth(), tester.getSize(coverFinder).width);
+    await tester.pumpWidget(cover(false));
+    expect(visibleWidth(), 0);
+  }, variant: _windows);
 
   test('the native probe ignores idle redraws and accepts a fresh video pass',
       () {

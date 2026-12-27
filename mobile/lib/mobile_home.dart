@@ -64,7 +64,7 @@ String artId(JellyfinItem item) =>
     item.seriesId?.isNotEmpty == true ? item.seriesId! : item.id;
 
 Widget _artwork(JellyfinApi api, Uri url, Widget Function() fallback,
-    {Alignment alignment = Alignment.center}) {
+    {Alignment alignment = Alignment.center, bool easeIn = false}) {
   final MobileLanMedia source;
   try {
     source = MobileLanMedia.resolve(api, url, image: true);
@@ -79,6 +79,17 @@ Widget _artwork(JellyfinApi api, Uri url, Widget Function() fallback,
     alignment: alignment,
     width: double.infinity,
     height: double.infinity,
+    frameBuilder: easeIn
+        ? (context, child, frame, synchronous) => synchronous ||
+                MediaQuery.disableAnimationsOf(context)
+            ? child
+            : AnimatedOpacity(
+                opacity: frame == null ? 0 : 1,
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                child: child,
+              )
+        : null,
     errorBuilder: (_, __, ___) => fallback(),
   );
 }
@@ -92,6 +103,7 @@ class CinemaArtwork extends StatelessWidget {
     this.width = 480,
     this.showFallbackIcon = true,
     this.preferPoster = false,
+    this.easeIn = false,
   });
 
   final JellyfinApi api;
@@ -99,6 +111,7 @@ class CinemaArtwork extends StatelessWidget {
   final bool wide, preferPoster;
   final int width;
   final bool showFallbackIcon;
+  final bool easeIn;
 
   @override
   Widget build(BuildContext context) {
@@ -120,17 +133,20 @@ class CinemaArtwork extends StatelessWidget {
     );
     Widget primary() => _artwork(
         api, api.imageUrl(id, width: wide ? 450 : width), () => fallback,
-        alignment: Alignment.topCenter);
+        alignment: Alignment.topCenter, easeIn: easeIn);
     if (preferPoster) {
       return _artwork(
         api,
         api.imageUrl(id, width: width),
-        () => _artwork(api, api.backdropUrl(id, width: width), () => fallback),
+        () => _artwork(api, api.backdropUrl(id, width: width), () => fallback,
+            easeIn: easeIn),
         alignment: Alignment.topCenter,
+        easeIn: easeIn,
       );
     }
     return wide
-        ? _artwork(api, api.backdropUrl(id, width: width), primary)
+        ? _artwork(api, api.backdropUrl(id, width: width), primary,
+            easeIn: easeIn)
         : primary();
   }
 }
@@ -154,12 +170,14 @@ class CinemaMediaBackdrop extends StatelessWidget {
     final backdropId = artId(item);
     Widget empty() => const SizedBox.expand();
     Widget backdrop(Widget Function() fallback) =>
-        _artwork(api, api.backdropUrl(backdropId, width: width), fallback);
+        _artwork(api, api.backdropUrl(backdropId, width: width), fallback,
+            easeIn: true);
     Widget cover(Widget Function() fallback) => _artwork(
           api,
           api.imageUrl(item.id, width: width),
           fallback,
           alignment: Alignment.topCenter,
+          easeIn: true,
         );
     // An episode thumbnail is more specific than the show's shared backdrop.
     return backdropId == item.id

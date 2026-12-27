@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_caption_style.dart';
 import 'package:jellyfin_cinema_mobile/mobile_player_panel.dart';
@@ -13,20 +15,39 @@ import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:media_kit/media_kit.dart';
 
 class _Engine extends PlatformPlayer {
-  _Engine({String caption = '', double? aspect})
+  _Engine({String caption = '', double? aspect, double rate = 1})
       : super(configuration: const PlayerConfiguration()) {
     state = PlayerState(
       playing: true,
       position: const Duration(minutes: 2),
       duration: const Duration(minutes: 40),
+      rate: rate,
       videoParams: VideoParams(dw: 1920, dh: 1080, aspect: aspect),
       subtitle: [caption, ''],
     );
   }
   final seeks = <Duration>[];
+  final rates = <double>[];
+  Future<void>? pendingBoost;
   @override
   Future<void> seek(Duration duration) async => seeks.add(duration);
-  void playing(bool value) => playingController.add(value);
+  @override
+  Future<void> setRate(double rate) async {
+    rates.add(rate);
+    if (rate == 2) await pendingBoost;
+    state = state.copyWith(rate: rate);
+  }
+
+  void position(Duration value) {
+    state = state.copyWith(position: value);
+    positionController.add(value);
+  }
+
+  void playing(bool value, {bool buffering = false}) {
+    state = state.copyWith(playing: value, buffering: buffering);
+    playingController.add(value);
+    bufferingController.add(buffering);
+  }
 }
 
 const surface = ValueKey('video-chrome-surface');
@@ -44,11 +65,14 @@ void viewport(WidgetTester t, Size size) {
 
 Widget chrome(Player player,
         {ThemeData? theme,
-        bool fullscreen = false,
         bool small = false,
         VoidCallback? enter,
         Widget? status,
         Widget? decoder,
+        bool Function()? playRequested,
+        bool ready = true,
+        bool gestures = false,
+        Future<void> Function(double)? setRate,
         Color? videoBackground,
         bool showFlutterCaptions = true,
         ValueNotifier<String>? secondary}) =>
@@ -61,8 +85,10 @@ Widget chrome(Player player,
           player: player,
           title: '海边车站',
           eyebrow: '潮汐来信 · 第 1 集',
-          ready: true,
-          fullscreen: fullscreen,
+          ready: ready,
+          playRequested: playRequested,
+          gestureCurrent: gestures ? () => true : null,
+          setRate: setRate,
           pictureInPicture: small,
           playbackStatus: status,
           showFlutterCaptions: showFlutterCaptions,
@@ -70,7 +96,6 @@ Widget chrome(Player player,
           decoderPicker: decoder,
           enterPictureInPicture: enter,
           back: () {},
-          toggleFullscreen: () {},
           tools: [
             for (final (label, icon) in const [
               ('选集', Icons.playlist_play),
@@ -124,7 +149,7 @@ void main() {
     const control =
         SizedBox(width: 90, height: 36, key: ValueKey('test-header-decoder'));
     final finder = find.byKey(const ValueKey('test-header-decoder'));
-    await t.pumpWidget(chrome(player, fullscreen: true, decoder: control));
+    await t.pumpWidget(chrome(player, decoder: control));
     final name = t.getCenter(find.byKey(title));
     final decoder = t.getCenter(finder);
     expect(decoder.dx, greaterThan(name.dx));
@@ -161,6 +186,11 @@ void main() {
     viewport(t, const Size(390, 844));
     final engine = _Engine();
     await t.pumpWidget(chrome(Player(platformPlayer: engine)));
+    expect(find.byIcon(Icons.replay_10_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.forward_10_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
+    expect(find.byIcon(Icons.fullscreen_exit_rounded), findsNothing);
+    expect(t.getCenter(find.byTooltip('暂停')).dx, closeTo(195, 1));
     final top = t.getCenter(find.byKey(title)).dy;
     final rail = t.getCenter(find.byKey(timeline)).dy;
     final frameBottom = (844 + 390 * 9 / 16) / 2;
@@ -191,8 +221,9 @@ void main() {
       (t) async {
     viewport(t, const Size(844, 390));
     final engine = _Engine();
-    await t
-        .pumpWidget(chrome(Player(platformPlayer: engine), fullscreen: true));
+    await t.pumpWidget(chrome(Player(platformPlayer: engine)));
+    expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
+    expect(find.byIcon(Icons.fullscreen_exit_rounded), findsNothing);
     expect(t.getCenter(find.byKey(timeline)).dy, greaterThan(300));
     await t.pump(const Duration(seconds: 4));
     await t.pump(const Duration(milliseconds: 180));
@@ -208,6 +239,257 @@ void main() {
     await engine.dispose();
   });
 
+  testWidgets('transport buttons still seek 10 seconds in both directions',
+      (t) async {
+    viewport(t, const Size(390, 844));
+    final engine = _Engine();
+    await t.pumpWidget(chrome(Player(platformPlayer: engine)));
+    await t.tap(find.byTooltip('后退 10 秒'));
+    await t.tap(find.byTooltip('前进 10 秒'));
+    expect(engine.seeks, [
+      const Duration(minutes: 1, seconds: 50),
+      const Duration(minutes: 2, seconds: 10),
+    ]);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  for (final (size, left, right) in [
+    (const Size(390, 844), const Offset(65, 422), const Offset(325, 422)),
+    (const Size(844, 390), const Offset(145, 195), const Offset(695, 195)),
+  ]) {
+    testWidgets(
+        'double taps skip 10 seconds and do not reveal controls at $size',
+        (t) async {
+      viewport(t, size);
+      final engine = _Engine();
+      await t
+          .pumpWidget(chrome(Player(platformPlayer: engine), gestures: true));
+      await t.pump(const Duration(seconds: 4));
+      await t.pump(const Duration(milliseconds: 200));
+      final settings = find.byTooltip('播放设置').hitTestable();
+      for (final point in [left, right]) {
+        await t.tapAt(point);
+        await t.pump(const Duration(milliseconds: 100));
+        await t.tapAt(point);
+        await t.pump(const Duration(milliseconds: 350));
+        expect(settings, findsNothing);
+      }
+      expect(engine.seeks, [
+        const Duration(minutes: 1, seconds: 50),
+        const Duration(minutes: 2, seconds: 10),
+      ]);
+      await t.tapAt(right);
+      await t.pump(const Duration(milliseconds: 320));
+      await t.pump(const Duration(milliseconds: 180));
+      expect(settings, findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+      await engine.dispose();
+    });
+  }
+
+  testWidgets('keyboard arrows skip even with the timeline focused and clamp',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine();
+    await t.pumpWidget(chrome(Player(platformPlayer: engine), gestures: true));
+    final sliderContext = t.element(find.byKey(timeline));
+    final sliderFocus = find.descendant(
+      of: find.byKey(timeline),
+      matching: find.byType(FocusableActionDetector),
+    );
+    final node = t.widget<FocusableActionDetector>(sliderFocus).focusNode!;
+    node.requestFocus();
+    await t.pump();
+    expect(node.hasPrimaryFocus, isTrue);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    expect(engine.seeks, [const Duration(minutes: 2, seconds: 10)]);
+    engine.position(const Duration(seconds: 3));
+    await t.pump();
+    await t.pump(const Duration(seconds: 4));
+    await t.pump(const Duration(milliseconds: 200));
+    final settings = find.byTooltip('播放设置').hitTestable();
+    expect(settings, findsNothing);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    expect(engine.seeks.last, Duration.zero);
+    expect(settings, findsNothing);
+    engine.position(const Duration(minutes: 39, seconds: 57));
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    expect(engine.seeks.last, const Duration(minutes: 40));
+    expect(settings, findsNothing);
+
+    unawaited(showDialog<void>(
+      context: sliderContext,
+      builder: (_) => const AlertDialog(title: Text('菜单')),
+    ));
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    expect(engine.seeks, hasLength(3));
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  testWidgets(
+      'keyboard arrows are disabled before ready and in picture-in-picture',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine();
+    final player = Player(platformPlayer: engine);
+    await t.pumpWidget(chrome(player, gestures: true, ready: false));
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.pumpWidget(chrome(player, gestures: true, small: true));
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    expect(engine.seeks, isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  testWidgets('holding plays at 2× until release or touch cancellation',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine(rate: 1.25);
+    await t.pumpWidget(chrome(Player(platformPlayer: engine),
+        gestures: true, setRate: engine.setRate));
+    await t.pump(const Duration(seconds: 4));
+    await t.pump(const Duration(milliseconds: 200));
+    final settings = find.byTooltip('播放设置').hitTestable();
+    final speedBadge = find.text('2×');
+    for (final cancel in [false, true]) {
+      final finger = await t.startGesture(const Offset(420, 190));
+      await t.pump(const Duration(milliseconds: 600));
+      expect(engine.state.rate, 2);
+      expect(speedBadge, findsOneWidget);
+      expect(settings, findsNothing);
+      if (cancel) {
+        await finger.cancel();
+      } else {
+        await finger.up();
+      }
+      await t.pump();
+      expect(engine.state.rate, 1.25);
+      expect(speedBadge, findsNothing);
+      expect(settings, findsNothing);
+    }
+    expect(engine.rates, [2, 1.25, 2, 1.25]);
+    expect(engine.seeks, isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  testWidgets(
+      'a pending 2× write is restored after the video overlay is removed',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    final boost = Completer<void>();
+    final engine = _Engine(rate: 1.5)..pendingBoost = boost.future;
+    final player = Player(platformPlayer: engine);
+    await t.pumpWidget(chrome(player, gestures: true, setRate: engine.setRate));
+    final finger = await t.startGesture(const Offset(150, 195));
+    await t.pump(const Duration(milliseconds: 600));
+    expect(engine.rates, [2]);
+    await t.pumpWidget(const SizedBox.shrink());
+    boost.complete();
+    await t.pump();
+    expect(engine.rates, [2, 1.5]);
+    expect(engine.state.rate, 1.5);
+    await finger.cancel();
+    await engine.dispose();
+  });
+
+  testWidgets(
+      'going inactive releases the held rate without waiting for touch up',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine(rate: .75);
+    await t.pumpWidget(chrome(Player(platformPlayer: engine),
+        gestures: true, setRate: engine.setRate));
+    final finger = await t.startGesture(const Offset(180, 175));
+    await t.pump(const Duration(milliseconds: 600));
+    expect(engine.state.rate, 2);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.pump();
+    expect(engine.state.rate, .75);
+    expect(find.text('2×'), findsNothing);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await finger.up();
+    expect(engine.rates, [2, .75]);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  testWidgets('swiping either way keeps the hidden controls hidden', (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine();
+    var playRequested = true;
+    await t.pumpWidget(chrome(Player(platformPlayer: engine),
+        gestures: true, playRequested: () => playRequested));
+    await t.pump(const Duration(seconds: 4));
+    await t.pump(const Duration(milliseconds: 200));
+    final settings = find.byTooltip('播放设置').hitTestable();
+    final indicator = find.byKey(const ValueKey('video-gesture-indicator'));
+    for (final delta in [const Offset(160, 0), const Offset(-160, 0)]) {
+      expect(settings, findsNothing);
+      final drag = await t.startGesture(const Offset(422, 195));
+      await drag.moveBy(delta);
+      await t.pump();
+      expect(indicator, findsOneWidget);
+      expect(settings, findsNothing);
+      await drag.up();
+      // Some engines briefly report neither playing nor buffering after seek.
+      engine.playing(false);
+      await t.pumpAndSettle();
+      expect(settings, findsNothing);
+      engine.playing(false, buffering: true);
+      await t.pumpAndSettle();
+      expect(settings, findsNothing);
+      engine.playing(true);
+      await t.pump(const Duration(milliseconds: 700));
+      expect(indicator, findsNothing);
+      expect(settings, findsNothing);
+    }
+    expect(engine.seeks, hasLength(2));
+    expect(engine.seeks.first, greaterThan(const Duration(minutes: 2)));
+    expect(engine.seeks.last, lessThan(const Duration(minutes: 2)));
+    playRequested = false;
+    engine.playing(false);
+    await t.pumpAndSettle();
+    expect(settings, findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
+  testWidgets('repeated playback and buffering events do not flash controls',
+      (t) async {
+    viewport(t, const Size(844, 390));
+    final engine = _Engine();
+    var playRequested = true;
+    await t.pumpWidget(chrome(Player(platformPlayer: engine),
+        playRequested: () => playRequested));
+    final settings = find.byTooltip('播放设置').hitTestable();
+    expect(settings, findsOneWidget);
+    for (var tick = 0; tick < 4; tick++) {
+      await t.pump(const Duration(seconds: 1));
+      engine.playing(true);
+      await t.pump();
+    }
+    await t.pump(const Duration(milliseconds: 180));
+    expect(settings, findsNothing);
+    engine.playing(false, buffering: true);
+    await t.pumpAndSettle();
+    expect(settings, findsNothing);
+    engine.playing(true);
+    await t.pumpAndSettle();
+    expect(settings, findsNothing);
+
+    playRequested = false;
+    engine.playing(false, buffering: true);
+    await t.pumpAndSettle();
+    expect(settings, findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
   testWidgets('native subtitle takeover hides both Flutter cues reversibly',
       (t) async {
     viewport(t, const Size(844, 390));
@@ -217,9 +499,7 @@ void main() {
     addTearDown(secondary.dispose);
     for (final showFlutter in [true, false, true]) {
       await t.pumpWidget(chrome(player,
-          fullscreen: true,
-          secondary: secondary,
-          showFlutterCaptions: showFlutter));
+          secondary: secondary, showFlutterCaptions: showFlutter));
       for (final key in ['mobile-primary-cue', 'mobile-secondary-cue']) {
         expect(find.byKey(ValueKey(key)),
             showFlutter ? findsOneWidget : findsNothing);
@@ -237,8 +517,8 @@ void main() {
       final engine = _Engine(caption: 'Primary caption');
       final secondary = ValueNotifier('Secondary caption');
       addTearDown(secondary.dispose);
-      await t.pumpWidget(chrome(Player(platformPlayer: engine),
-          fullscreen: true, secondary: secondary));
+      await t.pumpWidget(
+          chrome(Player(platformPlayer: engine), secondary: secondary));
 
       final main = find.byKey(const ValueKey('mobile-primary-cue'));
       final sub = find.byKey(const ValueKey('mobile-secondary-cue'));
@@ -280,8 +560,7 @@ void main() {
         (t) async {
       viewport(t, size);
       final engine = _Engine(caption: 'Primary caption', aspect: 2.4);
-      await t
-          .pumpWidget(chrome(Player(platformPlayer: engine), fullscreen: true));
+      await t.pumpWidget(chrome(Player(platformPlayer: engine)));
 
       final pictureHeight = size.width / 2.4;
       final pictureBottom = (size.height + pictureHeight) / 2;
@@ -308,7 +587,7 @@ void main() {
     await t.pumpWidget(RepaintBoundary(
       key: capture,
       child: chrome(Player(platformPlayer: engine),
-          fullscreen: true, secondary: secondary, videoBackground: backdrop),
+          secondary: secondary, videoBackground: backdrop),
     ));
     await t.pump(const Duration(seconds: 4));
     await t.pump(const Duration(milliseconds: 200));
@@ -356,8 +635,7 @@ void main() {
     const capture = ValueKey('caption-paint-probe');
     await t.pumpWidget(RepaintBoundary(
       key: capture,
-      child: chrome(Player(platformPlayer: engine),
-          fullscreen: true, videoBackground: backdrop),
+      child: chrome(Player(platformPlayer: engine), videoBackground: backdrop),
     ));
     expect(find.byKey(timeline).hitTestable(), findsOneWidget);
     final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(capture));

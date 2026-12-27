@@ -40,11 +40,13 @@ class LibraryPage extends StatefulWidget {
     required this.openVideo,
     required this.playMusic,
     required this.stopMusic,
+    this.openHomeDetails,
     this.api,
     this.sessionStore = const SecureSessionStore(),
   });
 
   final LibraryRoute openMediaDetails, openVideo;
+  final LibraryRoute? openHomeDetails;
   final LibraryMusicAction playMusic;
   final Future<void> Function() stopMusic;
   final JellyfinApi? api;
@@ -358,13 +360,15 @@ class _LibraryPageState extends State<LibraryPage>
   void _playMusic(JellyfinItem item, List<JellyfinItem> queue) =>
       widget.playMusic(api, item, queue);
 
-  Future<void> openItem(JellyfinItem item) async {
+  Future<void> openItem(JellyfinItem item, {bool fromHome = false}) async {
     if (item.isAudio) {
       _playMusic(item, [item]);
       return;
     }
     final music = item.type == 'MusicAlbum';
     final connection = api;
+    final openDetails =
+        (fromHome ? widget.openHomeDetails : null) ?? widget.openMediaDetails;
     await pushDesktopPage<void>(
       context,
       (_) => music
@@ -373,7 +377,7 @@ class _LibraryPageState extends State<LibraryPage>
               album: item,
               onPlay: (track, queue) =>
                   widget.playMusic(connection, track, queue))
-          : widget.openMediaDetails(connection, item),
+          : openDetails(connection, item),
       mediaDetail: !music,
     );
     if (mounted &&
@@ -584,22 +588,25 @@ class _LibraryPageState extends State<LibraryPage>
                     opacity: _tabFade,
                     child: SlideTransition(
                       position: _tabOffset,
-                      child: switch (tab) {
-                        CinemaTab.home => _homePage(),
-                        CinemaTab.libraries => _serverLibraryPage(embedded: true),
-                        CinemaTab.settings => DesktopSettingsPage(
-                            windows: Platform.isWindows,
-                            onSignOut: signOut,
-                            embedded: true,
-                          ),
-                        CinemaTab.search => DesktopSearchPage(
-                            api: api,
-                            onOpen: openItem,
-                            onPlay: _playMusic,
-                            embedded: true,
-                            inputFocus: _searchFocus,
-                          ),
-                      },
+                      child: RepaintBoundary(
+                        child: switch (tab) {
+                          CinemaTab.home => _homePage(),
+                          CinemaTab.libraries =>
+                            _serverLibraryPage(embedded: true),
+                          CinemaTab.settings => DesktopSettingsPage(
+                              windows: Platform.isWindows,
+                              onSignOut: signOut,
+                              embedded: true,
+                            ),
+                          CinemaTab.search => DesktopSearchPage(
+                              api: api,
+                              onOpen: openItem,
+                              onPlay: _playMusic,
+                              embedded: true,
+                              inputFocus: _searchFocus,
+                            ),
+                        },
+                      ),
                     ),
                   ),
                 ),
@@ -647,7 +654,7 @@ class _LibraryPageState extends State<LibraryPage>
             upNext: nextUpItems,
             warning: notices.isEmpty ? null : notices.join('\n'),
             heroHeaderInset: 62,
-            onOpen: openItem,
+            onOpen: (item) => openItem(item, fromHome: true),
             onPlay: _playFromWatchShelf,
             onNavigate: _openLibraryById,
           ),

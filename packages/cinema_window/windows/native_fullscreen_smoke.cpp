@@ -5,28 +5,26 @@
 
 namespace {
 HWND video_window = nullptr;
+cinema::NativeFullscreen* probing_fullscreen = nullptr;
 int resize_messages = 0;
 bool nested_resize = false;
-bool mismatched_surfaces = false;
 bool erased_video = false;
-bool probing = false;
-constexpr UINT_PTR kFullscreenTimer = 0x4A4646;
 
 LRESULT CALLBACK FramelessProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   // Model the existing window_manager frameless client area without using its
   // defective fullscreen state machine. Production keeps that flag unchanged.
   if (msg == WM_NCCALCSIZE) return 0;
-  if (msg == WM_SIZE && probing) {
+  if (msg == WM_SIZE && probing_fullscreen) {
     ++resize_messages;
     if (video_window &&
         SendMessageW(video_window, WM_ERASEBKGND, 0, 0) != 1) {
       erased_video = true;
     }
-    // Model Flutter pumping messages from inside a platform resize.
-    const int before = resize_messages;
-    Sleep(16);
-    SendMessageW(hwnd, WM_TIMER, kFullscreenTimer, 0);
-    nested_resize |= before != resize_messages;
+    // Model Flutter pumping a window request from inside a platform resize.
+    auto* full = probing_fullscreen;
+    probing_fullscreen = nullptr;
+    nested_resize |= full->SetFullscreen(hwnd, !full->IsFullscreen(hwnd));
+    probing_fullscreen = full;
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -36,70 +34,27 @@ bool Check(bool condition, const char* message) {
   return condition;
 }
 
-bool CheckAnimatedResize(cinema::NativeFullscreen& full, HWND hwnd,
-                         bool target, const RECT& expected) {
-  RECT initial{};
-  if (!GetWindowRect(hwnd, &initial)) return false;
+bool CheckDirectResize(cinema::NativeFullscreen& full, HWND hwnd,
+                       bool target, const RECT& expected) {
   const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-  bool done = false, succeeded = false, intermediate = false;
-  bool style_changed = false, cloaked = false;
   resize_messages = 0;
-  mismatched_surfaces = erased_video = false;
-  probing = true;
-  full.AnimateFullscreen(hwnd, target, [&](bool ok) {
-    done = true;
-    succeeded = ok;
-  });
-  RECT first_frame{};
-  const bool starts_in_place = GetWindowRect(hwnd, &first_frame) &&
-                               EqualRect(&initial, &first_frame);
-  const auto until = GetTickCount64() + 3000;
-  while (!done && GetTickCount64() < until) {
-    MSG message{};
-    if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-      TranslateMessage(&message);
-      DispatchMessageW(&message);
-      RECT current{};
-      if (!done && GetWindowRect(hwnd, &current) &&
-          !EqualRect(&current, &initial) && !EqualRect(&current, &expected)) {
-        intermediate = true;
-      }
-      if (video_window) {
-        RECT video{};
-        if (!GetWindowRect(hwnd, &current) ||
-            !GetWindowRect(video_window, &video) ||
-            !EqualRect(&current, &video)) {
-          if (!mismatched_surfaces) {
-            std::cerr << "HDR bounds differ: window " << current.left << ','
-                      << current.top << ',' << current.right << ',' << current.bottom
-                      << ", host " << video.left << ',' << video.top << ','
-                      << video.right << ',' << video.bottom << std::endl;
-          }
-          mismatched_surfaces = true;
-        }
-      }
-      style_changed |= GetWindowLongPtrW(hwnd, GWL_STYLE) != style;
-      DWORD cloak = 0;
-      if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloak,
-                                          sizeof(cloak)))) {
-        cloaked |= (cloak & DWM_CLOAKED_APP) != 0;
-      }
-    } else {
-      MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
-    }
-  }
-  probing = false;
-  // Ensure the callback cannot outlive the locals if the timer failed.
-  if (!done) DestroyWindow(hwnd);
-  RECT final_bounds{};
-  return Check(starts_in_place && intermediate && resize_messages > 1,
-               "animation skipped the real intermediate bounds") &&
-         Check(!cloaked && !style_changed, "live frame was hidden or rebuilt") &&
-         Check(!nested_resize, "resize reentered on a nested timer message") &&
-         Check(!mismatched_surfaces, "HDR host was out of sync") &&
-         Check(!erased_video, "HDR background erase was not intercepted") &&
-         done && succeeded && GetWindowRect(hwnd, &final_bounds) &&
-         EqualRect(&final_bounds, &expected) && full.IsFullscreen(hwnd) == target;
+  nested_resize = erased_video = false;
+  probing_fullscreen = &full;
+  const bool succeeded = full.SetFullscreen(hwnd, target);
+  probing_fullscreen = nullptr;
+  RECT bounds{}, video{};
+  return Check(succeeded && GetWindowRect(hwnd, &bounds) &&
+                   EqualRect(&bounds, &expected) &&
+                   full.IsFullscreen(hwnd) == target,
+               "fullscreen call did not commit the requested bounds") &&
+         Check(resize_messages == 1, "fullscreen produced extra resize frames") &&
+         Check(GetWindowLongPtrW(hwnd, GWL_STYLE) == style,
+               "live frame style changed") &&
+         Check(!nested_resize, "fullscreen resize reentered") &&
+         Check(!video_window ||
+                   (GetWindowRect(video_window, &video) && EqualRect(&bounds, &video)),
+               "HDR surface did not follow the owner") &&
+         Check(!erased_video, "HDR background erase was not intercepted");
 }
 
 bool permit_tray = false;
@@ -123,9 +78,9 @@ int main() {
   wc.hInstance = instance;
   wc.lpszClassName = name;
   if (!RegisterClassW(&wc)) return 1;
-  HWND hwnd = CreateWindowExW(0, name, L"Cinema smoke", WS_OVERLAPPEDWINDOW,
-                              80, 80, 640, 480, nullptr, nullptr, instance,
-                              nullptr);
+  HWND hwnd = CreateWindowExW(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE, name,
+                              L"Cinema smoke", WS_OVERLAPPEDWINDOW, 80, 80,
+                              640, 480, nullptr, nullptr, instance, nullptr);
   if (!hwnd) return 2;
   // Mirror window_manager.setAsFrameless(): force a frame calculation after
   // creation so the synthetic client already spans the whole window.
@@ -134,12 +89,35 @@ int main() {
                         SWP_FRAMECHANGED)) {
     return 2;
   }
+  cinema::NativeFullscreen::ConfigureFramelessBorder(hwnd);
   ShowWindow(hwnd, SW_SHOWNOACTIVATE);
   cinema::NativeFullscreen full;
-  RECT original{};
+  RECT original{}, client{};
+  POINT client_origin{};
   GetWindowRect(hwnd, &original);
   const auto original_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+  const auto original_ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
   bool ok = true;
+  ok &= Check((original_style & WS_CAPTION) == 0 &&
+                  (original_ex_style & (WS_EX_CLIENTEDGE | WS_EX_STATICEDGE |
+                                        WS_EX_DLGMODALFRAME)) == 0,
+              "frameless window retained a native caption or explicit edge");
+  // WS_EX_WINDOWEDGE can be set by Windows for WS_THICKFRAME. Assert the
+  // client geometry and effective non-client rendering, not that derived bit.
+  const bool has_client =
+      GetClientRect(hwnd, &client) && ClientToScreen(hwnd, &client_origin);
+  OffsetRect(&client, client_origin.x, client_origin.y);
+  ok &= Check(has_client && EqualRect(&client, &original),
+              "frameless client did not cover the outer rectangle");
+  BOOL non_client_rendering = TRUE;
+  ok &= Check(SUCCEEDED(DwmGetWindowAttribute(
+                  hwnd, DWMWA_NCRENDERING_ENABLED, &non_client_rendering,
+                  sizeof(non_client_rendering))) && !non_client_rendering,
+              "DWM is still rendering the non-client frame");
+  constexpr LONG_PTR window_controls =
+      WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU;
+  ok &= Check((original_style & window_controls) == window_controls,
+              "frameless setup removed resize or window controls");
   for (int i = 0; i < 2; ++i) {
     ok &= Check(full.SetFullscreen(hwnd, true), "first/second native entry failed");
     ok &= Check(full.IsFullscreen(hwnd), "client and outer rect do not fill monitor");
@@ -161,16 +139,16 @@ int main() {
                        &monitor)) {
     return 4;
   }
-  if (!Check(CheckAnimatedResize(full, hwnd, true, monitor.rcMonitor),
-             "animated entry did not grow through intermediate bounds") ||
-      !Check(CheckAnimatedResize(full, hwnd, false, original),
-             "animated exit did not shrink to the original bounds")) {
+  if (!Check(CheckDirectResize(full, hwnd, true, monitor.rcMonitor),
+             "direct entry failed") ||
+      !Check(CheckDirectResize(full, hwnd, false, original),
+             "direct exit failed")) {
     if (IsWindow(hwnd)) DestroyWindow(hwnd);
     return 5;
   }
   ok &= Check(GetWindowLongPtrW(hwnd, GWL_STYLE) == original_style &&
                   (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0,
-              "animated exit did not restore frame styles and z-order");
+              "direct exit did not restore frame styles and z-order");
   const wchar_t* video_name = L"MEDIA_KIT_HDR_HOST_WINDOW";
   WNDCLASSW video_class{};
   video_class.lpfnWndProc = DefWindowProcW;
@@ -189,15 +167,15 @@ int main() {
       GetWindow(hwnd, GW_HWNDNEXT) != video_window) {
     return 6;
   }
-  if (!Check(CheckAnimatedResize(full, hwnd, true, monitor.rcMonitor),
+  if (!Check(CheckDirectResize(full, hwnd, true, monitor.rcMonitor),
              "live HDR fullscreen entry failed")) {
     return 6;
   }
   // The actual media plugin follows the owner's topmost band while resizing.
-  // Mirror the same placement here before testing the animated exit.
+  // Mirror the same placement here before testing the direct exit.
   SetWindowPos(video_window, hwnd, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-  if (!Check(CheckAnimatedResize(full, hwnd, false, original),
+  if (!Check(CheckDirectResize(full, hwnd, false, original),
              "live HDR fullscreen exit failed")) {
     return 6;
   }

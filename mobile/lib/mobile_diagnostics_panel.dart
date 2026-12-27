@@ -149,7 +149,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
       '渲染目标色彩（mpv）',
       '安卓视频表面',
       '当前屏幕支持的 HDR 格式',
-      '系统报告的 HDR 亮度',
+      AndroidHdrDisplayCapabilities.luminanceField,
       'HDR 渲染目标峰值（mpv）',
       '屏幕实际输出',
     ],

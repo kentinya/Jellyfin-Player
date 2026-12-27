@@ -13,11 +13,13 @@ class MobileVideoStatus extends StatelessWidget {
     required this.reconnecting,
     required this.connectionTakingLong,
     this.onStartupBackdrop = false,
+    this.switchingEpisode = false,
   });
 
   final bool loading, hasSource, recovering, reconnecting;
   final bool connectionTakingLong;
   final bool onStartupBackdrop;
+  final bool switchingEpisode;
   final String? error;
 
   @override
@@ -32,9 +34,11 @@ class MobileVideoStatus extends StatelessWidget {
         : recovering
             ? '正在恢复播放…'
             : loading
-                ? hasSource
-                    ? '正在加载视频…'
-                    : '正在获取片源…'
+                ? switchingEpisode
+                    ? '正在切换剧集…'
+                    : hasSource
+                        ? '正在加载视频…'
+                        : '正在获取片源…'
                 : null;
     return IgnorePointer(
       child: Stack(

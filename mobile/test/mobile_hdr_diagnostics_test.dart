@@ -40,7 +40,9 @@ void main() {
     expect(caps.desiredMaxLuminance, 725.5);
     expect(caps.desiredMaxAverageLuminance, 400);
     expect(caps.desiredMinLuminance, 0);
-    expect(caps.luminanceLabel, contains('峰值 725.5 nit'));
+    expect(
+        MobileHdrDiagnostics(display: caps).rows['屏幕声明的 HDR 亮度能力'],
+        '峰值 725.5 nit · 最大帧均值 400.0 nit · 最小值 0.0 nit（非实时亮度）');
 
     final legacy = AndroidHdrDisplayCapabilities.parse({
       'types': [2],
@@ -48,6 +50,8 @@ void main() {
     })!;
     expect(legacy.supportsHdr10, isTrue);
     expect(legacy.luminanceLabel, isNull);
+    expect(MobileHdrDiagnostics(display: legacy).rows,
+        isNot(contains('屏幕声明的 HDR 亮度能力')));
   });
 
   test('unusable luminance does not invalidate the reported HDR formats', () {

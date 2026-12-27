@@ -180,6 +180,8 @@ void main() {
     final harness = _ControlsHarness();
     addTearDown(harness.close);
     await tester.pumpWidget(harness.bar());
+    expect(find.byIcon(Icons.replay_10_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.forward_10_rounded), findsOneWidget);
     expect(find.byTooltip('下一集'), findsOneWidget);
     await tester.tap(find.byTooltip('选集 (E)'));
     await tester.tap(find.byTooltip('播放 (Space)'));
@@ -250,6 +252,16 @@ void main() {
     expect(harness.actions, ['seek:true', 'seek:false']);
     expect(harness.seeks, hasLength(1));
     expect(harness.seeks.single, greaterThan(const Duration(seconds: 20)));
+  });
+
+  testWidgets('visible transport buttons still trigger relative seeks',
+      (tester) async {
+    final harness = _ControlsHarness();
+    addTearDown(harness.close);
+    await tester.pumpWidget(harness.bar());
+    await tester.tap(_button('快退 10 秒 (←)'));
+    await tester.tap(_button('快进 10 秒 (→)'));
+    expect(harness.actions, ['rewind', 'forward']);
   });
 }
 

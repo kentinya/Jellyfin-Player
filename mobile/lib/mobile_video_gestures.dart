@@ -9,6 +9,9 @@ import 'mobile_video_options.dart';
 
 enum VideoGestureKind { seek, brightness, volume }
 
+const mobileVideoSkipSeconds = 10;
+const mobileVideoHoldRate = 2.0;
+
 abstract interface class VideoGestureLevels {
   Future<double?> read(VideoGestureKind kind);
   Future<double?> write(VideoGestureKind kind, double fraction);
@@ -62,6 +65,7 @@ class MobileVideoGestureSurface extends StatefulWidget {
     required this.seek,
     this.levels,
     this.current,
+    this.onSpeedHold,
   });
 
   final Rect frame;
@@ -71,14 +75,17 @@ class MobileVideoGestureSurface extends StatefulWidget {
   final void Function(Duration) seek;
   final VideoGestureLevels? levels;
   final bool Function()? current;
+  final ValueChanged<bool>? onSpeedHold;
 
   @override
   State<MobileVideoGestureSurface> createState() =>
       _MobileVideoGestureSurfaceState();
 }
 
-class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
+class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface>
+    with WidgetsBindingObserver {
   Offset? _origin;
+  Offset? _doubleTap;
   Rect? _frame;
   VideoGestureKind? _kind;
   Duration? _startPosition, _target;
@@ -87,17 +94,34 @@ class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
   bool _sending = false;
   bool _levelUnavailable = false;
   Timer? _hide;
+  VoidCallback? _releaseSpeed;
   int _revision = 0;
   bool get _enabled => widget.enabled && (widget.current?.call() ?? true);
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
   void didUpdateWidget(covariant MobileVideoGestureSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.enabled || oldWidget.frame != widget.frame) _clear();
+    if (!widget.enabled ||
+        oldWidget.frame != widget.frame ||
+        (_releaseSpeed != null && (widget.onSpeedHold == null || !_enabled))) {
+      _clear();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _endSpeedHold();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _clear();
     super.dispose();
   }
@@ -105,6 +129,9 @@ class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
   void _clear() {
     _revision++;
     _hide?.cancel();
+    final releaseSpeed = _releaseSpeed;
+    _releaseSpeed = null;
+    releaseSpeed?.call();
     _origin = null;
     _frame = null;
     _kind = null;
@@ -115,19 +142,47 @@ class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
     _levelUnavailable = false;
   }
 
+  bool _inPicture(Offset point) {
+    final frame = widget.frame;
+    // Leave the system's back swipe strip and letterbox bars alone.
+    return _enabled &&
+        frame.width >= 80 &&
+        frame.height >= 50 &&
+        frame.deflate(18).contains(point);
+  }
+
+  void _skipOnDoubleTap() {
+    final point = _doubleTap;
+    _doubleTap = null;
+    if (point == null || !_inPicture(point)) return;
+    final seconds = point.dx < widget.frame.center.dx
+        ? -mobileVideoSkipSeconds
+        : mobileVideoSkipSeconds;
+    widget.seek(widget.position() + Duration(seconds: seconds));
+  }
+
+  void _startSpeedHold(LongPressStartDetails details) {
+    final change = widget.onSpeedHold;
+    if (change == null || !_inPicture(details.localPosition)) return;
+    setState(() {
+      _clear();
+      _releaseSpeed = () => change(false);
+    });
+    change(true);
+  }
+
+  void _endSpeedHold() {
+    if (_releaseSpeed != null) setState(_clear);
+  }
+
   void _start(DragStartDetails details) {
     _clear();
-    final frame = widget.frame;
-    // Leave the system's back swipe strip and gestures on letterbox bars alone.
-    if (!_enabled ||
-        frame.width < 80 ||
-        frame.height < 50 ||
-        !frame.deflate(18).contains(details.localPosition)) {
+    if (!_inPicture(details.localPosition)) {
       setState(() {});
       return;
     }
     _origin = details.localPosition;
-    _frame = frame;
+    _frame = widget.frame;
     _startPosition = widget.position();
     setState(() {});
   }
@@ -213,6 +268,8 @@ class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
   }
 
   void _end({required bool commit}) {
+    // Pan can lose the arena to a tap/hold before a drag has started.
+    if (_origin == null) return;
     final target = _target;
     final start = _startPosition;
     final kind = _kind;
@@ -235,6 +292,7 @@ class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
   }
 
   String? get _label {
+    if (_releaseSpeed != null) return '2×';
     switch (_kind) {
       case VideoGestureKind.seek:
         final target = _target;
@@ -261,12 +319,27 @@ class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
       Listener(
         // Flutter can call the drag's onEnd after a platform pointer cancel.
         // Clear its pending seek before the recognizer receives that event.
-        onPointerCancel: (_) => setState(_clear),
+        onPointerCancel: (_) {
+          if (!mounted) return;
+          _doubleTap = null;
+          setState(_clear);
+        },
         child: GestureDetector(
           key: const ValueKey('video-chrome-surface'),
           behavior: HitTestBehavior.opaque,
           dragStartBehavior: DragStartBehavior.down,
           onTap: widget.onTap,
+          onDoubleTapDown: widget.enabled
+              ? (details) => _doubleTap = details.localPosition
+              : null,
+          onDoubleTap: widget.enabled ? _skipOnDoubleTap : null,
+          onDoubleTapCancel: widget.enabled ? () => _doubleTap = null : null,
+          onLongPressStart: widget.enabled && widget.onSpeedHold != null
+              ? _startSpeedHold
+              : null,
+          onLongPressEnd: widget.enabled && widget.onSpeedHold != null
+              ? (_) => _endSpeedHold()
+              : null,
           onPanStart: widget.enabled ? _start : null,
           onPanUpdate: widget.enabled ? _update : null,
           onPanEnd: widget.enabled ? (_) => _end(commit: true) : null,

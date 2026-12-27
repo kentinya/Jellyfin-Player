@@ -173,11 +173,17 @@ Future<T?> showMobilePlayerPanel<T>(
   required IconData icon,
   required WidgetBuilder builder,
   double heightFactor = .83,
+  double sideWidth = 334,
+  double? phoneWidth,
+  double? maxHeight,
   MobilePlayerAnchor? anchor,
 }) =>
     showMobilePlayerOverlay<T>(
       context,
       heightFactor: heightFactor,
+      sideWidth: sideWidth,
+      phoneWidth: phoneWidth,
+      maxHeight: maxHeight,
       anchor: anchor,
       builder: (sheet) {
         final size = MediaQuery.sizeOf(sheet);

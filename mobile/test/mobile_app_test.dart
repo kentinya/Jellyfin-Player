@@ -5,8 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_app.dart';
+import 'package:jellyfin_cinema_mobile/mobile_media_details.dart';
+import 'package:jellyfin_cinema_mobile/mobile_page_route.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video.dart';
 import 'package:jellyfin_cinema_mobile/mobile_playback_exit.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
@@ -19,6 +22,12 @@ const _resumedMovie = JellyfinItem(
   runTimeTicks: 1800000000,
 );
 const _series = JellyfinItem(id: 's', name: 'Series sample', type: 'Series');
+const _seriesMetadata = JellyfinItem(
+    id: 's',
+    name: 'Series sample',
+    type: 'Series',
+    year: 2026,
+    overview: 'Show synopsis');
 const _episode = JellyfinItem(
     id: 'e',
     name: 'Episode sample',
@@ -68,8 +77,9 @@ class _Api extends JellyfinApi {
     bool count = true,
   }) async {
     (count ? videoParents : recentParents).add(parentId);
-    final items =
-        parentId == 'shows' ? (count ? [_series] : [_episode]) : featuredMovies;
+    final items = parentId == 'shows'
+        ? (count ? [_seriesMetadata] : [_episode])
+        : featuredMovies;
     return SearchPage(items: items, total: items.length);
   }
 
@@ -84,40 +94,73 @@ class _Api extends JellyfinApi {
 }
 
 class _SeriesHomeApi extends _Api {
+  _SeriesHomeApi({this.resume = false, this.metadata, this.episodes});
+
+  final bool resume;
+  final Future<JellyfinItem>? metadata;
+  Future<List<JellyfinItem>>? episodes;
   final metadataIds = <String>[];
   final episodeListIds = <String>[];
 
   @override
-  Future<List<JellyfinItem>> fetchResume({int limit = 24, String? parentId}) async => [];
+  Future<List<JellyfinItem>> fetchResume(
+          {int limit = 24, String? parentId}) async =>
+      [
+        if (resume)
+          JellyfinItem(
+            id: _episode.id,
+            name: _episode.name,
+            type: _episode.type,
+            seriesId: _episode.seriesId,
+            seriesName: _episode.seriesName,
+            playbackPositionTicks: 300000000,
+          ),
+      ];
 
   @override
   Future<List<JellyfinItem>> fetchNextUp({
     String? seriesId,
     String? parentId,
     int limit = 24,
-  }) async => [_episode];
+  }) async =>
+      resume ? [] : [_episode];
 
   @override
   Future<JellyfinItem> fetchItem(String itemId) async {
     metadataIds.add(itemId);
-    return const JellyfinItem(
-        id: 's', name: 'Series sample', type: 'Series', overview: 'Show synopsis');
+    if (metadata case final pending?) return pending;
+    return _seriesMetadata;
   }
+
+  static const episodeRows = [
+    _episode,
+    JellyfinItem(
+      id: 's2e1',
+      name: 'Season two premiere',
+      type: 'Episode',
+      parentIndexNumber: 2,
+      indexNumber: 1,
+    ),
+  ];
 
   @override
   Future<List<JellyfinItem>> fetchSeriesEpisodes(String seriesId) async {
     episodeListIds.add(seriesId);
-    return [
-      _episode,
-      const JellyfinItem(
-        id: 's2e1',
-        name: 'Season two premiere',
-        type: 'Episode',
-        parentIndexNumber: 2,
-        indexNumber: 1,
-      ),
-    ];
+    if (episodes case final pending?) return pending;
+    return episodeRows;
   }
+}
+
+Rect _cardBounds(WidgetTester tester, String label) {
+  final details = find.byType(MobileMediaDetails);
+  final card = find.ancestor(
+    of: find.descendant(of: details, matching: find.text(label)),
+    matching: find.byType(CinemaGlassPane),
+  );
+  final box = tester.renderObject<RenderBox>(card);
+  return box.localToGlobal(Offset.zero,
+          ancestor: tester.renderObject(details)) &
+      box.size;
 }
 
 class _ResumeApi extends _Api {
@@ -342,8 +385,15 @@ void main() {
     final resume = find.byKey(const ValueKey('mobile-item-m')).first;
     await tester.ensureVisible(resume);
     await tester.tap(resume);
-    await tester.pumpAndSettle();
-    expect(find.text('Playing m'), findsOneWidget);
+    await tester.pump();
+    final playing = find.text('Playing m').hitTestable();
+    expect(playing, findsOneWidget);
+    final route = ModalRoute.of(tester.element(playing))!;
+    expect(route, isA<MobileVideoRoute<MobilePlaybackExitResult>>());
+    expect(route.transitionDuration, Duration.zero);
+    expect(route.allowSnapshotting, isFalse);
+    expect(find.byKey(const ValueKey('mobile-item-m')).hitTestable(),
+        findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -487,6 +537,51 @@ void main() {
     });
   }
 
+  testWidgets('switching episodes keeps the same playback route above home',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const next =
+        JellyfinItem(id: 'next', name: 'Next episode', type: 'Episode');
+    final routes = <String, ModalRoute<dynamic>>{};
+    await tester.pumpWidget(MobileApp(
+      api: _SeriesHomeApi(),
+      sessions: _Sessions(),
+      playbackBuilder: (_, item) => Builder(builder: (context) {
+        routes[item.id] = ModalRoute.of(context)!;
+        return Scaffold(
+          appBar: AppBar(title: Text('Playing ${item.id}')),
+          body: TextButton(
+            onPressed: () => expect(
+                MobileEpisodeHandoff.switchTo(context,
+                    MobilePlaybackExitResult(Future<void>.value(), next: next)),
+                isTrue),
+            child: const Text('Switch episode'),
+          ),
+        );
+      }),
+    ));
+    await tester.pumpAndSettle();
+    final play = find.byTooltip('播放此集');
+    await tester.ensureVisible(play);
+    await tester.tap(play);
+    await tester.pumpAndSettle();
+    expect(find.text('Playing e'), findsOneWidget);
+    await tester.tap(find.text('Switch episode'));
+    await tester.pump();
+    expect(find.text('Playing next'), findsOneWidget);
+    expect(find.text('Playing e'), findsNothing);
+    expect(routes['next'], same(routes['e']));
+    expect(routes['next'], isA<MobileVideoRoute<MobilePlaybackExitResult>>());
+    expect(routes['next']!.animation!.isCompleted, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Playing next'), findsNothing);
+    expect(find.byTooltip('播放此集'), findsOneWidget);
+  });
+
   testWidgets('tablet home stays full width in portrait and landscape',
       (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -523,27 +618,74 @@ void main() {
     (const Size(800, 1024), true),
     (const Size(1280, 800), true),
   ]) {
-    testWidgets('home series opens the show and keeps explicit quick play at $screen',
+    testWidgets(
+        'home series opens the show and keeps explicit quick play at $screen',
         (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = screen;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      final api = _SeriesHomeApi();
+      final metadata = Completer<JellyfinItem>();
+      final episodes = Completer<List<JellyfinItem>>();
+      final api = _SeriesHomeApi(
+          metadata: metadata.future, episodes: episodes.future);
       await tester.pumpWidget(MobileApp(
         api: api,
         sessions: _Sessions(),
-        playbackBuilder: (_, item) => Scaffold(body: Text('Playing ${item.id}')),
+        playbackBuilder: (_, item) =>
+            Scaffold(body: Text('Playing ${item.id}')),
       ));
       await tester.pumpAndSettle();
 
       // The hero takes you to the series, not the episode it advertises.
       await tester.tap(find.text('查看详情'));
-      await tester.pumpAndSettle();
-      expect(find.widgetWithText(AppBar, 'Series sample'), findsOneWidget);
-      expect(find.text('Show synopsis'), findsOneWidget);
+      final slide = find.byKey(const ValueKey('mobile-detail-route-slide'));
+      final loading =
+          find.byKey(const ValueKey('mobile-detail-entry-loading'));
+      await tester.pump(const Duration(milliseconds: 299));
+      expect(slide, findsNothing);
+      expect(loading, findsNothing);
       expect(api.metadataIds, ['s']);
       expect(api.episodeListIds, ['s']);
+      metadata.complete(_seriesMetadata);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(loading, findsOneWidget);
+      expect(slide, findsNothing);
+      episodes.complete(_SeriesHomeApi.episodeRows);
+      await tester.pump(const Duration(milliseconds: 159));
+      expect(slide, findsNothing);
+      expect(loading, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(loading, findsNothing);
+      final detailsRoute = ModalRoute.of(
+          tester.element(find.widgetWithText(AppBar, 'Series sample')))!;
+      double offset() =>
+          tester.widget<SlideTransition>(slide).position.value.dx;
+      expect(
+          detailsRoute.transitionDuration, const Duration(milliseconds: 240));
+      expect(detailsRoute.allowSnapshotting, isFalse);
+      expect(offset(), inExclusiveRange(0, .06));
+      expect(find.ancestor(of: slide, matching: find.byType(FadeTransition)),
+          findsNothing);
+      expect(find.text('Show synopsis'), findsOneWidget);
+      expect(find.text('剧集'), findsOneWidget);
+      expect(find.byKey(const ValueKey('mobile-detail-episode-e')), findsOneWidget);
+      final infoBounds = _cardBounds(tester, _series.name);
+      final synopsisBounds = _cardBounds(tester, 'Show synopsis');
+      await tester.pumpAndSettle();
+      expect(offset(), 0);
+      expect(find.widgetWithText(AppBar, 'Series sample'), findsOneWidget);
+      expect(_cardBounds(tester, _series.name), infoBounds);
+      expect(_cardBounds(tester, 'Show synopsis'), synopsisBounds);
+      expect(api.metadataIds, ['s']);
+      expect(api.episodeListIds, ['s']);
+      expect(
+          tester
+              .widget<ListTile>(
+                  find.byKey(const ValueKey('mobile-detail-episode-e')))
+              .selected,
+          isTrue);
       expect(find.byKey(const ValueKey('mobile-tablet-detail-header')),
           tablet ? findsOneWidget : findsNothing);
       final seasonTwo = find.widgetWithText(ChoiceChip, '第 2 季');
@@ -559,13 +701,18 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(offset(), inExclusiveRange(0, .06));
       await tester.pumpAndSettle();
 
       final card = find.byKey(const ValueKey('mobile-item-e')).first;
       await tester.ensureVisible(card);
-      await tester.tap(find.descendant(of: card, matching: find.text('Series sample')));
+      await tester
+          .tap(find.descendant(of: card, matching: find.text('Series sample')));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(AppBar, 'Series sample'), findsOneWidget);
+      expect(find.textContaining('当前集'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
@@ -578,14 +725,160 @@ void main() {
     });
   }
 
+  testWidgets('resume opens after a timeout and ignores late metadata',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1024);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final metadata = Completer<JellyfinItem>();
+    final api = _SeriesHomeApi(resume: true, metadata: metadata.future);
+    await tester.pumpWidget(MobileApp(api: api, sessions: _Sessions()));
+    await tester.pumpAndSettle();
+    final resume = find.descendant(
+      of: find.byKey(const PageStorageKey('mobile-shelf-继续观看')),
+      matching: find.byKey(const ValueKey('mobile-item-e')),
+    );
+    await tester.ensureVisible(resume);
+    await tester
+        .tap(find.descendant(of: resume, matching: find.text(_series.name)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(MobileMediaDetails), findsNothing);
+    await tester.pump(const Duration(milliseconds: 1000));
+    await tester.pumpAndSettle();
+    expect(api.metadataIds, ['s']);
+    expect(api.episodeListIds, ['s']);
+    final episode = find.byKey(const ValueKey('mobile-detail-episode-e'));
+    expect(tester.widget<ListTile>(episode).selected, isTrue);
+    final infoBounds = _cardBounds(tester, _series.name);
+    final episodeBounds = tester.getRect(episode);
+    metadata.complete(_seriesMetadata);
+    await tester.pumpAndSettle();
+    expect(find.text('Show synopsis'), findsNothing);
+    expect(_cardBounds(tester, _series.name), infoBounds);
+    expect(tester.getRect(episode), episodeBounds);
+  });
+
+  testWidgets('episode timeout enters with a retry and ignores late rows',
+      (tester) async {
+    final episodes = Completer<List<JellyfinItem>>();
+    final api = _SeriesHomeApi(episodes: episodes.future);
+    await tester.pumpWidget(MobileApp(api: api, sessions: _Sessions()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看详情'));
+    await tester.pump(const Duration(seconds: 7));
+    expect(find.byType(MobileMediaDetails), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Show synopsis'), findsOneWidget);
+    expect(find.text('剧集加载超时，请重试。'), findsOneWidget);
+    expect(api.episodeListIds, ['s']);
+
+    episodes.complete(_SeriesHomeApi.episodeRows);
+    await tester.pumpAndSettle();
+    expect(find.text('Episode sample'), findsNothing);
+    api.episodes = null;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('Episode sample'), findsOneWidget);
+    expect(api.episodeListIds, ['s', 's']);
+  });
+
+  testWidgets('leaving home cancels a pending series detail opening',
+      (tester) async {
+    final metadata = Completer<JellyfinItem>();
+    await tester.pumpWidget(MobileApp(
+      api: _SeriesHomeApi(metadata: metadata.future),
+      sessions: _Sessions(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看详情'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    metadata.complete(_seriesMetadata);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '设置'), findsOneWidget);
+    expect(find.byType(MobileMediaDetails), findsNothing);
+  });
+
+  for (final size in [
+    const Size(390, 844),
+    const Size(800, 1024),
+    const Size(1280, 800),
+  ]) {
+    testWidgets('movie info card only moves with its container at $size',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(MobileApp(api: _Api(), sessions: _Sessions()));
+      await tester.pumpAndSettle();
+      await _pickLibrary(tester, 'movies');
+      await tester.tap(find.byKey(const ValueKey('mobile-item-m')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 75));
+      final slide = find.ancestor(
+        of: find.byType(MobileMediaDetails),
+        matching: find.byWidgetPredicate((widget) =>
+            widget is SlideTransition &&
+            (widget.key == const ValueKey('mobile-detail-route-slide') ||
+                widget.key == const ValueKey('mobile-inline-detail-slide'))),
+      );
+      double offset() =>
+          tester.widget<SlideTransition>(slide).position.value.dx;
+      expect(offset(), inExclusiveRange(0, .06));
+      final bounds = _cardBounds(tester, _movie.name);
+      expect(
+          find.ancestor(
+            of: find.byType(MobileMediaDetails),
+            matching: find.byWidgetPredicate((widget) =>
+                widget is FadeTransition && widget.opacity.value < 1),
+          ),
+          findsNothing);
+      await tester.pumpAndSettle();
+      expect(offset(), 0);
+      expect(_cardBounds(tester, _movie.name), bounds);
+      expect(find.text('播放').hitTestable(), findsOneWidget);
+    });
+  }
+
+  testWidgets('media details honor the system reduced-motion setting',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: true),
+        child: child!,
+      ),
+      home: Builder(
+        builder: (context) => TextButton(
+          onPressed: () => pushMobileMediaDetails(
+            context,
+            title: '详情',
+            details: (_) => const Text('媒体内容'),
+          ),
+          child: const Text('打开'),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.text('媒体内容'), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('mobile-detail-route-slide')), findsNothing);
+  });
+
   testWidgets('tablet keeps the catalog and series detail visible together',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1024, 640);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    final episodes = Completer<List<JellyfinItem>>();
+    final api = _SeriesHomeApi(episodes: episodes.future);
     await tester.pumpWidget(MobileApp(
-      api: _Api(),
+      api: api,
       sessions: _Sessions(),
       playbackBuilder: (_, item) => Scaffold(body: Text('Playing ${item.id}')),
     ));
@@ -596,6 +889,18 @@ void main() {
     expect(find.text('记录'), findsNothing);
     await _pickLibrary(tester, 'shows');
     await tester.tap(find.byKey(const ValueKey('mobile-item-s')));
+    final slide = find.byKey(const ValueKey('mobile-inline-detail-slide'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(slide, findsNothing);
+    expect(api.episodeListIds, ['s']);
+    episodes.complete([_episode]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(tester.widget<SlideTransition>(slide).position.value.dx,
+        inExclusiveRange(0, .06));
+    expect(find.text('Show synopsis'), findsOneWidget);
+    expect(find.text('Episode sample'), findsOneWidget);
+    expect(api.episodeListIds, ['s']);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('mobile-item-s')), findsOneWidget);
     expect(find.text('Episode sample'), findsOneWidget);

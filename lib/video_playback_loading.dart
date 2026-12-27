@@ -1,7 +1,13 @@
 import 'dart:async';
 
 // ignore: deprecated_member_use
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+
+/// Windows holds the loading artwork still until the first frame is ready.
+bool usePlaybackArtworkWipe(BuildContext context) =>
+    defaultTargetPlatform != TargetPlatform.windows &&
+    !MediaQuery.disableAnimationsOf(context);
 
 /// Retain the artwork above the render surface until it can replace the
 /// placeholder. Wipe the artwork away without moving or dimming the video.
@@ -24,7 +30,7 @@ class VideoPlaybackArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) => IgnorePointer(
         child: TweenAnimationBuilder<double>(
-          duration: animate && !MediaQuery.disableAnimationsOf(context)
+          duration: animate && usePlaybackArtworkWipe(context)
               ? const Duration(milliseconds: 170)
               : Duration.zero,
           tween: Tween(end: visible ? 1.0 : 0.0),

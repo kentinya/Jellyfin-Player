@@ -128,6 +128,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   bool _exitCover = false;
   VideoPlaybackRoute<dynamic>? _playbackRoute;
   Future<void>? _fullscreenChange;
+  Future<void>? _fullscreenReturn;
   int _entryAttempt = 0;
   HttpsVideoTrackWait? _trackWait;
   int? _segmentEntry, _trickplayEntry;
@@ -278,13 +279,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   void _scheduleHide() {
     controlsTimer?.cancel();
-    if (!mounted || disposed || !controlsVisible ||
+    if (!mounted || disposed || _returning ||
+        cinemaFullscreen.transitioning || !controlsVisible ||
         !canHideControls(playing: player.state.playing, ready: canControl,
           hasError: error != null, held: controlHolds.isNotEmpty)) {
       return;
     }
     controlsTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && !disposed && canHideControls(playing: player.state.playing,
+      if (mounted && !disposed && !_returning &&
+          !cinemaFullscreen.transitioning && canHideControls(playing: player.state.playing,
           ready: canControl, hasError: error != null, held: controlHolds.isNotEmpty)) {
         _hideControls();
       }
@@ -312,6 +315,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   void _pointerMoved(Offset position) {
+    if (cinemaFullscreen.transitioning || _returning) return;
     lastPointer = position;
     // Hiding the overlay can generate synthetic hover events at the old
     // position. Only actual pointer movement should wake it again.
@@ -403,17 +407,17 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _leaveFullscreen({bool animate = false}) async {
     try {
-      await cinemaFullscreen.set(false,
-          animate: animate, afterResize: _paintFullscreenFrame);
-    }
-    catch (_) { /* A native window may already be closing. */ }
+      await cinemaFullscreen.set(false, animate: animate);
+    } catch (_) { /* A native window may already be closing. */ }
   }
 
   void _fullscreenChanged() {
     if (!mounted) return;
     setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _engineStarted) unawaited(_applySubtitleSafeArea());
+      if (mounted && _engineStarted && !_returning) {
+        unawaited(_applySubtitleSafeArea());
+      }
     });
   }
 
@@ -422,15 +426,37 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     final navigator = Navigator.of(context);
     if (_returning || route?.isCurrent != true || !navigator.canPop()) return;
     final animate = !MediaQuery.disableAnimationsOf(context);
-    setState(() => _returning = true);
+    _returning = true;
     final saved = _engineStarted ? _stopAndSave() : null;
     if (_engineStarted) {
       unawaited(player.pause().catchError((Object _) {}));
     }
-    try {
-      await _fullscreenChange;
-    } catch (_) { /* Still restore the window if a resize failed. */ }
-    if (!mounted) return;
+    final changing = _fullscreenChange;
+    if (changing != null) {
+      try {
+        await changing;
+      } catch (_) { /* Still restore the window if a resize failed. */ }
+    }
+    if (!mounted || !route!.isCurrent) return;
+    if (Platform.isWindows && cinemaFullscreen.value &&
+        route is VideoPlaybackRoute<dynamic>) {
+      // Replace the player with the actual destination in one Flutter frame.
+      // No exit artwork, no route slide, and no engine teardown during resize.
+      final handoff = Completer<void>();
+      _fullscreenReturn = handoff.future;
+      route.allowFullscreenReturn(handoff: handoff.future, saved: saved);
+      nativeSurface = false;
+      _host.setNativeVideoVisible(false);
+      navigator.pop();
+      try {
+        await route.completed;
+        await _paintFullscreenFrame();
+        if (!_host.isClosing) await _leaveFullscreen(animate: animate);
+      } finally {
+        handoff.complete();
+      }
+      return;
+    }
     // Keep an opaque Flutter frame above the native window until the detail
     // route takes over. _detachVideoHost preserves the desktop flash fix.
     final controller = hdrController;
@@ -457,7 +483,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (cinemaFullscreen.value || cinemaFullscreen.transitioning) {
       await _leaveFullscreen(animate: animate);
     }
-    if (!mounted || !route!.isCurrent) return;
+    if (!mounted || !route.isCurrent) return;
     _playbackRoute?.allowCoveredReturn(saved: saved);
     navigator.pop();
   }
@@ -1065,7 +1091,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (_engineStarted) _toneMapping?.stopWatching();
     WidgetsBinding.instance.removeObserver(this);
     cinemaFullscreen.removeListener(_fullscreenChanged);
-    if (!_host.isClosing && (cinemaFullscreen.value || cinemaFullscreen.transitioning)) unawaited(_leaveFullscreen());
+    if (_fullscreenReturn == null && !_host.isClosing &&
+        (cinemaFullscreen.value || cinemaFullscreen.transitioning)) {
+      unawaited(_leaveFullscreen());
+    }
     controlsTimer?.cancel();
     feedbackTimer?.cancel();
     playerFocus.dispose();
@@ -1080,7 +1109,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     if (_engineStarted) {
       unawaited(() async {
         // Paint the revealed route once before releasing engine resources.
-        if (!_host.isClosing && _returning) {
+        final fullscreenReturn = _fullscreenReturn;
+        if (fullscreenReturn != null) {
+          await fullscreenReturn;
+        } else if (!_host.isClosing && _returning) {
           await WidgetsBinding.instance.endOfFrame;
         }
         if (controller != null) await controller.detach();
@@ -1603,7 +1635,15 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     body: MouseRegion(cursor: showControls ? SystemMouseCursors.basic : SystemMouseCursors.none,
       onHover: (event) => _pointerMoved(event.position),
       child: Stack(children: [
-      Positioned.fill(child: activeItem.isAudio
+      // The window caption is outside the route. Keep the Windows video
+      // texture fitted to the same full client bounds as the native HDR host
+      // so removing/restoring the caption doesn't re-fit the picture.
+      Positioned(
+        top: Platform.isWindows && !activeItem.isAudio && textureSurface &&
+                !nativeSurface && !cinemaFullscreen.value
+            ? -desktopWindowCaptionHeight : 0,
+        left: 0, right: 0, bottom: 0,
+        child: activeItem.isAudio
         ? DecoratedBox(
             decoration: const BoxDecoration(gradient: RadialGradient(
               colors: [Color(0xFF29243E), Color(0xFF090A0E)], radius: 1.1)),
@@ -1734,7 +1774,11 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       duration: _returning ? Duration.zero : const Duration(milliseconds: 180),
       opacity: showControls && !_returning ? 1 : 0,
       child: MouseRegion(
-        onEnter: (_) { if (showControls) _holdControls(region, true); },
+        onEnter: (_) {
+          if (showControls && !cinemaFullscreen.transitioning && !_returning) {
+            _holdControls(region, true);
+          }
+        },
         onExit: (_) => _holdControls(region, false),
         child: activeItem.isAudio ? child : CinemaThemed(child: child))));
 
@@ -1749,12 +1793,8 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
         cinemaFullscreen.value == target) {
       return;
     }
-    _revealControls();
     final change = cinemaFullscreen.set(target,
-      animate: !MediaQuery.disableAnimationsOf(context),
-      nativeVideo: nativeSurface && _entryPictureShown,
-      beforeResize: _paintFullscreenFrame,
-      afterResize: _paintFullscreenFrame);
+      animate: !MediaQuery.disableAnimationsOf(context));
     _fullscreenChange = change;
     try {
       await change;
@@ -1765,6 +1805,7 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
       }
     } finally {
       _fullscreenChange = null;
+      _scheduleHide();
     }
   }
 }

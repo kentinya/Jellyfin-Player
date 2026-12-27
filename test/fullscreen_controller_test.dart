@@ -7,34 +7,26 @@ class FakeWindow implements FullscreenWindow {
   bool falseAcknowledgement = false;
   bool failEnter = false;
   bool failExit = false;
-  Completer<void>? enterGate;
+  Completer<void>? enterGate, exitGate;
   final calls = <String>[];
   final animationFlags = <bool>[];
-  final videoFlags = <bool>[];
-  int previewReleases = 0;
 
   @override
   Future<bool> isFullScreen() async => full;
 
   @override
-  Future<void> setFullScreen(bool target,
-      {bool animate = false, bool nativeVideo = false}) async {
+  Future<void> setFullScreen(bool target, {bool animate = false}) async {
     calls.add('fullscreen:$target');
     animationFlags.add(animate);
-    videoFlags.add(nativeVideo);
     if (target) {
       if (enterGate != null) await enterGate!.future;
       if (failEnter) throw StateError('entry failed');
       if (!falseAcknowledgement) full = true;
     } else {
+      if (exitGate != null) await exitGate!.future;
       if (failExit) throw StateError('exit failed');
       full = false;
     }
-  }
-
-  @override
-  Future<void> finishFullScreenTransition() async {
-    previewReleases++;
   }
 
   @override
@@ -44,28 +36,6 @@ class FakeWindow implements FullscreenWindow {
 }
 
 void main() {
-  test('caption can paint hidden before resizing without confirming fullscreen',
-      () async {
-    final window = FakeWindow();
-    final controller = CinemaFullscreen(window: window);
-    final paint = Completer<void>();
-    final entering =
-        controller.set(true, animate: true, beforeResize: () async {
-      expect(controller.chromeHidden.value, true);
-      expect(controller.value, false);
-      expect(window.calls, isEmpty);
-      await paint.future;
-    });
-    await Future<void>.delayed(Duration.zero);
-    expect(window.calls, isEmpty);
-    paint.complete();
-    await entering;
-    expect(controller.value, true);
-    await controller.set(false, animate: true);
-    expect(controller.chromeHidden.value, false);
-    controller.dispose();
-  });
-
   test('both directions can animate while rollback is always immediate',
       () async {
     final window = FakeWindow();
@@ -75,46 +45,35 @@ void main() {
     window.failEnter = true;
     await expectLater(controller.set(true, animate: true), throwsStateError);
     expect(window.animationFlags, [true, true, true, false]);
-    expect(window.previewReleases, 3);
     expect(controller.value, false);
     controller.dispose();
   });
 
-  test('the fullscreen preview survives until windowed chrome has painted',
+  test('window chrome changes only after the native resize in each direction',
       () async {
-    final window = FakeWindow();
+    final window = FakeWindow()
+      ..enterGate = Completer<void>()
+      ..exitGate = Completer<void>();
     final controller = CinemaFullscreen(window: window);
-    await controller.set(true, animate: true, nativeVideo: true);
-    final painted = Completer<void>();
-    final exit = controller.set(false, animate: true, nativeVideo: true,
-        afterResize: () async {
-      expect(controller.value, false);
-      expect(controller.chromeHidden.value, false);
-      expect(window.previewReleases, 1);
-      await painted.future;
-    });
-    await Future<void>.delayed(Duration.zero);
-    expect(controller.transitioning, true);
-    expect(window.previewReleases, 1);
-    painted.complete();
-    await exit;
-    expect(window.videoFlags, [true, true]);
-    expect(window.previewReleases, 2);
-    expect(controller.transitioning, false);
-    controller.dispose();
-  });
+    final states = <bool>[];
+    controller.addListener(() => states.add(controller.value));
 
-  test('a failed post-resize paint cannot block preview release', () async {
-    final window = FakeWindow();
-    final controller = CinemaFullscreen(window: window);
-    await expectLater(
-        controller.set(true, animate: true, afterResize: () async {
-          throw StateError('paint failed');
-        }),
-        throwsStateError);
-    expect(controller.value, true);
-    expect(window.previewReleases, 1);
-    expect(controller.transitioning, false);
+    final entering = controller.set(true, animate: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(states, isEmpty);
+    expect(controller.transitioning, isTrue);
+    window.enterGate!.complete();
+    await entering;
+    expect(states, [true]);
+
+    final leaving = controller.set(false, animate: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(states, [true]);
+    expect(controller.transitioning, isTrue);
+    window.exitGate!.complete();
+    await leaving;
+    expect(states, [true, false]);
+    expect(controller.transitioning, isFalse);
     controller.dispose();
   });
 

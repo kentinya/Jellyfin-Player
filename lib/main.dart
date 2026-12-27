@@ -115,7 +115,6 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     windowManager.addListener(this);
     if (Platform.isWindows) CinemaWindow.onTrayExit(_close);
     cinemaFullscreen.addListener(_fullscreenChanged);
-    cinemaFullscreen.chromeHidden.addListener(_fullscreenChanged);
     _videoHost.nativeVideoVisible.addListener(_fullscreenChanged);
     unawaited(_syncWindow());
   }
@@ -197,7 +196,6 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     windowManager.removeListener(this);
     if (Platform.isWindows) CinemaWindow.onTrayExit(null);
     cinemaFullscreen.removeListener(_fullscreenChanged);
-    cinemaFullscreen.chromeHidden.removeListener(_fullscreenChanged);
     _videoHost.nativeVideoVisible.removeListener(_fullscreenChanged);
     super.dispose();
   }
@@ -210,9 +208,9 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
       type: nativeVideo ? MaterialType.transparency : MaterialType.canvas,
       color: nativeVideo ? Colors.transparent : palette.canvas,
       child: Column(children: [
-        if (!cinemaFullscreen.chromeHidden.value)
+        if (!fullscreen)
           SizedBox(
-            height: 40,
+            height: desktopWindowCaptionHeight,
             child: WindowCaption(
               backgroundColor: palette.canvas,
               brightness: palette.brightness,
@@ -229,7 +227,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
             ),
           ),
         Expanded(child: widget.child),
-        if (!cinemaFullscreen.chromeHidden.value)
+        if (!fullscreen)
           MusicPlayerBar(
               audio: audioSession, navigatorKey: _cinemaNavigatorKey),
       ]),

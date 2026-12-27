@@ -24,11 +24,6 @@ class CinemaWindowPlugin : public flutter::Plugin {
         [this](const auto& call, auto result) {
           const auto method = call.method_name();
           using Value = flutter::EncodableValue;
-          if (method == "finishFullScreenTransition") {
-            state_.FinishPreview();
-            result->Success();
-            return;
-          }
           if (method == "readPlaybackMetrics") {
             const auto snapshot = metrics_.ReadLatest();
             flutter::EncodableMap readings;
@@ -116,20 +111,6 @@ class CinemaWindowPlugin : public flutter::Plugin {
           }
           const auto* arguments = call.arguments();
           const bool* target = arguments ? std::get_if<bool>(arguments) : nullptr;
-          bool native_video = false;
-          if (method == "animateFullScreen" && arguments) {
-            if (const auto* flags =
-                    std::get_if<flutter::EncodableMap>(arguments)) {
-              const auto requested = flags->find(Value("target"));
-              if (requested != flags->end()) {
-                target = std::get_if<bool>(&requested->second);
-              }
-              const auto surface = flags->find(Value("nativeVideo"));
-              native_video = surface != flags->end() &&
-                             std::get_if<bool>(&surface->second) &&
-                             std::get<bool>(surface->second);
-            }
-          }
           if (!target) {
             result->Error("invalid_argument", "Expected a boolean");
             return;
@@ -146,8 +127,7 @@ class CinemaWindowPlugin : public flutter::Plugin {
                     reply->Error("window_transition_failed",
                                  "Native window geometry transition failed");
                   }
-                },
-                true, native_video);
+                });
             return;
           }
           const bool ok = method == "setFullScreen"
@@ -157,7 +137,7 @@ class CinemaWindowPlugin : public flutter::Plugin {
             result->Success();
           } else {
             result->Error("window_transition_failed",
-                          "Native window geometry or style transition failed");
+                          "Native window geometry transition failed");
           }
         });
   }

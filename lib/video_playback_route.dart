@@ -11,7 +11,10 @@ Future<T?> pushVideoPlayback<T>(
   final result = await Navigator.of(context).push(route);
   // Don't reload the home shelf or media details under the sliding page.
   await route.completed;
-  // Network reporting may still be running, but must not delay the slide.
+  // A fullscreen return animates the window, not the route. Keep the
+  // revealed page stable until that resize finishes, then allow refresh.
+  await route._returnHandoff;
+  // Network reporting may still be running, but must not delay the transition.
   await route._returnSave;
   return result;
 }
@@ -32,10 +35,18 @@ class VideoPlaybackRoute<T> extends PageRouteBuilder<T> {
 
   bool _coveredReturn = false;
   Future<void>? _returnSave;
+  Future<void>? _returnHandoff;
 
   void allowCoveredReturn({Future<void>? saved}) {
     _returnSave = saved;
     _coveredReturn = true;
+  }
+
+  void allowFullscreenReturn(
+      {required Future<void> handoff, Future<void>? saved}) {
+    _returnHandoff = handoff;
+    _returnSave = saved;
+    controller?.reverseDuration = Duration.zero;
   }
 
   Future<bool> waitForEntrance() => waitForDesktopRouteEntrance(controller);

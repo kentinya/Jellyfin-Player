@@ -75,6 +75,48 @@ void main() {
     expect(returned, isTrue);
   });
 
+  testWidgets('fullscreen back exposes details without a reverse slide',
+      (tester) async {
+    final resize = Completer<void>();
+    final saved = Completer<void>();
+    var returned = false;
+    await tester.pumpWidget(_screen(Builder(builder: (context) {
+      return TextButton(
+        onPressed: () async {
+          await pushVideoPlayback<void>(context, (playerContext) {
+            final route = ModalRoute.of(playerContext)! as VideoPlaybackRoute;
+            return TextButton(
+              onPressed: () {
+                route.allowFullscreenReturn(
+                  handoff: resize.future,
+                  saved: saved.future,
+                );
+                Navigator.of(playerContext).pop();
+              },
+              child: const Text('退出全屏播放'),
+            );
+          });
+          returned = true;
+        },
+        child: const Text('详情'),
+      );
+    })));
+    await tester.tap(find.text('详情'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('退出全屏播放'));
+    await tester.pump();
+    expect(find.text('详情'), findsOneWidget);
+    expect(find.byKey(const ValueKey('video-route-slide')), findsNothing);
+    expect(find.text('退出全屏播放'), findsNothing);
+    expect(returned, isFalse);
+    resize.complete();
+    await tester.pump();
+    expect(returned, isFalse);
+    saved.complete();
+    await tester.pump();
+    expect(returned, isTrue);
+  });
+
   testWidgets('reduced motion opens immediately without sliding',
       (tester) async {
     await tester.pumpWidget(MaterialApp(

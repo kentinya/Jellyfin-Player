@@ -71,7 +71,11 @@ class NativeFullscreen {
         done(Restore(hwnd));
         return;
       }
-      to = windowed_client_;
+      // A normal window restores its exact outer rectangle. For a maximized
+      // window, resize to its visible client before restoring invisible
+      // maximize margins via WINDOWPLACEMENT.
+      to = placement_.showCmd == SW_SHOWNORMAL ? windowed_outer_
+                                               : windowed_client_;
       SuppressSystemTransition(hwnd);
     }
     if (!GetWindowRect(hwnd, &from) || EqualRect(&from, &to)) {
@@ -214,6 +218,7 @@ class NativeFullscreen {
     placement_.length = sizeof(placement_);
     if (!GetMonitorInfoW(monitor_handle, &monitor) ||
         !GetWindowPlacement(hwnd, &placement_) ||
+        !GetWindowRect(hwnd, &windowed_outer_) ||
         !ClientBounds(hwnd, &windowed_client_) ||
         !SetWindowSubclass(hwnd, &WindowProc, kSubclassId,
                            reinterpret_cast<DWORD_PTR>(this))) {
@@ -262,7 +267,7 @@ class NativeFullscreen {
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
     const auto current =
-        MonitorFromRect(&windowed_client_, MONITOR_DEFAULTTONULL);
+        MonitorFromRect(&windowed_outer_, MONITOR_DEFAULTTONULL);
     return current == windowed_monitor_ && GetMonitorInfoW(current, &monitor) &&
            EqualRect(&monitor.rcWork, &windowed_work_area_);
   }
@@ -273,7 +278,7 @@ class NativeFullscreen {
     bool placed = false;
     if (!IsIconic(hwnd) && placement_.showCmd == SW_SHOWNORMAL &&
         CanRestoreInPlace()) {
-      placed = Move(hwnd, windowed_client_,
+      placed = Move(hwnd, windowed_outer_,
                     was_topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST, 0);
     }
     if (!placed) {
@@ -375,7 +380,7 @@ class NativeFullscreen {
   HWND video_hwnd_ = nullptr;
   WINDOWPLACEMENT placement_{};
   HMONITOR windowed_monitor_ = nullptr;
-  RECT windowed_client_{}, windowed_work_area_{};
+  RECT windowed_outer_{}, windowed_client_{}, windowed_work_area_{};
   bool was_topmost_ = false;
   bool transitions_disabled_ = false;
   RECT animation_from_{}, animation_to_{}, last_frame_{};

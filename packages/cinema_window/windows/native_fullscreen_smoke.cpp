@@ -118,6 +118,13 @@ int main() {
                               80, 80, 640, 480, nullptr, nullptr, instance,
                               nullptr);
   if (!hwnd) return 2;
+  // Mirror window_manager.setAsFrameless(): force a frame calculation after
+  // creation so the synthetic client already spans the whole window.
+  if (!SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                        SWP_FRAMECHANGED)) {
+    return 2;
+  }
   ShowWindow(hwnd, SW_SHOWNOACTIVATE);
   cinema::NativeFullscreen full;
   RECT original{};

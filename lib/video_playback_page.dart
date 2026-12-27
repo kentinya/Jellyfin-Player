@@ -402,7 +402,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
   }
 
   Future<void> _leaveFullscreen({bool animate = false}) async {
-    try { await cinemaFullscreen.set(false, animate: animate); }
+    try {
+      await cinemaFullscreen.set(false,
+          animate: animate, afterResize: _paintFullscreenFrame);
+    }
     catch (_) { /* A native window may already be closing. */ }
   }
 
@@ -1737,6 +1740,10 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
 
   Future<void> _toggleFullscreen() => _changeFullscreen(!cinemaFullscreen.value);
 
+  Future<void> _paintFullscreenFrame() =>
+      WidgetsBinding.instance.endOfFrame.timeout(
+        const Duration(milliseconds: 80), onTimeout: () {});
+
   Future<void> _changeFullscreen(bool target) async {
     if (_returning || cinemaFullscreen.transitioning ||
         cinemaFullscreen.value == target) {
@@ -1745,8 +1752,9 @@ class _PlaybackPageState extends State<PlaybackPage> with WidgetsBindingObserver
     _revealControls();
     final change = cinemaFullscreen.set(target,
       animate: !MediaQuery.disableAnimationsOf(context),
-      beforeResize: () => WidgetsBinding.instance.endOfFrame.timeout(
-        const Duration(milliseconds: 80), onTimeout: () {}));
+      nativeVideo: nativeSurface && _entryPictureShown,
+      beforeResize: _paintFullscreenFrame,
+      afterResize: _paintFullscreenFrame);
     _fullscreenChange = change;
     try {
       await change;

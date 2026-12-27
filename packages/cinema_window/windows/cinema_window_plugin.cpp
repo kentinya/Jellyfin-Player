@@ -24,6 +24,11 @@ class CinemaWindowPlugin : public flutter::Plugin {
         [this](const auto& call, auto result) {
           const auto method = call.method_name();
           using Value = flutter::EncodableValue;
+          if (method == "finishFullScreenTransition") {
+            state_.FinishPreview();
+            result->Success();
+            return;
+          }
           if (method == "readPlaybackMetrics") {
             const auto snapshot = metrics_.ReadLatest();
             flutter::EncodableMap readings;
@@ -109,9 +114,22 @@ class CinemaWindowPlugin : public flutter::Plugin {
             result->Success(flutter::EncodableValue(state_.IsFullscreen(hwnd)));
             return;
           }
-          const bool* target = call.arguments()
-                                   ? std::get_if<bool>(call.arguments())
-                                   : nullptr;
+          const auto* arguments = call.arguments();
+          const bool* target = arguments ? std::get_if<bool>(arguments) : nullptr;
+          bool native_video = false;
+          if (method == "animateFullScreen" && arguments) {
+            if (const auto* flags =
+                    std::get_if<flutter::EncodableMap>(arguments)) {
+              const auto requested = flags->find(Value("target"));
+              if (requested != flags->end()) {
+                target = std::get_if<bool>(&requested->second);
+              }
+              const auto surface = flags->find(Value("nativeVideo"));
+              native_video = surface != flags->end() &&
+                             std::get_if<bool>(&surface->second) &&
+                             std::get<bool>(surface->second);
+            }
+          }
           if (!target) {
             result->Error("invalid_argument", "Expected a boolean");
             return;
@@ -119,14 +137,17 @@ class CinemaWindowPlugin : public flutter::Plugin {
           if (method == "animateFullScreen") {
             auto reply = std::shared_ptr<flutter::MethodResult<Value>>(
                 std::move(result));
-            state_.AnimateFullscreen(hwnd, *target, [reply](bool ok) {
-              if (ok) {
-                reply->Success();
-              } else {
-                reply->Error("window_transition_failed",
-                             "Native window geometry transition failed");
-              }
-            });
+            state_.AnimateFullscreen(
+                hwnd, *target,
+                [reply](bool ok) {
+                  if (ok) {
+                    reply->Success();
+                  } else {
+                    reply->Error("window_transition_failed",
+                                 "Native window geometry transition failed");
+                  }
+                },
+                true, native_video);
             return;
           }
           const bool ok = method == "setFullScreen"

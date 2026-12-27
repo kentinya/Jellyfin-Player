@@ -10,14 +10,18 @@ class FakeWindow implements FullscreenWindow {
   Completer<void>? enterGate;
   final calls = <String>[];
   final animationFlags = <bool>[];
+  final videoFlags = <bool>[];
+  int previewReleases = 0;
 
   @override
   Future<bool> isFullScreen() async => full;
 
   @override
-  Future<void> setFullScreen(bool target, {bool animate = false}) async {
+  Future<void> setFullScreen(bool target,
+      {bool animate = false, bool nativeVideo = false}) async {
     calls.add('fullscreen:$target');
     animationFlags.add(animate);
+    videoFlags.add(nativeVideo);
     if (target) {
       if (enterGate != null) await enterGate!.future;
       if (failEnter) throw StateError('entry failed');
@@ -26,6 +30,11 @@ class FakeWindow implements FullscreenWindow {
       if (failExit) throw StateError('exit failed');
       full = false;
     }
+  }
+
+  @override
+  Future<void> finishFullScreenTransition() async {
+    previewReleases++;
   }
 
   @override
@@ -66,7 +75,46 @@ void main() {
     window.failEnter = true;
     await expectLater(controller.set(true, animate: true), throwsStateError);
     expect(window.animationFlags, [true, true, true, false]);
+    expect(window.previewReleases, 3);
     expect(controller.value, false);
+    controller.dispose();
+  });
+
+  test('the fullscreen preview survives until windowed chrome has painted',
+      () async {
+    final window = FakeWindow();
+    final controller = CinemaFullscreen(window: window);
+    await controller.set(true, animate: true, nativeVideo: true);
+    final painted = Completer<void>();
+    final exit = controller.set(false, animate: true, nativeVideo: true,
+        afterResize: () async {
+      expect(controller.value, false);
+      expect(controller.chromeHidden.value, false);
+      expect(window.previewReleases, 1);
+      await painted.future;
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.transitioning, true);
+    expect(window.previewReleases, 1);
+    painted.complete();
+    await exit;
+    expect(window.videoFlags, [true, true]);
+    expect(window.previewReleases, 2);
+    expect(controller.transitioning, false);
+    controller.dispose();
+  });
+
+  test('a failed post-resize paint cannot block preview release', () async {
+    final window = FakeWindow();
+    final controller = CinemaFullscreen(window: window);
+    await expectLater(
+        controller.set(true, animate: true, afterResize: () async {
+          throw StateError('paint failed');
+        }),
+        throwsStateError);
+    expect(controller.value, true);
+    expect(window.previewReleases, 1);
+    expect(controller.transitioning, false);
     controller.dispose();
   });
 

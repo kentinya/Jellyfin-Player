@@ -10,6 +10,8 @@
 #include <functional>
 #include <utility>
 
+#include "native_fullscreen_preview.h"
+
 namespace cinema {
 
 // All operations run on the HWND owner thread. No global window lookup,
@@ -58,9 +60,12 @@ class NativeFullscreen {
            CommitEntry(hwnd, destination);
   }
 
-  // Resize the same HWND in place. Timer messages let Windows paint the live
-  // content between geometry changes without blocking Flutter's message loop.
-  void AnimateFullscreen(HWND hwnd, bool target, Completion done) {
+  // Prefer a compositor-only transition for playback: Flutter's Windows
+  // view can wait for a freshly sized frame in each WM_SIZE, and the HDR
+  // host also resizes independently. Fall back to the real HWND where a
+  // compositor preview isn't available.
+  void AnimateFullscreen(HWND hwnd, bool target, Completion done,
+                         bool composited = false, bool native_video = false) {
     if (!IsWindow(hwnd) || animation_hwnd_) {
       done(false);
       return;
@@ -69,8 +74,20 @@ class NativeFullscreen {
       done(SetFullscreen(hwnd, target));
       return;
     }
+    // A previous caller may not have acknowledged its final Flutter frame.
+    preview_.Reset();
 
     RECT from{}, to{};
+    if (composited && FullscreenClientBounds(hwnd, &from) &&
+        GetTransitionTarget(hwnd, target, &to) && !EqualRect(&from, &to) &&
+        preview_.Begin(hwnd, native_video, from)) {
+      if (!StartAnimation(hwnd, target, from, to, &done)) {
+        preview_.Reset();
+        done(SetFullscreen(hwnd, target));
+      }
+      return;
+    }
+
     if (target) {
       if (!PrepareEntry(hwnd, &to, true)) {
         done(false);
@@ -87,20 +104,16 @@ class NativeFullscreen {
     }
 
     if (EqualRect(&from, &to) ||
-        !SetWindowSubclass(hwnd, &AnimationProc, kTimerId,
-                           reinterpret_cast<DWORD_PTR>(this))) {
+        !StartAnimation(hwnd, target, from, to, &done)) {
       done(target ? CommitEntry(hwnd, to, false) : Restore(hwnd, true));
-      return;
     }
-    animation_hwnd_ = hwnd;
-    animation_from_ = from;
-    animation_to_ = to;
-    last_frame_ = from;
-    animation_entering_ = target;
-    animation_start_ = Clock::now();
-    completion_ = std::move(done);
-    // Each step also resizes Flutter and the separate HDR output window.
-    if (!SetTimer(hwnd, kTimerId, 15, nullptr)) FinishAnimation();
+  }
+
+  void FinishPreview() {
+    if (!animation_hwnd_ && preview_.active()) {
+      DwmFlush();
+      preview_.Reset();
+    }
   }
 
   bool SetForeground(HWND hwnd, bool focused) {
@@ -118,10 +131,48 @@ class NativeFullscreen {
   }
 
  private:
+  bool GetTransitionTarget(HWND hwnd, bool target, RECT* bounds) const {
+    if (!target) {
+      if (hwnd != hwnd_) return false;
+      if (MonitorFromRect(&windowed_preview_bounds_, MONITOR_DEFAULTTONULL) !=
+          windowed_monitor_) {
+        return false;
+      }
+      *bounds = windowed_preview_bounds_;
+      return true;
+    }
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(MONITORINFO);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                         &monitor)) {
+      return false;
+    }
+    *bounds = monitor.rcMonitor;
+    return true;
+  }
+
+  bool StartAnimation(HWND hwnd, bool target, const RECT& from, const RECT& to,
+                      Completion* done) {
+    if (!SetWindowSubclass(hwnd, &AnimationProc, kTimerId,
+                           reinterpret_cast<DWORD_PTR>(this))) {
+      return false;
+    }
+    animation_hwnd_ = hwnd;
+    animation_from_ = from;
+    animation_to_ = to;
+    last_frame_ = from;
+    animation_entering_ = target;
+    animation_start_ = Clock::now();
+    completion_ = std::move(*done);
+    if (!SetTimer(hwnd, kTimerId, 15, nullptr)) FinishAnimation();
+    return true;
+  }
+
   static constexpr UINT_PTR kTimerId = 0x4A4646;
   using Clock = std::chrono::steady_clock;
   static constexpr double kDurationMs = 220.0;
-  static constexpr UINT kMoveFlags = SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+  static constexpr UINT kMoveFlags =
+      SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_DEFERERASE;
 
   void BeginFrameTransition(HWND hwnd) {
     if (transitions_disabled_) return;
@@ -160,6 +211,9 @@ class NativeFullscreen {
     hwnd_ = hwnd;
     placement_ = placement;
     windowed_bounds_ = initial;
+    if (!FullscreenClientBounds(hwnd, &windowed_preview_bounds_)) {
+      windowed_preview_bounds_ = initial;
+    }
     windowed_monitor_ = window_monitor;
     windowed_work_area_ = monitor.rcWork;
     *destination = monitor.rcMonitor;  // Full monitor, not rcWork.
@@ -243,6 +297,7 @@ class NativeFullscreen {
     if (message == WM_NCDESTROY) {
       auto done = std::move(self->completion_);
       self->StopTimer();
+      self->preview_.Reset();
       self->active_ = false;
       self->hwnd_ = nullptr;
       self->transitions_disabled_ = false;
@@ -269,7 +324,11 @@ class NativeFullscreen {
                      edge(animation_from_.bottom, animation_to_.bottom)};
     if (EqualRect(&frame, &last_frame_)) return;
     last_frame_ = frame;
-    if (!Move(animation_hwnd_, frame, nullptr, SWP_NOZORDER | SWP_NOSENDCHANGING)) {
+    const bool moved = preview_.active()
+                           ? preview_.Place(frame)
+                           : Move(animation_hwnd_, frame, nullptr,
+                                  SWP_NOZORDER | SWP_NOSENDCHANGING);
+    if (!moved) {
       FinishAnimation();
     }
   }
@@ -278,6 +337,19 @@ class NativeFullscreen {
     const HWND hwnd = animation_hwnd_;
     auto done = std::move(completion_);
     StopTimer();
+    if (preview_.active()) {
+      const bool at_destination = preview_.Place(animation_to_);
+      if (at_destination) preview_.FreezeAtHandoff();
+      // Only commit the real playback window at the end of the animation.
+      const bool ok = SetFullscreen(hwnd, animation_entering_);
+      if (ok && at_destination) {
+        preview_.AwaitFinalFrame();
+      } else {
+        preview_.Reset();
+      }
+      if (done) done(ok);
+      return;
+    }
     const bool ok = animation_entering_ ? CommitEntry(hwnd, animation_to_, false)
                                        : Restore(hwnd, true);
     if (done) done(ok);
@@ -337,7 +409,7 @@ class NativeFullscreen {
   HWND hwnd_ = nullptr;
   WINDOWPLACEMENT placement_{};
   HMONITOR windowed_monitor_ = nullptr;
-  RECT windowed_bounds_{}, windowed_work_area_{};
+  RECT windowed_bounds_{}, windowed_preview_bounds_{}, windowed_work_area_{};
   LONG_PTR style_ = 0;
   LONG_PTR ex_style_ = 0;
   bool active_ = false;
@@ -348,6 +420,7 @@ class NativeFullscreen {
   Clock::time_point animation_start_{};
   bool animation_entering_ = false;
   Completion completion_;
+  FullscreenPreview preview_;
 };
 
 }  // namespace cinema

@@ -7,11 +7,15 @@ class CinemaWindow {
   static Future<bool> isFullScreen() async =>
       await _channel.invokeMethod<bool>('isFullScreen') ?? false;
 
-  static Future<void> setFullScreen(bool value, {bool animate = false}) =>
+  static Future<void> setFullScreen(bool value,
+          {bool animate = false, bool nativeVideo = false}) =>
       _channel.invokeMethod<void>(
         animate ? 'animateFullScreen' : 'setFullScreen',
-        value,
+        animate ? {'target': value, 'nativeVideo': nativeVideo} : value,
       );
+
+  static Future<void> finishFullScreenTransition() =>
+      _channel.invokeMethod<void>('finishFullScreenTransition');
 
   static Future<void> setForeground(bool focused) async {
     await _channel.invokeMethod<void>('setForeground', focused);

@@ -5,7 +5,9 @@ import 'package:window_manager/window_manager.dart';
 
 abstract class FullscreenWindow {
   Future<bool> isFullScreen();
-  Future<void> setFullScreen(bool value, {bool animate = false});
+  Future<void> setFullScreen(bool value,
+      {bool animate = false, bool nativeVideo = false});
+  Future<void> finishFullScreenTransition();
   Future<void> setForeground(bool focused);
 }
 
@@ -18,10 +20,17 @@ class NativeFullscreenWindow implements FullscreenWindow {
       : windowManager.isFullScreen();
 
   @override
-  Future<void> setFullScreen(bool value, {bool animate = false}) =>
+  Future<void> setFullScreen(bool value,
+          {bool animate = false, bool nativeVideo = false}) =>
       Platform.isWindows
-          ? CinemaWindow.setFullScreen(value, animate: animate)
+          ? CinemaWindow.setFullScreen(value,
+              animate: animate, nativeVideo: nativeVideo)
           : windowManager.setFullScreen(value);
+
+  @override
+  Future<void> finishFullScreenTransition() => Platform.isWindows
+      ? CinemaWindow.finishFullScreenTransition()
+      : Future<void>.value();
 
   @override
   Future<void> setForeground(bool focused) => Platform.isWindows
@@ -70,7 +79,9 @@ class CinemaFullscreen extends ValueNotifier<bool> {
   Future<void> set(
     bool target, {
     bool animate = false,
+    bool nativeVideo = false,
     Future<void> Function()? beforeResize,
+    Future<void> Function()? afterResize,
   }) {
     _pendingTransitions++;
     return _enqueue(() async {
@@ -81,7 +92,8 @@ class CinemaFullscreen extends ValueNotifier<bool> {
           chromeHidden.value = true;
           await beforeResize();
         }
-        await _window.setFullScreen(target, animate: animate);
+        await _window.setFullScreen(target,
+            animate: animate, nativeVideo: nativeVideo);
         if (await _window.isFullScreen() != target) {
           throw StateError(target ? 'Windows 未进入全屏' : 'Windows 未退出全屏');
         }
@@ -96,7 +108,17 @@ class CinemaFullscreen extends ValueNotifier<bool> {
         rethrow;
       } finally {
         chromeHidden.value = value;
-        _pendingTransitions--;
+        try {
+          if (animate) {
+            try {
+              if (afterResize != null) await afterResize();
+            } finally {
+              await _window.finishFullScreenTransition();
+            }
+          }
+        } finally {
+          _pendingTransitions--;
+        }
       }
     });
   }

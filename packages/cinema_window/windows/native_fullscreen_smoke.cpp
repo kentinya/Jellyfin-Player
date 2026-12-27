@@ -17,14 +17,23 @@ bool Check(bool condition, const char* message) {
 }
 
 bool CheckAnimatedResize(cinema::NativeFullscreen& full, HWND hwnd,
-                         bool target, const RECT& expected) {
+                         bool target, const RECT& expected,
+                         bool prefer_compositor = false) {
   RECT initial{};
   if (!GetWindowRect(hwnd, &initial)) return false;
   bool done = false, succeeded = false, intermediate = false;
-  full.AnimateFullscreen(hwnd, target, [&](bool ok) {
-    done = true;
-    succeeded = ok;
-  });
+  full.AnimateFullscreen(
+      hwnd, target,
+      [&](bool ok) {
+        done = true;
+        succeeded = ok;
+      },
+      prefer_compositor);
+  DWORD cloak = 0;
+  const bool used_compositor =
+      prefer_compositor && SUCCEEDED(DwmGetWindowAttribute(
+                               hwnd, DWMWA_CLOAKED, &cloak, sizeof(cloak))) &&
+      (cloak & DWM_CLOAKED_APP);
   RECT first_frame{};
   const bool starts_in_place = GetWindowRect(hwnd, &first_frame) &&
                                EqualRect(&initial, &first_frame);
@@ -45,8 +54,24 @@ bool CheckAnimatedResize(cinema::NativeFullscreen& full, HWND hwnd,
   }
   // Ensure the callback cannot outlive the locals if the timer failed.
   if (!done) DestroyWindow(hwnd);
+  bool released = true;
+  if (used_compositor && IsWindow(hwnd)) {
+    full.FinishPreview();
+    cloak = 0;
+    released = SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloak,
+                                               sizeof(cloak))) &&
+               !(cloak & DWM_CLOAKED_APP);
+  }
+  if (prefer_compositor) {
+    std::cout << (used_compositor ? "Compositor preview used"
+                                 : "Compositor unavailable; real HWND resized")
+              << std::endl;
+  }
   RECT final_bounds{};
-  return starts_in_place && done && succeeded && intermediate &&
+  // With the preview the real HWND cannot move even to its destination until
+  // completion. In the fallback it should still resize through real frames.
+  return released && starts_in_place && done && succeeded &&
+         intermediate != used_compositor &&
          GetWindowRect(hwnd, &final_bounds) &&
          EqualRect(&final_bounds, &expected) && full.IsFullscreen(hwnd) == target;
 }
@@ -113,6 +138,14 @@ int main() {
   ok &= Check(GetWindowLongPtrW(hwnd, GWL_STYLE) == original_style &&
                   (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0,
               "animated exit did not restore frame styles and z-order");
+  SetForegroundWindow(hwnd);
+  if (!Check(CheckAnimatedResize(full, hwnd, true, monitor.rcMonitor, true),
+             "composited entry did not preserve the actual window") ||
+      !Check(CheckAnimatedResize(full, hwnd, false, original, true),
+             "composited exit did not restore the actual window")) {
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
+    return 6;
+  }
   ShowWindow(hwnd, SW_MAXIMIZE);
   ok &= Check(IsZoomed(hwnd) != FALSE, "maximize setup failed");
   ok &= Check(full.SetFullscreen(hwnd, true) && full.IsFullscreen(hwnd),

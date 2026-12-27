@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jellyfin_cinema_mobile/mobile_app.dart';
+import 'package:jellyfin_universal_player/cinema_browse.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
@@ -51,6 +53,94 @@ Future<void> openSearch(
 }
 
 void main() {
+  testWidgets('main tabs keep one dock, slide its selection and retain search',
+      (tester) async {
+    var queries = 0;
+    final client = MockClient((request) async {
+      if (request.url.queryParameters['SearchTerm'] == '电影') {
+        queries++;
+        return page('one', '结果一', 1);
+      }
+      return page(null, '', 0);
+    });
+    tester.view.padding = const FakeViewPadding(bottom: 26);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 26);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewPadding);
+    await openSearch(tester, const Size(390, 844), client);
+
+    final dock = find.byType(CinemaDock);
+    final dockElement = tester.element(dock);
+    final dockBounds = tester.getRect(dock);
+    final glass =
+        find.descendant(of: dock, matching: find.byType(CinemaGlassPane));
+    expect(dockBounds.bottom - tester.getRect(glass).bottom, 38);
+    final pill = find.descendant(
+      of: find.descendant(of: dock, matching: find.byType(AnimatedAlign)),
+      matching: find.byType(DecoratedBox),
+    );
+    final searchPillX = tester.getCenter(pill).dx;
+    final input = find.byType(EditableText);
+    expect(tester.widget<EditableText>(input).focusNode.hasFocus, isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(find.byType(BackButton), findsNothing);
+    expect(Navigator.of(tester.element(dock)).canPop(), isFalse);
+    await tester.enterText(input, '电影');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('结果一'), findsOneWidget);
+
+    Animation<double> tabFade(String tab) => tester
+        .widget<FadeTransition>(find.byKey(ValueKey('mobile-tab-enter-$tab')))
+        .opacity;
+    await tester.tap(find.byKey(const ValueKey('mobile-library-more')));
+    await tester.pump();
+    final libraryFade = tabFade('libraries');
+    expect(libraryFade.value, lessThan(1));
+    expect(find.widgetWithText(AppBar, '资源库'), findsOneWidget);
+    expect(find.byType(BackButton), findsNothing);
+    expect(tester.element(dock), same(dockElement));
+    expect(tester.getRect(dock), dockBounds);
+    expect(tester.getCenter(pill).dx, closeTo(searchPillX, .01));
+    await tester.pump(const Duration(milliseconds: 90));
+    final midway = tester.getCenter(pill).dx;
+    expect(midway, lessThan(searchPillX));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(pill).dx, lessThan(midway));
+    expect(libraryFade.value, 1);
+
+    final home = find.byKey(const ValueKey('mobile-home-enter'));
+    await tester.tap(find.byKey(const ValueKey('mobile-home-dock')));
+    await tester.pump();
+    final fade = tester.widget<FadeTransition>(home).opacity;
+    expect(fade.value, lessThan(.60));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(fade.value, inExclusiveRange(.60, 1));
+    await tester.pumpAndSettle();
+    expect(fade.value, 1);
+    expect(tester.getRect(dock), dockBounds);
+    expect(tester.element(dock), same(dockElement));
+
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pump();
+    expect(tabFade('settings').value, lessThan(1));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '设置'), findsOneWidget);
+    expect(tester.element(dock), same(dockElement));
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CinemaDock>(dock).selected, CinemaTab.home);
+
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pump();
+    expect(tabFade('search').value, lessThan(1));
+    await tester.pumpAndSettle();
+    expect(tester.widget<EditableText>(input).controller.text, '电影');
+    expect(tester.widget<EditableText>(input).focusNode.hasFocus, isFalse);
+    expect(find.text('结果一'), findsOneWidget);
+    expect(queries, 1);
+  });
+
   testWidgets('phone searches the server, pages and starts the chosen title',
       (tester) async {
     final offsets = <String?>[];

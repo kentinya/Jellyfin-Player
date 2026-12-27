@@ -5,9 +5,11 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_caption_style.dart';
 import 'package:jellyfin_cinema_mobile/mobile_player_panel.dart';
+import 'package:jellyfin_cinema_mobile/mobile_trickplay.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_chrome.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_options.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_status.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:media_kit/media_kit.dart';
 
 class _Engine extends PlatformPlayer {
@@ -41,7 +43,8 @@ void viewport(WidgetTester t, Size size) {
 }
 
 Widget chrome(Player player,
-        {bool fullscreen = false,
+        {ThemeData? theme,
+        bool fullscreen = false,
         bool small = false,
         VoidCallback? enter,
         Widget? status,
@@ -50,6 +53,8 @@ Widget chrome(Player player,
         bool showFlutterCaptions = true,
         ValueNotifier<String>? secondary}) =>
     MaterialApp(
+      theme: theme,
+      themeAnimationDuration: Duration.zero,
       home: Scaffold(
         backgroundColor: videoBackground,
         body: MobileVideoChrome(
@@ -81,6 +86,37 @@ Widget chrome(Player player,
     );
 
 void main() {
+  testWidgets('playback controls follow the theme without recoloring the video',
+      (t) async {
+    viewport(t, const Size(390, 844));
+    final engine = _Engine();
+    final player = Player(platformPlayer: engine);
+    const backdrop = Color(0xFFE4C08A);
+    for (final palette in [CinemaGlassPalette.light, CinemaGlassPalette.dark]) {
+      await t.pumpWidget(
+          chrome(player, theme: palette.theme, videoBackground: backdrop));
+      await t.pump();
+      final seek = find.byKey(timeline);
+      expect(SliderTheme.of(t.element(seek)).activeTrackColor, palette.accent);
+      final timelineBox = t.widget<DecoratedBox>(
+          find.byKey(const ValueKey('video-chrome-timeline-glass')));
+      final timelineFill = (timelineBox.decoration as BoxDecoration).color!;
+      expect(timelineFill.a, inExclusiveRange(.6, .8));
+      final play = find.byWidgetPredicate(
+          (widget) => widget is IconButton && widget.tooltip == '暂停');
+      expect(t.widget<IconButton>(play).color,
+          palette.theme.colorScheme.onPrimary);
+      final playSurface =
+          find.ancestor(of: play, matching: find.byType(Material)).first;
+      expect(
+          t.widget<Material>(playSurface).color!.a, inExclusiveRange(.6, .9));
+      expect(
+          t.widget<Scaffold>(find.byType(Scaffold)).backgroundColor, backdrop);
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+    await engine.dispose();
+  });
+
   testWidgets('decoder control is by the title and hidden in PiP', (t) async {
     viewport(t, const Size(844, 390));
     final engine = _Engine();
@@ -371,43 +407,74 @@ void main() {
     await engine.dispose();
   });
 
-  for (final screen in [const Size(1280, 800), const Size(800, 1280)]) {
-    testWidgets(
-        'tablet playback settings and rate stay above the tapped control at $screen',
+  for (final screen in [
+    const Size(1280, 800),
+    const Size(800, 1280),
+    const Size(390, 844),
+    const Size(844, 390),
+  ]) {
+    testWidgets('gear and subpanels share the control anchor at $screen',
         (t) async {
       viewport(t, screen);
       await t.pumpWidget(MaterialApp(
-          home: Scaffold(
-        body: Stack(children: [
-          Positioned(
-              right: 170,
-              bottom: 20,
+        home: Scaffold(
+          body: Stack(children: [
+            Positioned(
+              right: screen.width > 600 ? 170 : 28,
+              bottom: screen.width < 600 ? 270 : 20,
               child: MobileVideoOptionsButton(
                 readRate: () => 1,
                 setRate: (_) async {},
                 readChapters: () async => [],
-                readDiagnostics: () async => {},
+                readDiagnostics: () async => {'内核解码尺寸': '1280 × 720'},
                 currentPosition: () => Duration.zero,
                 readSegment: () => null,
                 seekTo: (_) async {},
-              )),
-        ]),
-      )));
+                showSeekPreview: (context, anchor) async {
+                  await showMobileSeekPreview(
+                    context,
+                    anchor: anchor,
+                    position: Duration.zero,
+                    duration: const Duration(minutes: 2),
+                    loadSource: () async => null,
+                  );
+                },
+              ),
+            ),
+          ]),
+        ),
+      ));
       final gear = find.byTooltip('播放设置');
       final trigger = t.getRect(gear);
-      await t.tap(gear);
-      await t.pumpAndSettle();
-      void expectAnchored() {
-        final bounds = t.getRect(find.byKey(panel));
+      final panelKey = screen.width < 600
+          ? const ValueKey('mobile-player-bottom-panel')
+          : panel;
+
+      void expectAnchored(Finder finder) {
+        final bounds = t.getRect(finder);
         expect(trigger.top - bounds.bottom, closeTo(38, 6));
         expect(bounds.right - trigger.right, closeTo(8, 6));
+        expect(bounds.top, greaterThanOrEqualTo(10));
+        expect(bounds.left, greaterThanOrEqualTo(12));
         expect(bounds.contains(trigger.center), isFalse);
       }
 
-      expectAnchored();
-      await t.tap(find.text('播放速度'));
-      await t.pumpAndSettle();
-      expectAnchored();
+      for (final (feature, key) in [
+        ('播放速度', panelKey),
+        ('进度预览', panelKey),
+        ('播放诊断', const ValueKey('mobile-diagnostics-panel')),
+      ]) {
+        await t.tap(gear);
+        await t.pumpAndSettle();
+        expectAnchored(find.byKey(panelKey));
+        final entry = find.text(feature);
+        await t.ensureVisible(entry);
+        await t.tap(entry);
+        await t.pumpAndSettle();
+        expectAnchored(find.byKey(key));
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+      }
       expect(t.takeException(), isNull);
     });
   }

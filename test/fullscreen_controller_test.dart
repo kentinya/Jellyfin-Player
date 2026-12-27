@@ -7,20 +7,23 @@ class FakeWindow implements FullscreenWindow {
   bool falseAcknowledgement = false;
   bool failEnter = false;
   bool failExit = false;
-  Completer<void>? enterGate;
+  Completer<void>? enterGate, exitGate;
   final calls = <String>[];
+  final animationFlags = <bool>[];
 
   @override
   Future<bool> isFullScreen() async => full;
 
   @override
-  Future<void> setFullScreen(bool target) async {
+  Future<void> setFullScreen(bool target, {bool animate = false}) async {
     calls.add('fullscreen:$target');
+    animationFlags.add(animate);
     if (target) {
       if (enterGate != null) await enterGate!.future;
       if (failEnter) throw StateError('entry failed');
       if (!falseAcknowledgement) full = true;
     } else {
+      if (exitGate != null) await exitGate!.future;
       if (failExit) throw StateError('exit failed');
       full = false;
     }
@@ -33,7 +36,49 @@ class FakeWindow implements FullscreenWindow {
 }
 
 void main() {
-  test('first click publishes fullscreen only after native geometry succeeds', () async {
+  test('both directions can animate while rollback is always immediate',
+      () async {
+    final window = FakeWindow();
+    final controller = CinemaFullscreen(window: window);
+    await controller.set(true, animate: true);
+    await controller.set(false, animate: true);
+    window.failEnter = true;
+    await expectLater(controller.set(true, animate: true), throwsStateError);
+    expect(window.animationFlags, [true, true, true, false]);
+    expect(controller.value, false);
+    controller.dispose();
+  });
+
+  test('window chrome changes only after the native resize in each direction',
+      () async {
+    final window = FakeWindow()
+      ..enterGate = Completer<void>()
+      ..exitGate = Completer<void>();
+    final controller = CinemaFullscreen(window: window);
+    final states = <bool>[];
+    controller.addListener(() => states.add(controller.value));
+
+    final entering = controller.set(true, animate: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(states, isEmpty);
+    expect(controller.transitioning, isTrue);
+    window.enterGate!.complete();
+    await entering;
+    expect(states, [true]);
+
+    final leaving = controller.set(false, animate: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(states, [true]);
+    expect(controller.transitioning, isTrue);
+    window.exitGate!.complete();
+    await leaving;
+    expect(states, [true, false]);
+    expect(controller.transitioning, isFalse);
+    controller.dispose();
+  });
+
+  test('first click publishes fullscreen only after native geometry succeeds',
+      () async {
     final gate = Completer<void>();
     final window = FakeWindow()..enterGate = gate;
     final controller = CinemaFullscreen(window: window);
@@ -49,7 +94,8 @@ void main() {
     controller.dispose();
   });
 
-  test('a false native acknowledgement rolls back instead of showing exit icon', () async {
+  test('a false native acknowledgement rolls back instead of showing exit icon',
+      () async {
     final window = FakeWindow()..falseAcknowledgement = true;
     final controller = CinemaFullscreen(window: window);
     await expectLater(controller.toggle(), throwsStateError);
@@ -79,15 +125,21 @@ void main() {
     controller.dispose();
   });
 
-  test('focus changes serialize with fullscreen and do not affect normal windows', () async {
+  test(
+      'focus changes serialize with fullscreen and do not affect normal windows',
+      () async {
     final window = FakeWindow();
     final controller = CinemaFullscreen(window: window);
     await controller.setForeground(true);
-    await Future.wait([controller.set(true), controller.setForeground(false),
-      controller.setForeground(true), controller.set(false),
-      controller.setForeground(false)]);
-    expect(window.calls, ['fullscreen:true', 'focus:false', 'focus:true',
-      'fullscreen:false']);
+    await Future.wait([
+      controller.set(true),
+      controller.setForeground(false),
+      controller.setForeground(true),
+      controller.set(false),
+      controller.setForeground(false)
+    ]);
+    expect(window.calls,
+        ['fullscreen:true', 'focus:false', 'focus:true', 'fullscreen:false']);
     controller.dispose();
   });
 
@@ -104,7 +156,8 @@ void main() {
     controller.dispose();
   });
 
-  test('native geometry loss resets chrome only after restoring the window', () async {
+  test('native geometry loss resets chrome only after restoring the window',
+      () async {
     final window = FakeWindow();
     final controller = CinemaFullscreen(window: window);
     await controller.set(true);

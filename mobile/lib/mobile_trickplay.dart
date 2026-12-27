@@ -9,11 +9,13 @@ Future<Duration?> showMobileSeekPreview(
   required Duration position,
   required Duration duration,
   required Future<TrickplayPreviewSource?> Function() loadSource,
+  MobilePlayerAnchor? anchor,
 }) {
   if (duration <= Duration.zero) return Future.value();
   return showMobilePlayerPanel<Duration>(
     context,
     title: '进度预览',
+    anchor: anchor,
     icon: Icons.photo_outlined,
     builder: (_) => _SeekSheet(
       position: position,

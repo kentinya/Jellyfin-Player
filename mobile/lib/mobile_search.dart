@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_appearance.dart';
 import 'package:jellyfin_universal_player/cinema_browse.dart';
-import 'package:jellyfin_universal_player/cinema_palette.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 import 'mobile_home.dart';
+import 'mobile_page_route.dart';
 
 class MobileSearchPage extends StatefulWidget {
   const MobileSearchPage({
@@ -13,11 +15,13 @@ class MobileSearchPage extends StatefulWidget {
     required this.api,
     required this.details,
     this.library,
+    this.embedded = false,
   });
 
   final JellyfinApi api;
   final Widget Function(JellyfinItem) details;
   final JellyfinLibrary? library;
+  final bool embedded;
 
   @override
   State<MobileSearchPage> createState() => _MobileSearchPageState();
@@ -115,12 +119,11 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
       setState(() => _selected = item);
       return;
     }
-    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => Scaffold(
-        appBar: AppBar(title: Text(item.seriesName ?? item.name)),
-        body: widget.details(item),
-      ),
-    )));
+    unawaited(pushMobileMediaDetails(
+      context,
+      title: item.seriesName ?? item.name,
+      details: (_) => widget.details(item),
+    ));
   }
 
   @override
@@ -132,63 +135,73 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        backgroundColor: CinemaPalette.libraryCanvas,
-        appBar: AppBar(
-          backgroundColor: CinemaPalette.librarySidebar,
-          title: TextField(
-            autofocus: true,
-            controller: _input,
-            textInputAction: TextInputAction.search,
-            onChanged: _change,
-            onSubmitted: _submit,
-            decoration: InputDecoration(
-              hintText: widget.library == null
-                  ? '搜索电影、电视剧或单集'
-                  : '搜索 ${widget.library!.name}',
-              hintMaxLines: 1,
-              border: InputBorder.none,
-            ),
-          ),
-          actions: [
-            if (_input.text.isNotEmpty)
-              IconButton(
-                tooltip: '清空搜索',
-                icon: const Icon(Icons.close_rounded),
-                onPressed: () {
-                  _input.clear();
-                  _change('');
-                },
+  Widget build(BuildContext context) =>
+      CinemaThemed(child: Builder(builder: (context) {
+        final palette = CinemaGlassPalette.of(context);
+        return Scaffold(
+          appBar: cinemaPageBar(context, '搜索',
+              embedded: widget.embedded, compact: widget.embedded),
+          body: SafeArea(
+            top: false,
+            child: Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                child: TextField(
+                  autofocus: !widget.embedded,
+                  controller: _input,
+                  textInputAction: TextInputAction.search,
+                  onChanged: _change,
+                  onSubmitted: _submit,
+                  decoration: cinemaSearchPill(
+                    context,
+                    hint: widget.library == null
+                        ? '搜索电影、电视剧或单集'
+                        : '搜索 ${widget.library!.name}',
+                    trailing: _input.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: '清空搜索',
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () {
+                              _input.clear();
+                              _change('');
+                            },
+                          ),
+                  ),
+                ),
               ),
-          ],
-        ),
-        body: SafeArea(
-          top: false,
-          child: LayoutBuilder(builder: (context, size) {
-            final split = CinemaBrowseLayout.androidUsesDetailPane(
-              Size(size.maxWidth, MediaQuery.sizeOf(context).height),
-            );
-            final results = _results(split);
-            if (!split) return results;
-            return Row(children: [
-              Expanded(flex: 3, child: results),
-              const VerticalDivider(width: 1, color: cinemaGlass),
               Expanded(
-                flex: 2,
-                child: _selected == null
-                    ? const Center(child: Text('选一项查看详情'))
-                    : KeyedSubtree(
-                        key: ValueKey(_selected!.id),
-                        child: widget.details(_selected!),
-                      ),
+                child: LayoutBuilder(builder: (context, size) {
+                  final split = CinemaBrowseLayout.androidUsesDetailPane(
+                    Size(size.maxWidth, MediaQuery.sizeOf(context).height),
+                  );
+                  final results = _results(split);
+                  if (!split) return results;
+                  return Row(children: [
+                    Expanded(flex: 3, child: results),
+                    VerticalDivider(width: 1, color: palette.edge),
+                    Expanded(
+                      flex: 2,
+                      child: _selected == null
+                          ? const Center(child: Text('选一项查看详情'))
+                          : Material(
+                              color: palette.surface,
+                              child: KeyedSubtree(
+                                key: ValueKey(_selected!.id),
+                                child: widget.details(_selected!),
+                              ),
+                            ),
+                    ),
+                  ]);
+                }),
               ),
-            ]);
-          }),
-        ),
-      );
+            ]),
+          ),
+        );
+      }));
 
   Widget _results(bool split) {
-    if (_term.isEmpty) return const Center(child: Text('输入片名，在 Jellyfin 中搜索'));
+    if (_term.isEmpty) return const CinemaSearchPrompt('输入片名，在 Jellyfin 中搜索');
     if (_busy && _items.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -228,7 +241,7 @@ class _MobileSearchPageState extends State<MobileSearchPage> {
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             selected: split && _selected?.id == item.id,
-            selectedTileColor: cinemaGlass,
+            selectedTileColor: CinemaGlassPalette.of(context).selection,
             leading: SizedBox(
               width: 41,
               height: 54,

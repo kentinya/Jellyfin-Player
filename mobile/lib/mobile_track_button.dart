@@ -330,40 +330,12 @@ Future<T?> _showCompactMenu<T>(
     );
   }
 
-  return showGeneralDialog<T>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    barrierColor: Colors.transparent,
-    transitionDuration: const Duration(milliseconds: 135),
-    transitionBuilder: (_, animation, __, child) => SlideTransition(
-      position: animation.drive(
-        Tween(begin: const Offset(0, .012), end: Offset.zero)
-            .chain(CurveTween(curve: Curves.easeOut)),
-      ),
-      child: child,
-    ),
-    pageBuilder: (sheet, _, __) => LayoutBuilder(
-      builder: (sheet, constraints) {
-        final size = constraints.biggest;
-        final child = glass(sheet, BorderRadius.circular(16), content(sheet));
-        if (anchor == null) {
-          return SafeArea(
-            minimum: const EdgeInsets.all(12),
-            child: Align(
-              alignment: Alignment.bottomRight,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 242, maxHeight: 232),
-                child: child,
-              ),
-            ),
-          );
-        }
-        return anchor.place(sheet, constraints, child,
-          maxWidth: size.width >= 720 || size.width > size.height ? 270 : 242,
-          maxHeight: 232,
-        );
-      },
-    ),
+  return showMobilePlayerOverlay<T>(
+    context,
+    anchor: anchor,
+    sideWidth: 270,
+    phoneWidth: 242,
+    maxHeight: 232,
+    builder: (sheet) => glass(sheet, BorderRadius.circular(16), content(sheet)),
   );
 }

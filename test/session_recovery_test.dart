@@ -175,7 +175,7 @@ void main() {
       }));
       await _launch(tester, api, store);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('example.test').first);
+      await tester.tap(find.byTooltip('设置'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('退出登录'));
       await tester.pumpAndSettle();

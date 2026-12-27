@@ -41,9 +41,18 @@ Map<String, Object?> _movie(String id, String name) =>
     {'Id': id, 'Name': name, 'Type': 'Movie'};
 
 Future<void> _pickLibrary(WidgetTester tester, String id) async {
-  await tester.tap(find.byKey(const ValueKey('mobile-library-more')));
+  final vertical = find.byWidgetPredicate((widget) =>
+      widget is Scrollable && widget.axisDirection == AxisDirection.down);
+  await tester.scrollUntilVisible(find.text('我的媒体'), 180,
+      scrollable: vertical.first);
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(ValueKey('mobile-library-more-$id')));
+  final card = find.byKey(ValueKey('home-library-$id'));
+  final horizontal = find.descendant(
+      of: find.byKey(const PageStorageKey('cinema-library-shelf')),
+      matching: find.byType(Scrollable));
+  await tester.scrollUntilVisible(card, 165, scrollable: horizontal);
+  await tester.pumpAndSettle();
+  await tester.tap(card);
   await tester.pumpAndSettle();
 }
 
@@ -163,21 +172,15 @@ void main() {
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(AppBar, '媒体库'), findsOneWidget);
-    expect(find.text('唱片库'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('mobile-library-more-kids')));
-    await tester.pumpAndSettle();
+    await _pickLibrary(tester, 'kids');
     expect(find.text('Family film'), findsOneWidget);
     expect(find.text('HDR second'), findsNothing);
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('mobile-library-more-archive')));
-    await tester.pumpAndSettle();
+    await _pickLibrary(tester, 'archive');
     expect(find.text('Archive film'), findsOneWidget);
     expect(requests.last, ('archive', '0'));
-    await tester.pageBack();
-    await tester.pumpAndSettle();
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('mobile-library-more')), findsOneWidget);

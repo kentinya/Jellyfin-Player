@@ -54,6 +54,15 @@ void main() {
       expect(read.token, 'secure');
       expect(read.lanNetwork, isNull);
       expect(read.lanPeer, isNull);
+
+      // Activating and signing out of HTTPS leaves the other LAN server and
+      // its original network binding intact.
+      await store.clear();
+      final sessions = await store.loadServers();
+      expect(sessions.active, isNull);
+      expect(sessions.servers.single.token, 'cleartext');
+      expect(sessions.servers.single.lanNetwork, 'boot:8:50');
+      expect(sessions.servers.single.lanPeer, '192.168.1.1');
     },
   );
 }

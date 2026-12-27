@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 
 /// Exactly one playback status is shown even if a decoder and network retry
 /// overlap during startup. This must not block the player's Back button.
@@ -21,6 +22,8 @@ class MobileVideoStatus extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = CinemaGlassPalette.of(context);
+    final tint = palette.surface.withValues(alpha: .94);
     final problem = error;
     final status = reconnecting
         ? connectionTakingLong
@@ -43,10 +46,12 @@ class MobileVideoStatus extends StatelessWidget {
                 margin: const EdgeInsets.all(24),
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
-                  color: Colors.black87,
+                  color: tint,
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Text(problem, textAlign: TextAlign.center),
+                child: Text(problem,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: palette.foreground)),
               ),
             )
           else if (status != null)
@@ -70,7 +75,7 @@ class MobileVideoStatus extends StatelessWidget {
                     )
                   : DecoratedBox(
                       decoration: BoxDecoration(
-                        color: Colors.black87,
+                        color: tint,
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Padding(
@@ -78,7 +83,9 @@ class MobileVideoStatus extends StatelessWidget {
                           horizontal: 16,
                           vertical: 10,
                         ),
-                        child: Text(status, textAlign: TextAlign.center),
+                        child: Text(status,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: palette.foreground)),
                       ),
                     ),
             ),

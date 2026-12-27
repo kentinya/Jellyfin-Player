@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 
 import 'mobile_hdr_diagnostics.dart';
 import 'mobile_player_panel.dart';
@@ -12,16 +13,16 @@ import 'mobile_playback_metrics.dart';
 Future<void> showMobileDiagnostics(
   BuildContext context, {
   required Future<Map<String, String>> Function() read,
+  MobilePlayerAnchor? anchor,
 }) {
   final reading = read();
   return showMobilePlayerOverlay<void>(
     context,
-    heightFactor: .83,
+    anchor: anchor,
     builder: (_) => MobileDiagnosticsPanel(
       reading: reading,
-      readCounters: !kIsWeb && Platform.isAndroid
-          ? MobilePlaybackCounters.read
-          : null,
+      readCounters:
+          !kIsWeb && Platform.isAndroid ? MobilePlaybackCounters.read : null,
     ),
   );
 }
@@ -89,11 +90,12 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
     }
     if (!mounted || epoch != _samplingEpoch) return;
     setState(() {
-      _metrics = sample?.rows(_previous) ?? const {
-        'CPU（播放器进程）': '未报告',
-        'GPU（整机）': '设备未开放',
-        '接收网速（本应用）': '未报告',
-      };
+      _metrics = sample?.rows(_previous) ??
+          const {
+            'CPU（播放器进程）': '未报告',
+            'GPU（整机）': '设备未开放',
+            '接收网速（本应用）': '未报告',
+          };
       _previous = sample;
     });
     _metricsTimer = Timer(const Duration(seconds: 1), () {
@@ -151,11 +153,16 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
       'HDR 渲染目标峰值（mpv）',
       '屏幕实际输出',
     ],
-    '缓存': ['视频缓存策略', '播放器前向缓存上限', '前向缓存', '已缓冲播放时长（Media3）'],
+    '缓存': [
+      '视频缓存策略',
+      '播放器前向缓存上限',
+      '播放器缓存目标（Media3）',
+      '前向缓存',
+      '已缓冲播放时长（Media3）',
+    ],
     '性能': ['CPU（播放器进程）', 'GPU（整机）', '接收网速（本应用）'],
   };
-  static const _muted = Color(0xffc7cfda);
-  static const _accent = Color(0xff9adcf0);
+  CinemaGlassPalette get _palette => CinemaGlassPalette.of(context);
 
   @override
   Widget build(BuildContext context) {
@@ -165,7 +172,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
         style: Theme.of(context)
             .textTheme
             .bodyMedium!
-            .copyWith(color: Colors.white),
+            .copyWith(color: _palette.foreground),
         child: FutureBuilder<Map<String, String>>(
           future: widget.reading,
           builder: (context, snapshot) {
@@ -180,18 +187,20 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                   padding: const EdgeInsets.fromLTRB(13, 2, 3, 0),
                   child: Row(children: [
                     if (detail == null) ...[
-                      const Icon(Icons.monitor_heart_outlined,
-                          size: 18, color: _accent),
+                      Icon(Icons.monitor_heart_outlined,
+                          size: 18, color: _palette.accent),
                       const SizedBox(width: 8),
                     ] else
                       IconButton(
                         tooltip: '返回诊断概览',
-                        icon: const Icon(Icons.chevron_left_rounded,
-                            color: Colors.white, size: 22),
+                        icon: Icon(Icons.chevron_left_rounded,
+                            color: _palette.foreground, size: 22),
                         onPressed: () => setState(() => _section = null),
                       ),
                     Expanded(
                       child: Text(detail == null ? '播放诊断' : '诊断详情',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                               fontSize: 15, fontWeight: FontWeight.w700)),
                     ),
@@ -208,13 +217,13 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                               _ => Icons.copy_rounded,
                             },
                             size: 17,
-                            color: _accent),
+                            color: _palette.accent),
                         onPressed: () => _copyColour(data),
                       ),
                     IconButton(
                       tooltip: '关闭播放诊断',
-                      icon: const Icon(Icons.close_rounded,
-                          size: 19, color: _muted),
+                      icon: Icon(Icons.close_rounded,
+                          size: 19, color: _palette.muted),
                       onPressed: () => Navigator.pop(context),
                     ),
                   ]),
@@ -225,16 +234,16 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                     primary: false,
                     padding: const EdgeInsets.fromLTRB(14, 0, 14, 9),
                     child: snapshot.connectionState != ConnectionState.done
-                        ? const Padding(
-                            padding: EdgeInsets.all(10),
+                        ? Padding(
+                            padding: const EdgeInsets.all(10),
                             child: Text('正在读取播放器状态…',
-                                style: TextStyle(color: _muted)),
+                                style: TextStyle(color: _palette.muted)),
                           )
                         : data.isEmpty
-                            ? const Padding(
-                                padding: EdgeInsets.all(10),
+                            ? Padding(
+                                padding: const EdgeInsets.all(10),
                                 child: Text('当前没有可用的播放数据',
-                                    style: TextStyle(color: _muted)),
+                                    style: TextStyle(color: _palette.muted)),
                               )
                             : detail == null
                                 ? _overview(data)
@@ -252,7 +261,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                         icon: const Icon(Icons.tune_rounded, size: 15),
                         label: const Text('查看详情'),
                         style: TextButton.styleFrom(
-                          foregroundColor: _accent,
+                          foregroundColor: _palette.accent,
                           padding: const EdgeInsets.symmetric(horizontal: 8),
                         ),
                       ),
@@ -273,9 +282,9 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
         if (data['播放器内核'] != 'Media3 / ExoPlayer' ||
             section.value.any(data.containsKey))
           section.key: {
-          for (final key in section.value)
-            if (remaining.containsKey(key)) key: remaining.remove(key)!,
-        },
+            for (final key in section.value)
+              if (remaining.containsKey(key)) key: remaining.remove(key)!,
+          },
       if (remaining.isNotEmpty) '其他': remaining,
     };
   }
@@ -315,16 +324,15 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                     ? ['当前送入的音轨编码', '播放器音频输出（mpv）', '播放器音频输出（Media3）']
                     : ['音频编码', '音频输出声道']),
           ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 7),
-            child: Divider(height: 1, thickness: 1, color: Color(0x2bffffff)),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            child: Divider(height: 1, thickness: 1, color: _palette.edge),
           ),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (data['播放器内核'] == 'Media3 / ExoPlayer') ...[
-                if (data.containsKey('当前硬解'))
-                  _metric('解码', data['当前硬解']!),
+                if (data.containsKey('当前硬解')) _metric('解码', data['当前硬解']!),
                 if (data.containsKey('已缓冲播放时长（Media3）'))
                   _metric('缓冲', data['已缓冲播放时长（Media3）']!),
                 if (data.containsKey('解码视频丢帧'))
@@ -372,9 +380,10 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
                 }),
                 style: TextButton.styleFrom(
                   backgroundColor: i == index
-                      ? const Color(0x359adcf0)
-                      : const Color(0x1fdeeaff),
-                  foregroundColor: i == index ? _accent : _muted,
+                      ? _palette.accent.withValues(alpha: .16)
+                      : _palette.selection,
+                  foregroundColor:
+                      i == index ? _palette.accent : _palette.muted,
                   minimumSize: const Size(44, 44),
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
@@ -384,7 +393,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
         ),
         const SizedBox(height: 10),
         if (selected.value.isEmpty)
-          const Text('未报告', style: TextStyle(color: _muted)),
+          Text('未报告', style: TextStyle(color: _palette.muted)),
         for (final field in selected.value.entries)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -392,7 +401,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(field.key,
-                    style: const TextStyle(fontSize: 11, color: _muted)),
+                    style: TextStyle(fontSize: 11, color: _palette.muted)),
                 const SizedBox(height: 2),
                 Text(field.value, style: const TextStyle(fontSize: 13)),
               ],
@@ -404,15 +413,16 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
 
   Widget _badge(String text, {bool highlighted = false}) => DecoratedBox(
         decoration: BoxDecoration(
-          color:
-              highlighted ? const Color(0x359adcf0) : const Color(0x1de6efff),
+          color: highlighted
+              ? _palette.accent.withValues(alpha: .16)
+              : _palette.selection,
           borderRadius: BorderRadius.circular(6),
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           child: Text(text,
               style: TextStyle(
-                  color: highlighted ? _accent : _muted,
+                  color: highlighted ? _palette.accent : _palette.muted,
                   fontSize: 11,
                   fontWeight: FontWeight.w700)),
         ),
@@ -423,7 +433,7 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label, style: const TextStyle(color: _muted, fontSize: 12)),
+            Text(label, style: TextStyle(color: _palette.muted, fontSize: 12)),
             const SizedBox(width: 10),
             Expanded(
                 child: Text(value,
@@ -442,7 +452,8 @@ class _MobileDiagnosticsPanelState extends State<MobileDiagnosticsPanel> {
               Text(data,
                   style: const TextStyle(
                       fontSize: 13, fontWeight: FontWeight.w700)),
-              Text(label, style: const TextStyle(fontSize: 11, color: _muted)),
+              Text(label,
+                  style: TextStyle(fontSize: 11, color: _palette.muted)),
             ],
           ),
         ),

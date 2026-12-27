@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'cinema_glass.dart';
 import 'video_trickplay.dart';
 
 bool canHideControls({required bool playing, required bool ready,
@@ -45,9 +46,11 @@ class PlaybackTimeline extends StatefulWidget {
   final ValueChanged<Duration> onSeek;
   final TrickplayPreviewSource? trickplay;
   final Color? accent;
+  final CinemaGlassPalette? palette;
   const PlaybackTimeline({super.key, required this.position, required this.duration,
     this.offset = Duration.zero, required this.enabled, required this.format,
-    required this.onScrubbing, required this.onSeek, this.trickplay, this.accent});
+    required this.onScrubbing, required this.onSeek, this.trickplay, this.accent,
+    this.palette});
 
   @override
   State<PlaybackTimeline> createState() => _PlaybackTimelineState();
@@ -75,13 +78,16 @@ class _PlaybackTimelineState extends State<PlaybackTimeline> {
     final value = (preview ?? widget.position.inMilliseconds.toDouble()).clamp(0.0, max).toDouble();
     final time = Duration(milliseconds: value.round()) + widget.offset;
     final end = widget.duration + widget.offset;
+    final palette = widget.palette;
+    final foreground = palette?.foreground ?? Colors.white;
+    final muted = palette?.muted ?? Colors.white70;
     return Column(mainAxisSize: MainAxisSize.min, children: [
       Row(children: [
-        Text(widget.format(time), style: const TextStyle(fontSize: 12, color: Colors.white)),
-        if (preview != null) const Padding(padding: EdgeInsets.only(left: 8),
-          child: Text('跳转预览', style: TextStyle(fontSize: 11, color: Colors.white70))),
+        Text(widget.format(time), style: TextStyle(fontSize: 12, color: foreground)),
+        if (preview != null) Padding(padding: const EdgeInsets.only(left: 8),
+          child: Text('跳转预览', style: TextStyle(fontSize: 11, color: muted))),
         const Spacer(),
-        Text(widget.format(end), style: const TextStyle(fontSize: 12, color: Colors.white70)),
+        Text(widget.format(end), style: TextStyle(fontSize: 12, color: muted)),
       ]),
       LayoutBuilder(builder: (context, constraints) {
         final width = constraints.maxWidth;
@@ -104,7 +110,8 @@ class _PlaybackTimelineState extends State<PlaybackTimeline> {
             onExit: (_) => setState(() => hover = null),
             child: SliderTheme(data: SliderTheme.of(context).copyWith(
         activeTrackColor: widget.accent,
-        inactiveTrackColor: widget.accent == null ? null : Colors.white24,
+        inactiveTrackColor: widget.accent == null ? null :
+            (palette?.muted.withValues(alpha: .30) ?? Colors.white24),
         thumbColor: widget.accent,
         trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 14)),
@@ -139,10 +146,12 @@ class _PlaybackTimelineState extends State<PlaybackTimeline> {
                   if (widget.trickplay case final source?)
                     TrickplayPreview(source: source, time: hoveredTime, width: bubbleWidth),
                   DecoratedBox(
-                    decoration: BoxDecoration(color: Colors.black87,
+                    decoration: BoxDecoration(
+                        color: palette?.surface ?? Colors.black87,
                         borderRadius: BorderRadius.circular(6)),
                     child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        child: Text(widget.format(hoveredTime), style: const TextStyle(fontSize: 12))),
+                        child: Text(widget.format(hoveredTime),
+                            style: TextStyle(fontSize: 12, color: foreground))),
                   ),
                 ])),
             ),

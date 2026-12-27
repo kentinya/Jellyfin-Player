@@ -35,6 +35,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
@@ -74,7 +75,9 @@ internal class DolbyMediaSurfaceFactory(private val messenger: BinaryMessenger) 
         DolbyMediaSurface(context, messenger, id,
             softwareVideo = (args as? Map<*, *>)?.get("softwareVideo") == true,
             verifyHdr10Plus = (args as? Map<*, *>)?.get("verifyHdr10Plus") == true,
-            captionStyle = MobileCaptionStyle((args as? Map<*, *>)?.get("captionStyle") as? Map<*, *>))
+            captionStyle = MobileCaptionStyle((args as? Map<*, *>)?.get("captionStyle") as? Map<*, *>),
+            cacheTargetBytes = ((args as? Map<*, *>)?.get("cacheTargetBytes") as? Int)
+                ?.takeIf { it in (1024 * 1024)..(1024 * 1024 * 1024) })
 }
 
 @OptIn(UnstableApi::class)
@@ -85,6 +88,7 @@ private class DolbyMediaSurface(
     private val softwareVideo: Boolean,
     private val verifyHdr10Plus: Boolean,
     captionStyle: MobileCaptionStyle,
+    cacheTargetBytes: Int?,
 ) : PlatformView {
     private val channel = MethodChannel(messenger, "app.jellyfincinema/dolby_surface/$id")
     @Volatile private var diagnoseVideo = false
@@ -314,7 +318,15 @@ private class DolbyMediaSurface(
                 }
                 eligible
             },
-    ).setTrackSelector(textSelector).build()
+    ).setTrackSelector(textSelector).apply {
+        if (cacheTargetBytes != null) {
+            // Keep the normal time and startup thresholds; configure the byte target.
+            setLoadControl(DefaultLoadControl.Builder()
+                .setTargetBufferBytes(cacheTargetBytes)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build())
+        }
+    }.build()
     private val view = PlayerView(context).apply {
         useController = false
         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)

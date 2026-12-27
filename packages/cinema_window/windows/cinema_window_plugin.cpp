@@ -43,6 +43,7 @@ class CinemaWindowPlugin : public flutter::Plugin {
             return;
           }
           if (method != "isFullScreen" && method != "setFullScreen" &&
+              method != "animateFullScreen" &&
               method != "setForeground" && method != "hideToTray" &&
               method != "readDisplayModes" && method != "beginDisplayTrial") {
             result->NotImplemented();
@@ -108,11 +109,25 @@ class CinemaWindowPlugin : public flutter::Plugin {
             result->Success(flutter::EncodableValue(state_.IsFullscreen(hwnd)));
             return;
           }
-          const bool* target = call.arguments()
-                                   ? std::get_if<bool>(call.arguments())
-                                   : nullptr;
+          const auto* arguments = call.arguments();
+          const bool* target = arguments ? std::get_if<bool>(arguments) : nullptr;
           if (!target) {
             result->Error("invalid_argument", "Expected a boolean");
+            return;
+          }
+          if (method == "animateFullScreen") {
+            auto reply = std::shared_ptr<flutter::MethodResult<Value>>(
+                std::move(result));
+            state_.AnimateFullscreen(
+                hwnd, *target,
+                [reply](bool ok) {
+                  if (ok) {
+                    reply->Success();
+                  } else {
+                    reply->Error("window_transition_failed",
+                                 "Native window geometry transition failed");
+                  }
+                });
             return;
           }
           const bool ok = method == "setFullScreen"
@@ -122,7 +137,7 @@ class CinemaWindowPlugin : public flutter::Plugin {
             result->Success();
           } else {
             result->Error("window_transition_failed",
-                          "Native window geometry or style transition failed");
+                          "Native window geometry transition failed");
           }
         });
   }

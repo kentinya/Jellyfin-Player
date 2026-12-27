@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 
 enum MobileOutputSignal {
   sdr,
@@ -35,7 +36,8 @@ class MobileOutputBadgeController extends ValueNotifier<MobileOutputSignal?> {
   MobileOutputBadgeController({
     this.visibleFor = const Duration(milliseconds: 2400),
     bool waitForPicture = false,
-  }) : _picturePresented = !waitForPicture, super(null);
+  })  : _picturePresented = !waitForPicture,
+        super(null);
 
   final Duration visibleFor;
   MobileOutputSignal? _lastKnown;
@@ -130,18 +132,21 @@ class _OutputLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dolby = signal == MobileOutputSignal.dolbyVision;
+    final palette = CinemaGlassPalette.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0xb812161d),
+        color: palette.surface.withValues(alpha: .92),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0x26ffffff)),
+        border: Border.all(color: palette.edge),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         child: Text(
           dolby ? '杜比视界' : 'HDR',
           style: TextStyle(
-            color: dolby ? const Color(0xffe2d8ff) : const Color(0xffffe0a5),
+            color: palette.isDark
+                ? (dolby ? const Color(0xffe2d8ff) : const Color(0xffffe0a5))
+                : (dolby ? const Color(0xff56338b) : const Color(0xff725016)),
             fontSize: 16,
             fontWeight: FontWeight.w700,
             letterSpacing: dolby ? .2 : 1,

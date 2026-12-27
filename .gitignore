@@ -13,3 +13,4 @@ dist/
 
 # Python verification bytecode
 __pycache__/
+.DS_Store

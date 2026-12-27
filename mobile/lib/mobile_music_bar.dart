@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/music_lyrics_view.dart';
 import 'package:jellyfin_universal_player/music_playback_session.dart';
@@ -177,8 +178,9 @@ class _MobileMusicBarState extends State<MobileMusicBar> {
     final sliderStart = offset.inMilliseconds;
     final canSeek = !waiting && length > sliderStart;
     final repeat = controller?.repeat ?? RepeatMode.off;
+    final palette = CinemaGlassPalette.of(context);
     return Material(
-      color: cinemaGlass,
+      color: palette.surface,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -254,8 +256,8 @@ class _MobileMusicBarState extends State<MobileMusicBar> {
                   IconButton(
                     tooltip: '随机播放',
                     color: controller?.shuffle == true
-                        ? cinemaAccent
-                        : Colors.white54,
+                        ? palette.accent
+                        : palette.muted,
                     onPressed: waiting ? null : _session.toggleShuffle,
                     icon: const Icon(Icons.shuffle_rounded),
                   ),
@@ -296,8 +298,8 @@ class _MobileMusicBarState extends State<MobileMusicBar> {
                       RepeatMode.one => '单曲循环',
                     },
                     color: repeat == RepeatMode.off
-                        ? Colors.white54
-                        : cinemaAccent,
+                        ? palette.muted
+                        : palette.accent,
                     onPressed: waiting ? null : _session.cycleRepeat,
                     icon: Icon(repeat == RepeatMode.one
                         ? Icons.repeat_one_rounded

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
 import 'mobile_hdr_luminance.dart';
+import 'mobile_menu_page.dart';
 
 class MobileVideoOutputSettings {
   const MobileVideoOutputSettings({
@@ -80,87 +82,88 @@ class _MobileVideoOutputSettingsPageState
     super.dispose();
   }
 
+  void _save() {
+    if (!_form.currentState!.validate()) return;
+    Navigator.pop(
+      context,
+      MobileVideoOutputSettings(
+        pictureProcessing: _picture,
+        sdrToHdr: _sdrToHdr,
+        matchRefreshRate: _matchRefreshRate,
+        hdrPeakOverrideNits: MobileHdrTargetPeak.parseManual(_hdrPeak.text),
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('视频输出设置')),
-        body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
-            child: Form(
-              key: _form,
-              child: ListView(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                children: [
-                  const ListTile(
-                    leading: Icon(Icons.personal_video_outlined),
-                    title: Text('普通原片默认优先使用 Media3'),
-                    subtitle:
-                        Text('需要画质处理或 SDR 转 HDR 时使用 libmpv。设置在下次打开视频时生效。'),
+  Widget build(BuildContext context) => Form(
+        key: _form,
+        child: MobileMenuPage(
+          title: '视频输出设置',
+          children: [
+            const CinemaSettingsGroup(children: [
+              ListTile(
+                leading: CinemaSettingsGlyph(
+                    Icons.personal_video_outlined, Color(0xFF4165CF)),
+                title: Text('普通原片默认优先使用 Media3'),
+                subtitle: Text('需要画质处理或 SDR 转 HDR 时使用 libmpv。设置在下次打开视频时生效。'),
+              ),
+            ]),
+            CinemaSettingsGroup(children: [
+              SwitchListTile(
+                title: const Text('开启画质处理'),
+                subtitle: const Text('使用 gpu-next 进行缩放和色度处理。'),
+                value: _picture,
+                onChanged: (value) => setState(() => _picture = value),
+              ),
+              SwitchListTile(
+                title: const Text('SDR 转 HDR'),
+                subtitle: const Text(
+                    '由 gpu-next 转换 SDR 片源并输出 10 位 PQ。屏幕不支持 PQ 时继续以 SDR 播放。'),
+                value: _sdrToHdr,
+                onChanged: (value) => setState(() => _sdrToHdr = value),
+              ),
+              SwitchListTile(
+                title: const Text('匹配视频刷新率'),
+                subtitle: const Text('全屏播放时请求匹配帧率的显示模式。由系统决定是否切换，切换时可能短暂黑屏。'),
+                value: _matchRefreshRate,
+                onChanged: (value) => setState(() => _matchRefreshRate = value),
+              ),
+            ]),
+            CinemaSettingsGroup(children: [
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: TextFormField(
+                  controller: _hdrPeak,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'HDR 峰值亮度校准',
+                    suffixText: 'nit',
+                    helperText:
+                        '仅用于 libmpv HDR 输出。留空跟随当前屏幕，读数无效时使用 ${MobileHdrTargetPeak.fallbackNits} nit。',
+                    helperMaxLines: 4,
+                    errorMaxLines: 3,
                   ),
-                  const Divider(),
-                  SwitchListTile(
-                    title: const Text('开启画质处理'),
-                    subtitle: const Text('使用 gpu-next 进行缩放和色度处理。'),
-                    value: _picture,
-                    onChanged: (value) => setState(() => _picture = value),
-                  ),
-                  SwitchListTile(
-                    title: const Text('SDR 转 HDR'),
-                    subtitle: const Text(
-                        '由 gpu-next 转换 SDR 片源并输出 10 位 PQ。屏幕不支持 PQ 时继续以 SDR 播放。'),
-                    value: _sdrToHdr,
-                    onChanged: (value) => setState(() => _sdrToHdr = value),
-                  ),
-                  SwitchListTile(
-                    title: const Text('匹配视频刷新率'),
-                    subtitle:
-                        const Text('全屏播放时请求匹配帧率的显示模式。由系统决定是否切换，切换时可能短暂黑屏。'),
-                    value: _matchRefreshRate,
-                    onChanged: (value) =>
-                        setState(() => _matchRefreshRate = value),
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    controller: _hdrPeak,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'HDR 峰值亮度校准',
-                      suffixText: 'nit',
-                      helperText:
-                          '仅用于 libmpv HDR 输出。留空跟随当前屏幕，读数无效时使用 ${MobileHdrTargetPeak.fallbackNits} nit。',
-                      helperMaxLines: 3,
-                    ),
-                    validator: (value) {
-                      final text = value?.trim() ?? '';
-                      if (text.isEmpty ||
-                          MobileHdrTargetPeak.parseManual(text) != null) {
-                        return null;
-                      }
-                      return '请输入 ${MobileHdrTargetPeak.minNits}–${MobileHdrTargetPeak.maxNits} 之间的整数，或留空。';
-                    },
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton(
-                    onPressed: () {
-                      if (!_form.currentState!.validate()) return;
-                      Navigator.pop(
-                        context,
-                        MobileVideoOutputSettings(
-                          pictureProcessing: _picture,
-                          sdrToHdr: _sdrToHdr,
-                          matchRefreshRate: _matchRefreshRate,
-                          hdrPeakOverrideNits:
-                              MobileHdrTargetPeak.parseManual(_hdrPeak.text),
-                        ),
-                      );
-                    },
-                    child: const Text('保存'),
-                  ),
-                ],
+                  validator: (value) {
+                    final text = value?.trim() ?? '';
+                    if (text.isEmpty ||
+                        MobileHdrTargetPeak.parseManual(text) != null) {
+                      return null;
+                    }
+                    return '请输入 ${MobileHdrTargetPeak.minNits}–${MobileHdrTargetPeak.maxNits} 之间的整数，或留空。';
+                  },
+                ),
+              ),
+            ]),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size(108, 48)),
+                onPressed: _save,
+                child: const Text('保存'),
               ),
             ),
-          ),
+          ],
         ),
       );
 }

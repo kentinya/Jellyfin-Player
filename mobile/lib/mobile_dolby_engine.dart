@@ -23,10 +23,12 @@ class MobileDolbySurface extends StatelessWidget {
     required this.onReady,
     this.softwareVideo = false,
     this.verifyHdr10Plus = false,
+    this.cacheTargetBytes,
   });
   final ValueChanged<MethodChannel> onReady;
   final bool softwareVideo;
   final bool verifyHdr10Plus;
+  final int? cacheTargetBytes;
 
   @override
   Widget build(BuildContext context) => PlatformViewLink(
@@ -40,6 +42,7 @@ class MobileDolbySurface extends StatelessWidget {
             'softwareVideo': softwareVideo,
             'captionStyle': MobileCaptionStyle.native,
             if (verifyHdr10Plus) 'verifyHdr10Plus': true,
+            if (cacheTargetBytes case final bytes?) 'cacheTargetBytes': bytes,
           },
           creationParamsCodec: const StandardMessageCodec(),
           onFocus: () => params.onFocusChanged(true),

@@ -23,6 +23,8 @@ const _episode = JellyfinItem(
     id: 'e',
     name: 'Episode sample',
     type: 'Episode',
+    seriesId: 's',
+    seriesName: 'Series sample',
     parentIndexNumber: 1,
     indexNumber: 2);
 
@@ -79,6 +81,43 @@ class _Api extends JellyfinApi {
   @override
   Future<List<JellyfinItem>> fetchSeriesEpisodes(String seriesId) async =>
       [_episode];
+}
+
+class _SeriesHomeApi extends _Api {
+  final metadataIds = <String>[];
+  final episodeListIds = <String>[];
+
+  @override
+  Future<List<JellyfinItem>> fetchResume({int limit = 24, String? parentId}) async => [];
+
+  @override
+  Future<List<JellyfinItem>> fetchNextUp({
+    String? seriesId,
+    String? parentId,
+    int limit = 24,
+  }) async => [_episode];
+
+  @override
+  Future<JellyfinItem> fetchItem(String itemId) async {
+    metadataIds.add(itemId);
+    return const JellyfinItem(
+        id: 's', name: 'Series sample', type: 'Series', overview: 'Show synopsis');
+  }
+
+  @override
+  Future<List<JellyfinItem>> fetchSeriesEpisodes(String seriesId) async {
+    episodeListIds.add(seriesId);
+    return [
+      _episode,
+      const JellyfinItem(
+        id: 's2e1',
+        name: 'Season two premiere',
+        type: 'Episode',
+        parentIndexNumber: 2,
+        indexNumber: 1,
+      ),
+    ];
+  }
 }
 
 class _ResumeApi extends _Api {
@@ -151,9 +190,18 @@ class _Sessions implements SessionStore {
 }
 
 Future<void> _pickLibrary(WidgetTester tester, String id) async {
-  await tester.tap(find.byKey(const ValueKey('mobile-library-more')));
+  final vertical = find.byWidgetPredicate((widget) =>
+      widget is Scrollable && widget.axisDirection == AxisDirection.down);
+  await tester.scrollUntilVisible(find.text('我的媒体'), 180,
+      scrollable: vertical.first);
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(ValueKey('mobile-library-more-$id')));
+  final card = find.byKey(ValueKey('home-library-$id'));
+  final horizontal = find.descendant(
+      of: find.byKey(const PageStorageKey('cinema-library-shelf')),
+      matching: find.byType(Scrollable));
+  await tester.scrollUntilVisible(card, 165, scrollable: horizontal);
+  await tester.pumpAndSettle();
+  await tester.tap(card);
   await tester.pumpAndSettle();
 }
 
@@ -167,7 +215,7 @@ void main() {
     expect(mobileVideoProfile['TranscodingProfiles'], isEmpty);
   });
 
-  testWidgets('video cache menu defaults off and persists separately',
+  testWidgets('video cache validates sizes, migrates, persists and restores defaults',
       (tester) async {
     const channel =
         MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
@@ -195,13 +243,30 @@ void main() {
       expect(find.byType(BottomSheet), findsNothing);
     }
 
-    bool selected(String title) =>
-        tester.widget<ListTile>(find.widgetWithText(ListTile, title)).selected;
+    const key = 'mobile_video_high_bitrate_cache_v1';
+    final field = find.byType(TextFormField);
+    String size() => tester.widget<TextFormField>(field).controller!.text;
     await cacheMenu();
-    expect(selected('默认缓存'), isTrue);
-    await tester.tap(find.text('高码率缓存'));
+    expect(size(), isEmpty);
+    await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
-    expect(values, {'mobile_video_high_bitrate_cache_v1': 'on'});
+    expect(values, isEmpty);
+    // Restart to read a previous version's toggle via the real preference path.
+    values[key] = 'on';
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(MobileApp(api: _Api(), sessions: _Sessions()));
+    await tester.pumpAndSettle();
+    await cacheMenu();
+    expect(size(), '192');
+    await tester.enterText(field, '1025');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('请输入 1–1024 的整数'), findsOneWidget);
+    expect(values[key], 'on');
+    await tester.enterText(field, '256');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(values, {key: '256'});
     expect(find.widgetWithText(AppBar, '设置'), findsOneWidget);
     await tester.tap(find.text('视频输出设置'));
     await tester.pumpAndSettle();
@@ -221,17 +286,19 @@ void main() {
     expect(find.widgetWithText(AppBar, '高级音频'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.pageBack();
+    expect(find.widgetWithText(AppBar, '设置'), findsOneWidget);
+    expect(await tester.binding.handlePopRoute(), isTrue);
     await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '设置'), findsNothing);
     expect(find.byKey(const ValueKey('mobile-home-dock')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(MobileApp(api: _Api(), sessions: _Sessions()));
     await tester.pumpAndSettle();
     await cacheMenu();
-    expect(selected('高码率缓存'), isTrue);
-    await tester.tap(find.text('默认缓存'));
+    expect(size(), '256');
+    await tester.tap(find.text('恢复默认'));
     await tester.pumpAndSettle();
-    expect(values, {'mobile_video_high_bitrate_cache_v1': 'off'});
+    expect(values, {key: 'off'});
   });
 
   testWidgets('an empty home refreshes by dragging and waits for the request',
@@ -315,6 +382,7 @@ void main() {
 
     final card = find.byKey(const ValueKey('home-library-movies'));
     await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
     await tester.tap(card);
     await tester.pumpAndSettle();
     expect(api.videoParents, ['movies']);
@@ -449,6 +517,66 @@ void main() {
     expect(dock, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final (screen, tablet) in [
+    (const Size(390, 844), false),
+    (const Size(800, 1024), true),
+    (const Size(1280, 800), true),
+  ]) {
+    testWidgets('home series opens the show and keeps explicit quick play at $screen',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = screen;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = _SeriesHomeApi();
+      await tester.pumpWidget(MobileApp(
+        api: api,
+        sessions: _Sessions(),
+        playbackBuilder: (_, item) => Scaffold(body: Text('Playing ${item.id}')),
+      ));
+      await tester.pumpAndSettle();
+
+      // The hero takes you to the series, not the episode it advertises.
+      await tester.tap(find.text('查看详情'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Series sample'), findsOneWidget);
+      expect(find.text('Show synopsis'), findsOneWidget);
+      expect(api.metadataIds, ['s']);
+      expect(api.episodeListIds, ['s']);
+      expect(find.byKey(const ValueKey('mobile-tablet-detail-header')),
+          tablet ? findsOneWidget : findsNothing);
+      final seasonTwo = find.widgetWithText(ChoiceChip, '第 2 季');
+      await tester.ensureVisible(seasonTwo);
+      await tester.tap(seasonTwo);
+      await tester.pumpAndSettle();
+      expect(find.text('Episode sample'), findsNothing);
+      final premiere = find.text('Season two premiere');
+      await tester.ensureVisible(premiere);
+      await tester.tap(premiere);
+      await tester.pumpAndSettle();
+      expect(find.text('Playing s2e1'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      final card = find.byKey(const ValueKey('mobile-item-e')).first;
+      await tester.ensureVisible(card);
+      await tester.tap(find.descendant(of: card, matching: find.text('Series sample')));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Series sample'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      final quickPlay = find.byTooltip('播放此集');
+      await tester.ensureVisible(quickPlay);
+      await tester.tap(quickPlay);
+      await tester.pumpAndSettle();
+      expect(find.text('Playing e'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('tablet keeps the catalog and series detail visible together',
       (tester) async {

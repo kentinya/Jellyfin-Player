@@ -63,7 +63,8 @@ void main() {
   testWidgets('picture presets expose four named choices', (tester) async {
     VideoPicturePreset? chosen;
     await _open<VideoPicturePreset>(
-        tester, (ctx) => buildPlaybackPicturePresets(ctx,
+        tester,
+        (ctx) => buildPlaybackPicturePresets(ctx,
             windows: true, active: VideoPicturePreset.balanced),
         (value) => chosen = value);
     expect(find.text('同时调整六项画质设置'), findsOneWidget);
@@ -153,9 +154,13 @@ void main() {
 
   test('downscaling restore preserves the baseline and explicit selection', () {
     expect(VideoDownscaling.original.resolve('custom'), 'custom');
-    expect(VideoDownscaling.selected('hermite', 'hermite', VideoDownscaling.hermite),
+    expect(
+        VideoDownscaling.selected(
+            'hermite', 'hermite', VideoDownscaling.hermite),
         VideoDownscaling.hermite);
-    expect(VideoDownscaling.selected('hermite', 'mitchell', VideoDownscaling.original),
+    expect(
+        VideoDownscaling.selected(
+            'hermite', 'mitchell', VideoDownscaling.original),
         VideoDownscaling.mitchell);
   });
 
@@ -164,7 +169,8 @@ void main() {
     await _open<VideoDownscaling>(
         tester,
         (ctx) => buildPlaybackDownscalingPanel(ctx,
-            original: 'hermite', current: 'hermite',
+            original: 'hermite',
+            current: 'hermite',
             lastChoice: VideoDownscaling.original),
         (value) => chosen = value);
     await tester.tap(find.text('Mitchell'));
@@ -357,8 +363,8 @@ void main() {
     VideoChromaScaling? choice;
     await _open<VideoChromaScaling>(
         tester,
-        (ctx) => buildPlaybackChromaPanel(
-            ctx, original: '', current: '', windows: true),
+        (ctx) => buildPlaybackChromaPanel(ctx,
+            original: '', current: '', windows: true),
         (value) => choice = value);
     await tester.tap(find.text('Mitchell'));
     await tester.pumpAndSettle();
@@ -388,10 +394,11 @@ void main() {
         tester,
         (ctx) => buildPlaybackPictureCenter(ctx, windows: true, current: const {
               VideoPictureControl.tone: 'BT.2446A',
-            }), (_) {});
+            }),
+        (_) {});
     await tester.scrollUntilVisible(find.text('色域映射'), 100);
-    final row = find.ancestor(
-        of: find.text('色域映射'), matching: find.byType(ListTile));
+    final row =
+        find.ancestor(of: find.text('色域映射'), matching: find.byType(ListTile));
     expect(tester.widget<ListTile>(row).enabled, isFalse);
   });
 
@@ -412,10 +419,12 @@ void main() {
       (tester) async {
     await _open<VideoToneMappingSelection>(
         tester,
-        (ctx) => buildPlaybackPicturePanel(ctx, tone: const VideoToneMappingSnapshot(
-            videoToneMappingUnavailable, null, null)),
+        (ctx) => buildPlaybackPicturePanel(ctx,
+            tone: const VideoToneMappingSnapshot(
+                videoToneMappingUnavailable, null, null)),
         (_) {});
-    expect(find.text(videoToneMappingUnavailable.unavailableReason), findsOneWidget);
+    expect(find.text(videoToneMappingUnavailable.unavailableReason),
+        findsOneWidget);
     expect(find.text('BT.2390'), findsNothing);
   });
 
@@ -511,9 +520,6 @@ void main() {
         tester,
         (ctx) => buildPlaybackSettingsPanel(
               ctx,
-              currentRate: 1,
-              hardwareAcceleration: true,
-              multichannelAudio: true,
               hasMultipleSources: false,
               showPictureSettings: true,
             ),
@@ -531,9 +537,6 @@ void main() {
         tester,
         (ctx) => buildPlaybackSettingsPanel(
               ctx,
-              currentRate: 1,
-              hardwareAcceleration: true,
-              multichannelAudio: true,
               hasMultipleSources: false,
               showAudioDiagnostic: true,
             ),
@@ -546,9 +549,7 @@ void main() {
   testWidgets('audio timing route applies the signed preview, not a click',
       (tester) async {
     int? selected;
-    await _open<int>(
-        tester,
-        (ctx) => buildPlaybackAudioTimingPanel(ctx, 25),
+    await _open<int>(tester, (ctx) => buildPlaybackAudioTimingPanel(ctx, 25),
         (value) => selected = value);
     expect(find.text('声音延后 25 ms'), findsOneWidget);
     await tester.tap(find.text('归零'));
@@ -563,23 +564,60 @@ void main() {
     expect(selected, -25);
   });
 
-  testWidgets('settings return the requested value, not a player side effect',
+  testWidgets('general settings no longer contain speed or output choices',
       (tester) async {
-    String? choice;
     await _open<String>(
-        tester,
-        (ctx) => buildPlaybackSettingsPanel(
-              ctx,
-              currentRate: 1,
-              hardwareAcceleration: true,
-              multichannelAudio: true,
-              hasMultipleSources: false,
-            ),
+      tester,
+      (ctx) => buildPlaybackSettingsPanel(ctx, hasMultipleSources: false),
+      (_) {},
+    );
+    for (final label in [
+      '媒体源',
+      '复制音频诊断',
+      '播放速度',
+      '1.25×',
+      '自动硬件解码',
+      '立体声输出',
+      '音频输出设备',
+    ]) {
+      expect(find.text(label), findsNothing);
+    }
+  });
+
+  testWidgets('standalone speed chooser returns the requested rate',
+      (tester) async {
+    double? choice;
+    await _open<double>(tester, (ctx) => buildPlaybackSpeedPanel(ctx, 1),
         (value) => choice = value);
-    expect(find.text('媒体源'), findsNothing);
-    expect(find.text('复制音频诊断'), findsNothing);
+    expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
     await tester.tap(find.text('1.25×'));
     await tester.pumpAndSettle();
-    expect(choice, 'rate:1.25');
+    expect(choice, 1.25);
+  });
+
+  testWidgets('output menu routes decoder, channels and device independently',
+      (tester) async {
+    for (final option in PlaybackOutputChoice.values) {
+      PlaybackOutputChoice? choice;
+      await _open<PlaybackOutputChoice>(
+          tester, buildPlaybackOutputMenu, (value) => choice = value);
+      await tester.tap(find.text(option.label));
+      await tester.pumpAndSettle();
+      expect(choice, option);
+    }
+
+    bool? hardware;
+    await _open<bool>(tester, (ctx) => buildPlaybackDecoderPanel(ctx, true),
+        (value) => hardware = value);
+    await tester.tap(find.text('软件解码'));
+    await tester.pumpAndSettle();
+    expect(hardware, isFalse);
+
+    bool? automatic;
+    await _open<bool>(tester, (ctx) => buildPlaybackChannelPanel(ctx, true),
+        (value) => automatic = value);
+    await tester.tap(find.text('立体声输出'));
+    await tester.pumpAndSettle();
+    expect(automatic, isFalse);
   });
 }

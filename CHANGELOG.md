@@ -1,5 +1,12 @@
 # Jellyfin Cinema changelog
 
+## [1.1.21](docs/releases/v1.1.21.md)
+
+- Save and switch between multiple Jellyfin servers on Windows and Android without signing in each time. Home shows only the active server's content.
+- Add light and dark glass themes, and refresh Home, search, library, and media details across both platforms.
+- Rework the Windows playback controls and keep the native HDR surface aligned during fullscreen transitions. Restore the original window bounds on exit.
+- Update Android movie and series details for phones and tablets, and add an optional memory buffer size for Media3 and libmpv.
+
 ## [1.1.11](docs/releases/v1.1.11.md)
 
 - Show HDR tone-mapping choices for the current local gpu-next render path on Windows and Android. The default curve is unchanged.

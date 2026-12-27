@@ -130,7 +130,8 @@ class _MobileHdrSurfacePageState extends State<MobileHdrSurfacePage>
         return;
       }
       if (!_live) return;
-      final media = MobileLanMedia.resolve(widget.api, _source!.url, image: false);
+      final media =
+          MobileLanMedia.resolve(widget.api, _source!.url, image: false);
       if (media.relay) await protectLanMpv(_engine);
       if (!_live) return;
       await _player.open(
@@ -266,7 +267,6 @@ class _MobileHdrSurfacePageState extends State<MobileHdrSurfacePage>
         ? (video.width! / video.height!).clamp(.24, 5.0).toDouble()
         : 16 / 9;
     return Scaffold(
-      backgroundColor: Colors.black,
       appBar: AppBar(
         title: const Text('HDR10 原生显示试播'),
         actions: [
@@ -291,32 +291,36 @@ class _MobileHdrSurfacePageState extends State<MobileHdrSurfacePage>
                     ))
                   : source == null
                       ? const Center(child: CircularProgressIndicator())
-                      : Center(
-                          child: AspectRatio(
-                            aspectRatio: ratio,
-                            child: PlatformViewLink(
-                              viewType: _surfaceType,
-                              onCreatePlatformView: (create) {
-                                return PlatformViewsService
-                                    .initExpensiveAndroidView(
-                                  id: create.id,
-                                  viewType: _surfaceType,
-                                  layoutDirection: TextDirection.ltr,
-                                  onFocus: () => create.onFocusChanged(true),
-                                )
-                                  ..addOnPlatformViewCreatedListener(
-                                      create.onPlatformViewCreated)
-                                  ..addOnPlatformViewCreatedListener(
-                                      _viewCreated)
-                                  ..create();
-                              },
-                              surfaceFactory: (_, controller) =>
-                                  AndroidViewSurface(
-                                controller: controller as AndroidViewController,
-                                hitTestBehavior:
-                                    PlatformViewHitTestBehavior.transparent,
-                                gestureRecognizers: const <Factory<
-                                    OneSequenceGestureRecognizer>>{},
+                      : ColoredBox(
+                          color: Colors.black,
+                          child: Center(
+                            child: AspectRatio(
+                              aspectRatio: ratio,
+                              child: PlatformViewLink(
+                                viewType: _surfaceType,
+                                onCreatePlatformView: (create) {
+                                  return PlatformViewsService
+                                      .initExpensiveAndroidView(
+                                    id: create.id,
+                                    viewType: _surfaceType,
+                                    layoutDirection: TextDirection.ltr,
+                                    onFocus: () => create.onFocusChanged(true),
+                                  )
+                                    ..addOnPlatformViewCreatedListener(
+                                        create.onPlatformViewCreated)
+                                    ..addOnPlatformViewCreatedListener(
+                                        _viewCreated)
+                                    ..create();
+                                },
+                                surfaceFactory: (_, controller) =>
+                                    AndroidViewSurface(
+                                  controller:
+                                      controller as AndroidViewController,
+                                  hitTestBehavior:
+                                      PlatformViewHitTestBehavior.transparent,
+                                  gestureRecognizers: const <Factory<
+                                      OneSequenceGestureRecognizer>>{},
+                                ),
                               ),
                             ),
                           ),

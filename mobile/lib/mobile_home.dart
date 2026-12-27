@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import 'package:jellyfin_universal_player/cinema_browse.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/cinema_palette.dart';
 import 'package:jellyfin_universal_player/home_featured_banner.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
@@ -9,9 +12,53 @@ import 'package:jellyfin_universal_player/screen_library_data.dart';
 
 import 'mobile_lan_http.dart';
 
-const cinemaBase = Color(0xFF0B1017);
-const cinemaGlass = Color(0xFF161E2C);
-const cinemaAccent = Color(0xFFC2DCFF);
+class MobileServerAvatar extends StatelessWidget {
+  const MobileServerAvatar({super.key, required this.image});
+
+  static const size = 44.0;
+  static const glassInset = 3.0;
+  final Future<Uint8List?> image;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = CinemaGlassPalette.of(context);
+    final fallback = ColoredBox(
+      color: palette.selection,
+      child: Center(
+        child: Icon(Icons.person_rounded, color: palette.foreground, size: 21),
+      ),
+    );
+    return SizedBox.square(
+      dimension: size,
+      child: Padding(
+        padding: const EdgeInsets.all(glassInset),
+        child: CinemaGlassPane(
+          radius: size / 2 - glassInset,
+          shadow: false,
+          blur: true,
+          opacity: palette.isDark ? .33 : .44,
+          child: Padding(
+            padding: const EdgeInsets.all(glassInset),
+            child: ClipOval(
+              child: FutureBuilder(
+                future: image,
+                builder: (_, avatar) => avatar.data == null
+                    ? fallback
+                    : Image.memory(
+                        avatar.data!,
+                        fit: BoxFit.cover,
+                        cacheWidth: 128,
+                        excludeFromSemantics: true,
+                        errorBuilder: (_, __, ___) => fallback,
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 String artId(JellyfinItem item) =>
     item.seriesId?.isNotEmpty == true ? item.seriesId! : item.id;
@@ -88,6 +135,39 @@ class CinemaArtwork extends StatelessWidget {
   }
 }
 
+/// Detail-page atmosphere uses real artwork, but never draws a placeholder
+/// icon or a default poster gradient behind the page.
+class CinemaMediaBackdrop extends StatelessWidget {
+  const CinemaMediaBackdrop({
+    super.key,
+    required this.api,
+    required this.item,
+    required this.width,
+  });
+
+  final JellyfinApi api;
+  final JellyfinItem item;
+  final int width;
+
+  @override
+  Widget build(BuildContext context) {
+    final backdropId = artId(item);
+    Widget empty() => const SizedBox.expand();
+    Widget backdrop(Widget Function() fallback) =>
+        _artwork(api, api.backdropUrl(backdropId, width: width), fallback);
+    Widget cover(Widget Function() fallback) => _artwork(
+          api,
+          api.imageUrl(item.id, width: width),
+          fallback,
+          alignment: Alignment.topCenter,
+        );
+    // An episode thumbnail is more specific than the show's shared backdrop.
+    return backdropId == item.id
+        ? backdrop(() => cover(empty))
+        : cover(() => backdrop(empty));
+  }
+}
+
 class CinemaHome extends StatelessWidget {
   const CinemaHome({
     super.key,
@@ -103,7 +183,6 @@ class CinemaHome extends StatelessWidget {
     required this.play,
     required this.details,
     required this.openLibrary,
-    required this.browseLibraries,
     required this.headerInset,
     this.notice,
   });
@@ -118,7 +197,6 @@ class CinemaHome extends StatelessWidget {
   final ValueChanged<String> retryRecent;
   final ValueChanged<JellyfinItem> play, details;
   final ValueChanged<JellyfinLibrary> openLibrary;
-  final VoidCallback browseLibraries;
   final double headerInset;
   final String? notice;
 
@@ -144,8 +222,9 @@ class CinemaHome extends StatelessWidget {
             SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.all(layout.inset),
-                child:
-                    Text(message, style: const TextStyle(color: Colors.amber)),
+                child: Text(message,
+                    style: TextStyle(
+                        color: CinemaGlassPalette.of(context).warning)),
               ),
             ),
           if (watch.resume.isNotEmpty)
@@ -174,14 +253,15 @@ class CinemaHome extends StatelessWidget {
                     api.imageUrl(library.id, width: width),
                     () => cinemaLibraryPlaceholder(library)),
                 onOpen: openLibrary,
-                onAll: browseLibraries,
               ),
             ),
           SliverList.builder(
             itemCount: videoLibraries.length,
             itemBuilder: (_, index) => _recentShelf(videoLibraries[index]),
           ),
-          const SliverToBoxAdapter(child: SizedBox(height: 14)),
+          SliverToBoxAdapter(
+            child: SizedBox(height: 14 + MediaQuery.paddingOf(context).bottom),
+          ),
         ],
       ),
     );
@@ -213,8 +293,9 @@ class CinemaHome extends StatelessWidget {
                       ? const SizedBox.square(
                           dimension: 28,
                           child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Text('还没有可展示的影片',
-                          style: TextStyle(color: Colors.white70)),
+                      : Text('还没有可展示的影片',
+                          style: TextStyle(
+                              color: CinemaGlassPalette.of(context).muted)),
                 ),
               );
             }
@@ -230,12 +311,17 @@ class CinemaHome extends StatelessWidget {
                 canPlay: (item) => item.playable && !item.isAudio,
                 onOpen: details,
                 onPlay: play,
-                artwork: (item, width) => CinemaArtwork(
-                    api: api,
-                    item: item,
-                    wide: true,
-                    width: width,
-                    preferPoster: preferPoster),
+                preferPoster: preferPoster,
+                artwork: (url) {
+                  try {
+                    final source =
+                        MobileLanMedia.resolve(api, url, image: true);
+                    return NetworkImage(source.url.toString(),
+                        headers: source.headers);
+                  } catch (_) {
+                    return null;
+                  }
+                },
               ),
             );
           },
@@ -267,8 +353,9 @@ class CinemaHome extends StatelessWidget {
                     label: const Text('加载失败，重试'),
                   )
                 else
-                  const Text('暂无最近入库内容',
-                      style: TextStyle(color: Colors.white70)),
+                  Text('暂无最近入库内容',
+                      style: TextStyle(
+                          color: CinemaGlassPalette.of(context).muted)),
               ],
             ),
           );
@@ -310,6 +397,8 @@ class CinemaHome extends StatelessWidget {
                       separatorBuilder: (_, __) => SizedBox(width: layout.gap),
                       itemBuilder: (_, index) {
                         final item = items[index];
+                        final showDetails = item.type == 'Episode' &&
+                            item.seriesId?.trim().isNotEmpty == true;
                         return SizedBox(
                           width: width,
                           child: _HomeCard(
@@ -319,7 +408,12 @@ class CinemaHome extends StatelessWidget {
                             width: pixels,
                             wide: wide,
                             quickPlay: quickPlay,
-                            onTap: () => quickPlay ? play(item) : details(item),
+                            onTap: () => quickPlay && !showDetails
+                                ? play(item)
+                                : details(item),
+                            onQuickPlay: quickPlay && showDetails
+                                ? () => play(item)
+                                : null,
                           ),
                         );
                       },
@@ -339,6 +433,7 @@ class _HomeCard extends StatelessWidget {
     required this.wide,
     required this.quickPlay,
     required this.onTap,
+    this.onQuickPlay,
   });
 
   final JellyfinApi api;
@@ -346,6 +441,7 @@ class _HomeCard extends StatelessWidget {
   final int width;
   final bool wide, quickPlay;
   final VoidCallback onTap;
+  final VoidCallback? onQuickPlay;
 
   @override
   Widget build(BuildContext context) {
@@ -386,7 +482,21 @@ class _HomeCard extends StatelessWidget {
                       bottom: 7,
                       right: 7,
                       child: CinemaArtBadge(rating.toStringAsFixed(1))),
-                if (quickPlay)
+                if (onQuickPlay != null)
+                  Positioned(
+                    bottom: 1,
+                    left: 1,
+                    child: IconButton(
+                      tooltip: item.hasResume ? '继续播放此集' : '播放此集',
+                      style: IconButton.styleFrom(
+                        backgroundColor: const Color(0xBC101925),
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: onQuickPlay,
+                      icon: const Icon(Icons.play_arrow_rounded, size: 19),
+                    ),
+                  )
+                else if (quickPlay)
                   const Positioned(
                     bottom: 7,
                     left: 7,
@@ -419,8 +529,8 @@ class _HomeCard extends StatelessWidget {
             Text(status,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style:
-                    const TextStyle(color: CinemaPalette.muted, fontSize: 12)),
+                style: TextStyle(
+                    color: CinemaGlassPalette.of(context).muted, fontSize: 12)),
         ],
       ),
     );

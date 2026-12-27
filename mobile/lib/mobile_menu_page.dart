@@ -1,34 +1,44 @@
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_appearance.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 
-/// Full-screen Android menus keep a readable column on tablets.
+/// Android settings menus keep a readable column on tablets.
 class MobileMenuPage extends StatelessWidget {
   const MobileMenuPage({
     super.key,
     required this.title,
     required this.children,
-    this.backgroundColor,
+    this.embedded = false,
   });
 
   final String title;
   final List<Widget> children;
-  final Color? backgroundColor;
+  final bool embedded;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        backgroundColor: backgroundColor,
-        appBar: AppBar(title: Text(title)),
-        body: SafeArea(
-          top: false,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 680),
-              child: ListView(
-                padding: const EdgeInsets.all(12),
-                children: children,
-              ),
-            ),
-          ),
-        ),
+  Widget build(BuildContext context) => CinemaThemed(
+        child: Builder(
+            builder: (context) => Scaffold(
+                  appBar: cinemaPageBar(context, title,
+                      embedded: embedded, compact: embedded),
+                  body: CinemaGlassCanvas(
+                    child: SafeArea(
+                      top: false,
+                      bottom: false,
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 680),
+                          child: ListView(
+                            primary: embedded ? false : null,
+                            padding: EdgeInsets.fromLTRB(18, 10, 18,
+                                20 + MediaQuery.paddingOf(context).bottom),
+                            children: children,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                )),
       );
 }

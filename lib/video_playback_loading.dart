@@ -4,29 +4,37 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 /// Retain the artwork above the render surface until it can replace the
-/// placeholder. Never animate or move the underlying video/desktop window.
+/// placeholder. Wipe the artwork away without moving or dimming the video.
 class VideoPlaybackArtwork extends StatelessWidget {
   const VideoPlaybackArtwork({
     super.key,
     required this.visible,
     required this.image,
-    this.fading = true,
+    this.animate = true,
     this.onRevealed,
+    this.onCovered,
   });
 
   final bool visible;
   final ImageProvider image;
-  final bool fading;
+  final bool animate;
   final VoidCallback? onRevealed;
+  final VoidCallback? onCovered;
 
   @override
   Widget build(BuildContext context) => IgnorePointer(
-        child: AnimatedOpacity(
-          duration: fading && !MediaQuery.disableAnimationsOf(context)
-              ? const Duration(milliseconds: 150)
+        child: TweenAnimationBuilder<double>(
+          duration: animate && !MediaQuery.disableAnimationsOf(context)
+              ? const Duration(milliseconds: 170)
               : Duration.zero,
-          opacity: visible ? 1 : 0,
-          onEnd: visible ? null : onRevealed,
+          tween: Tween(end: visible ? 1.0 : 0.0),
+          curve: Curves.easeInOutCubic,
+          onEnd: visible ? onCovered : onRevealed,
+          builder: (_, fraction, child) => ClipRect(
+            key: const ValueKey('video-artwork-wipe'),
+            clipper: _ArtworkClip(fraction),
+            child: child,
+          ),
           child: Stack(fit: StackFit.expand, children: [
             const DecoratedBox(
                 decoration: BoxDecoration(
@@ -58,6 +66,19 @@ class VideoPlaybackArtwork extends StatelessWidget {
           ]),
         ),
       );
+}
+
+class _ArtworkClip extends CustomClipper<Rect> {
+  const _ArtworkClip(this.fraction);
+
+  final double fraction;
+
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTRB(size.width * (1 - fraction), 0, size.width, size.height);
+
+  @override
+  bool shouldReclip(_ArtworkClip oldClipper) => oldClipper.fraction != fraction;
 }
 
 /// Mounted next to the title, not over the middle of the picture. No minimum

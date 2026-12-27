@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 import 'package:jellyfin_universal_player/video_trickplay.dart';
 import 'package:media_kit/media_kit.dart';
@@ -11,10 +12,11 @@ import 'mobile_caption_style.dart';
 import 'mobile_video_options.dart';
 import 'mobile_video_gestures.dart';
 
-const _ink = Color(0xFFF3F5FA);
-const _muted = Color(0xFFB8C2D3);
-const _accent = Color(0xFFA8CDFF);
-const _panel = Color(0xDC111925);
+// The title sits directly over video, so keep its high-contrast treatment
+// independent of the theme used for backed controls.
+const _videoInk = Color(0xFFF3F5FA);
+const _videoMuted = Color(0xFFCCD3DE);
+const _videoTextEdge = Shadow(blurRadius: 2, color: Colors.black87);
 
 // Keep the time/seek panel and caption safe area in step.
 const _seekRailHeight = 32.0;
@@ -75,6 +77,16 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
   bool _shown = true;
   double? _scrub;
   Future<TrickplayPreviewSource?>? _preview;
+
+  CinemaGlassPalette get _palette => CinemaGlassPalette.of(context);
+  Color _translucent(Color color, double alpha) =>
+      MediaQuery.highContrastOf(context)
+          ? color
+          : color.withValues(alpha: alpha);
+  Color get _panel =>
+      _translucent(_palette.surface, _palette.isDark ? .71 : .75);
+  Color get _buttonSurface =>
+      _translucent(_palette.surface, _palette.isDark ? .64 : .68);
 
   @override
   void initState() {
@@ -361,6 +373,10 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                                 right: r + 4,
                                 bottom: bottom + 83,
                                 child: FilledButton.tonalIcon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: _panel,
+                                    foregroundColor: _palette.foreground,
+                                  ),
                                   onPressed: () {
                                     if (identical(
                                         segment, widget.activeSegment())) {
@@ -413,10 +429,10 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                   Text(
                     widget.eyebrow!,
                     style: const TextStyle(
-                      color: _muted,
+                      color: _videoMuted,
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
-                      shadows: [Shadow(blurRadius: 8, color: Colors.black)],
+                      shadows: [_videoTextEdge],
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -427,10 +443,10 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    color: _ink,
+                    color: _videoInk,
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
-                    shadows: [Shadow(blurRadius: 10, color: Colors.black)],
+                    shadows: [_videoTextEdge],
                   ),
                 ),
               ],
@@ -502,10 +518,11 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
         clipBehavior: Clip.none,
         children: [
           DecoratedBox(
+            key: const ValueKey('video-chrome-timeline-glass'),
             decoration: BoxDecoration(
               color: _panel,
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0x24FFFFFF)),
+              border: Border.all(color: _palette.edge),
             ),
             child: Padding(
               padding:
@@ -521,10 +538,10 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                           const RoundSliderThumbShape(enabledThumbRadius: 5),
                       overlayShape:
                           const RoundSliderOverlayShape(overlayRadius: 13),
-                      activeTrackColor: _accent,
-                      inactiveTrackColor: const Color(0x447A8AA2),
-                      thumbColor: _accent,
-                      overlayColor: const Color(0x30A8CDFF),
+                      activeTrackColor: _palette.accent,
+                      inactiveTrackColor: _palette.muted.withValues(alpha: .32),
+                      thumbColor: _palette.accent,
+                      overlayColor: _palette.accent.withValues(alpha: .17),
                       showValueIndicator: ShowValueIndicator.never,
                     ),
                     child: SizedBox(
@@ -577,7 +594,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
         child: IconButtonTheme(
           data: IconButtonThemeData(
             style: IconButton.styleFrom(
-              foregroundColor: _ink,
+              foregroundColor: _palette.foreground,
               minimumSize: const Size(44, _toolsHeight),
               iconSize: 21,
               padding: EdgeInsets.zero,
@@ -596,7 +613,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
                     maxLines: compact ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: _muted,
+                      color: _palette.foreground,
                       fontSize: compact ? 10 : 12,
                       height: 1.22,
                       fontWeight: FontWeight.w600,
@@ -642,7 +659,7 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 7),
                 child: Text(mobilePlaybackClock(time),
-                    style: const TextStyle(color: _ink, fontSize: 12)),
+                    style: TextStyle(color: _palette.foreground, fontSize: 12)),
               ),
             ],
           ),
@@ -657,16 +674,17 @@ class _MobileVideoChromeState extends State<MobileVideoChrome> {
     bool main = false,
   }) =>
       Material(
-        color: main ? const Color(0xEAF3F5FA) : const Color(0x90111925),
+        color: main ? _translucent(_palette.accent, .78) : _buttonSurface,
         shape: CircleBorder(
-            side: BorderSide(
-                color: main ? Colors.transparent : const Color(0x36FFFFFF))),
+            side: BorderSide(color: main ? Colors.transparent : _palette.edge)),
         clipBehavior: Clip.antiAlias,
         child: IconButton(
           style: IconButton.styleFrom(
               fixedSize: Size.square(size), padding: EdgeInsets.zero),
           tooltip: tooltip,
-          color: main ? const Color(0xFF111925) : _ink,
+          color: main
+              ? Theme.of(context).colorScheme.onPrimary
+              : _palette.foreground,
           onPressed: action,
           icon: Icon(icon, size: main ? 31 : 21),
         ),

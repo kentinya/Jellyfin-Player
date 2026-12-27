@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:jellyfin_universal_player/video_buffer_profile.dart';
 
@@ -40,62 +42,70 @@ class AndroidVideoMemory {
     }
   }
 
-  int? get forwardLimit {
-    // Measured usable RAM can be slightly below the marketed device capacity.
-    // Leave headroom above the OS pressure threshold, even with disk caching.
-    for (final (minimum, cap) in [(7680, 128), (5632, 96), (3584, 64)]) {
-      if (total >= minimum * mib &&
-          available - threshold >= (cap * 4 > 256 ? cap * 4 : 256) * mib) {
-        return cap * mib;
-      }
-    }
-    return null;
+  int? limitFor(int requestedMiB) {
+    if (!VideoBufferProfile.isValid(requestedMiB)) return null;
+    // Leave room for the decoder, rendering and the rest of the system.
+    final headroom = available - threshold;
+    if (total < 3584 * mib || headroom < 256 * mib) return null;
+    final safeMiB = math.min(total ~/ (8 * mib), headroom ~/ (4 * mib));
+    return math.min(requestedMiB, safeMiB) * mib;
   }
 }
 
 class MobileVideoCache {
-  const MobileVideoCache._(this.status);
+  const MobileVideoCache._(this.status, this.targetBytes);
 
   final String status;
-  static const property = VideoBufferProfile.property;
-  static const disabled = MobileVideoCache._('默认');
-  static const unavailable = MobileVideoCache._('保留默认设置（设备内存不足或未确认）');
+  final int? targetBytes;
 
-  static int? bytes(String? raw) {
-    final value = int.tryParse(raw?.trim() ?? '');
-    return value != null && value > 0 ? value : null;
-  }
+  static const property = VideoBufferProfile.property;
+  static const disabled = MobileVideoCache._('默认', null);
+  static const unavailable = MobileVideoCache._('保留默认设置（设备内存不足或未确认）', null);
 
   static String describe(String? raw) {
-    final value = bytes(raw);
-    return value == null
+    final value = int.tryParse(raw?.trim() ?? '');
+    return value == null || value <= 0
         ? '未报告'
         : '${(value / AndroidVideoMemory.mib).toStringAsFixed(0)} MiB';
   }
 
-  static Future<MobileVideoCache> prepare({
-    required bool enabled,
+  static Future<MobileVideoCache> resolve({
+    required int? sizeMiB,
     required bool isNetworkVideo,
-    required bool Function() isCurrent,
     Future<AndroidVideoMemory?> Function() readMemory = AndroidVideoMemory.read,
+  }) async {
+    if (sizeMiB == null ||
+        !VideoBufferProfile.isValid(sizeMiB) ||
+        !isNetworkVideo) {
+      return disabled;
+    }
+    final target = (await readMemory())?.limitFor(sizeMiB);
+    if (target == null) return unavailable;
+    final appliedMiB = target ~/ AndroidVideoMemory.mib;
+    return MobileVideoCache._(
+      appliedMiB == sizeMiB
+          ? '自定义 · $sizeMiB MiB'
+          : '内存保护 · $appliedMiB MiB（设置为 $sizeMiB MiB）',
+      target,
+    );
+  }
+
+  Future<MobileVideoCache> applyToMpv({
+    required bool Function() isCurrent,
     required Future<String?> Function(String) read,
     required Future<void> Function(String, String) write,
   }) async {
-    if (!enabled || !isNetworkVideo || !isCurrent()) return disabled;
+    final target = targetBytes;
+    if (target == null || !isCurrent()) return this;
+    const timeout = Duration(milliseconds: 450);
     try {
-      final proposed = (await readMemory())?.forwardLimit;
-      if (proposed == null || !isCurrent()) return unavailable;
-      final baseline = bytes(await read(property));
-      if (!isCurrent()) return disabled;
-      if (baseline == null) return const MobileVideoCache._('未调整（默认上限未能回读）');
-      if (baseline >= proposed) return const MobileVideoCache._('保留当前较高上限');
-      await write(property, '$proposed');
-      final applied = bytes(await read(property));
-      return applied == proposed
-          ? const MobileVideoCache._('高码率缓存已应用')
-          : const MobileVideoCache._('高码率缓存未确认生效');
+      await write(property, '$target').timeout(timeout);
+      if (!isCurrent()) return this;
+      final applied = await read(property).timeout(timeout);
+      if (int.tryParse(applied?.trim() ?? '') == target) return this;
     } catch (_) {
-      return const MobileVideoCache._('高码率缓存未确认生效');
+      // A rejected optional cache setting must not prevent playback.
     }
+    return const MobileVideoCache._('自定义缓存未确认生效', null);
   }
 }

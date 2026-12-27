@@ -7,11 +7,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kentinya/Jellyfin-Player/releases/download/v1.1.1/Jellyfin-Cinema-1.1.1-Windows-x64-Setup.exe"><strong>Windows&nbsp;安装版</strong></a> ·
-  <a href="https://github.com/kentinya/Jellyfin-Player/releases/download/v1.1.1/Jellyfin-Cinema-1.1.1-Windows-x64-portable.zip"><strong>便携&nbsp;ZIP</strong></a> ·
-  <a href="https://github.com/kentinya/Jellyfin-Player/releases/download/v1.1.1/Jellyfin-Cinema-1.1.1-Android-ARM64.apk"><strong>Android&nbsp;APK</strong></a>
+  <a href="https://github.com/kentinya/Jellyfin-Player/releases/latest"><strong>下载最新版：Windows 安装包 / 便携 ZIP · Android APK</strong></a>
   <br>
-  <sub><a href="https://github.com/kentinya/Jellyfin-Player/releases/tag/v1.1.1">v1.1.1 更新说明</a> · <a href="https://github.com/kentinya/Jellyfin-Player/releases/download/v1.1.1/SHA256SUMS-All.txt">SHA-256</a> · <a href="README.en.md">English</a></sub>
+  <sub>更新说明与 SHA-256 校验值见发布页 · <a href="README.en.md">English</a></sub>
 </p>
 
 <img src="docs/readme/overview.webp" alt="Windows 和 Android 手机首页，展示推荐海报、继续观看和电影库" width="100%">
@@ -21,6 +19,11 @@
 1. Windows x64 可运行安装程序或完整解压便携包。Android ARM64 手机和平板请安装 APK，已有正式版可直接升级。
 2. 打开应用，输入自己的 Jellyfin 服务器地址，例如 `https://jellyfin.example.com`。
 3. 用账号密码登录，或在已登录的设备上确认「快速连接」码。登录后，从首页的「继续观看」续播。
+4. 要添加其他服务器，打开「资源库」并点击右上角的「＋」。通过服务器卡片或首页左上角的服务器名称切换；首页只显示当前服务器的内容。
+
+## 外观
+
+在「设置 → 外观主题」选择「浅色 · 晨雾玻璃」或「深色 · 午夜玻璃」。Windows 和 Android 的首页、资源库和主题菜单会立即更新，播放画面和字幕不受影响。
 
 ## 播放体验
 

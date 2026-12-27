@@ -7,11 +7,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kentinya/Jellyfin-Player/releases/download/v1.1.1/Jellyfin-Cinema-1.1.1-Windows-x64-Setup.exe"><strong>Windows</strong></a> ·
-  <a href="https://github.com/kentinya/Jellyfin-Player/releases/download/v1.1.1/Jellyfin-Cinema-1.1.1-Windows-x64-portable.zip"><strong>Portable&nbsp;ZIP</strong></a> ·
-  <a href="https://github.com/kentinya/Jellyfin-Player/releases/download/v1.1.1/Jellyfin-Cinema-1.1.1-Android-ARM64.apk"><strong>Android&nbsp;APK</strong></a>
+  <a href="https://github.com/kentinya/Jellyfin-Player/releases/latest"><strong>Latest downloads: Windows installer / portable ZIP · Android APK</strong></a>
   <br>
-  <sub><a href="https://github.com/kentinya/Jellyfin-Player/releases/tag/v1.1.1">v1.1.1 release notes</a> · <a href="https://github.com/kentinya/Jellyfin-Player/releases/download/v1.1.1/SHA256SUMS-All.txt">SHA-256</a> · <a href="README.md">简体中文</a></sub>
+  <sub>Release notes and SHA-256 checksums are on the release page · <a href="README.md">简体中文</a></sub>
 </p>
 
 <img src="docs/readme/overview.webp" alt="Windows and Android home screens with featured titles, Continue Watching and the movie library" width="100%">
@@ -21,6 +19,11 @@
 1. On Windows x64, run the installer or extract the entire portable ZIP. On Android ARM64, install the signed APK. It can update an existing stable installation.
 2. Open the app and enter your Jellyfin server address, such as `https://jellyfin.example.com`.
 3. Sign in with your account or approve a Quick Connect code on a signed-in device. Select **Continue Watching** on the home screen to resume playback.
+4. To add another server, open **Libraries** and select **+**. Switch using a server card or the server name at the top left of Home. Home shows content from the active server only.
+
+## Appearance
+
+Both platforms offer light and dark glass themes under **Settings → Appearance**. Changing the theme does not affect the video or subtitles.
 
 ## Playback
 

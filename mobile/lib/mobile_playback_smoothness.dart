@@ -2,12 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/playback_probe.dart';
 import 'package:jellyfin_universal_player/video_audio_timing.dart';
 import 'package:jellyfin_universal_player/video_refresh_match.dart';
 import 'package:jellyfin_universal_player/video_stutter_sample.dart';
-
-import 'mobile_player_panel.dart';
 
 class AndroidDisplayTiming {
   const AndroidDisplayTiming({this.refreshHz, this.modeHz, this.requestedHz});
@@ -226,6 +225,7 @@ class _MobileSmoothnessPanelState extends State<MobileSmoothnessPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = CinemaGlassPalette.of(context);
     final delay = _verifiedDelay ?? _sample?.delayMs;
     final rows = _sample?.rows(_previous);
     return ListView(
@@ -245,9 +245,9 @@ class _MobileSmoothnessPanelState extends State<MobileSmoothnessPanel> {
           _readingRow('音画同步差（mpv）', rows['音画同步差（mpv）']!),
         ],
         if (widget.setDelay != null && delay != null) ...[
-          const Divider(color: MobilePlayerGlass.rule, height: 14),
-          const Text('手动音频调整 · 只对当前文件生效',
-              style: TextStyle(fontSize: 12, color: MobilePlayerGlass.muted)),
+          Divider(color: palette.edge, height: 14),
+          Text('手动音频调整 · 只对当前文件生效',
+              style: TextStyle(fontSize: 12, color: palette.muted)),
           Wrap(
             spacing: 6,
             children: [
@@ -284,8 +284,8 @@ class _MobileSmoothnessPanelState extends State<MobileSmoothnessPanel> {
             ),
           ),
           if (_details) ...[
-            const Text('每秒读取。理论刷新节奏不是实际出帧测量；显示模式是否切换由系统决定。',
-                style: TextStyle(fontSize: 11, color: MobilePlayerGlass.muted)),
+            Text('每秒读取。理论刷新节奏不是实际出帧测量；显示模式是否切换由系统决定。',
+                style: TextStyle(fontSize: 11, color: palette.muted)),
             for (final entry in rows.entries)
               _readingRow(entry.key, entry.value),
           ],
@@ -302,8 +302,9 @@ class _MobileSmoothnessPanelState extends State<MobileSmoothnessPanel> {
             Expanded(
               flex: 4,
               child: Text(label,
-                  style: const TextStyle(
-                      fontSize: 12, color: MobilePlayerGlass.muted)),
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: CinemaGlassPalette.of(context).muted)),
             ),
             const SizedBox(width: 8),
             Expanded(

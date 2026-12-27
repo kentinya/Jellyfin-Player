@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/playback_reporter.dart';
 import 'package:jellyfin_universal_player/track_labels.dart';
@@ -84,7 +85,7 @@ class MobileVideoPage extends StatefulWidget {
     this.decoderChoice = MobileDecoderChoice.auto,
     this.decoderResume,
     this.decoderMediaSourceId,
-    this.highBitrateCache = false,
+    this.videoCacheMiB,
     this.audioOutput = MobileAudioOutput.pcm,
     this.hdr10Trial = false,
     this.episodeTracks = const MobileEpisodeTracks(),
@@ -97,7 +98,7 @@ class MobileVideoPage extends StatefulWidget {
   final MobileDecoderChoice decoderChoice;
   final Duration? decoderResume;
   final String? decoderMediaSourceId;
-  final bool highBitrateCache;
+  final int? videoCacheMiB;
   final MobileAudioOutput audioOutput;
   final bool hdr10Trial;
   final MobileEpisodeTracks episodeTracks;
@@ -198,6 +199,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   bool _dolbyVisible = false, _dolbyReady = false;
   bool _media3SoftwareVideo = false;
   bool _media3VerifyHdr10Plus = false;
+  int? _media3CacheTargetBytes;
   int _dolbyViewGeneration = 0;
   final _visibility = MobilePlaybackVisibility();
 
@@ -207,11 +209,17 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       {required bool softwareVideo}) async {
     final verifyHdr10Plus =
         source.hdrRoute?.output == MobileHdrFormat.hdr10Plus;
+    final cache = await _cacheFor(source);
+    if (!mounted || _leaving || !identical(source, _source)) {
+      return DolbyStartup.pageLeft;
+    }
+    _videoCache = cache;
     _dolbySurface = Completer<MethodChannel?>();
     setState(() {
       ++_dolbyViewGeneration;
       _media3SoftwareVideo = softwareVideo;
       _media3VerifyHdr10Plus = verifyHdr10Plus;
+      _media3CacheTargetBytes = cache.targetBytes;
       _dolbyVisible = true;
     });
     final channel = await _dolbySurface!.future.timeout(
@@ -635,6 +643,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   MobileVideoSource? _source;
   MobileVideoCache _videoCache = MobileVideoCache.disabled;
+  Future<MobileVideoCache>? _networkVideoCache;
   PlaybackPlan? get _plan => _source?.plan;
   String get _reportMethod => _source?.reportMethod ?? 'DirectPlay';
   List<VideoSegment> _segments = const [];
@@ -1283,16 +1292,28 @@ class _MobileVideoPageState extends State<MobileVideoPage>
           'open engine=${_playback.usingAlternate ? "Media3" : "libmpv"} '
           'codec=$codec container=$container delivery=${source.delivery.name}');
     }
+    bool current() =>
+        mounted &&
+        !_leaving &&
+        identical(source, _source) &&
+        stillOpening?.call() != false;
     final media = await MobileLanMedia.resolveVideo(widget.api, source.url,
         trace: lanTrace,
         relayHttpsOriginal: !widget.hdr10Trial && _playback.native != null);
-    if (!mounted ||
-        _leaving ||
-        !identical(source, _source) ||
-        stillOpening?.call() == false) {
-      return;
-    }
+    if (!current()) return;
     if (_playback.native case final native?) {
+      if (widget.videoCacheMiB != null) {
+        bool currentEngine() => current() && identical(native, _playback.native);
+        final cache = await _cacheFor(source);
+        final applied = await cache.applyToMpv(
+          isCurrent: currentEngine,
+          read: (key) => native.getProperty(key, waitForInitialization: false),
+          write: (key, value) =>
+              native.setProperty(key, value, waitForInitialization: false),
+        );
+        if (!currentEngine()) return;
+        _videoCache = applied;
+      }
       if (media.relay) await protectLanMpv(native, hls: media.hls);
       _mpvDirectAudio ??= MobileMpvDirectAudio(
         read: (key) => native
@@ -1304,12 +1325,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       );
       await _mpvDirectAudio!.clear();
     }
-    if (!mounted ||
-        _leaving ||
-        !identical(source, _source) ||
-        stillOpening?.call() == false) {
-      return;
-    }
+    if (!current()) return;
     await _playback.openSource(
       url: media.url,
       start: resumeAt ?? source.engineStart,
@@ -1947,7 +1963,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         await negotiateMobileHdr10Trial(widget.api, widget.item, audio: audio);
     if (!mounted || _leaving) return;
     _source = source;
-    await _prepareVideoCache(source);
     await _prepareTexture();
     if (!mounted || _leaving || _error != null) return;
     _watchTextureFirstFrame();
@@ -1971,16 +1986,15 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }));
   }
 
-  Future<void> _prepareVideoCache(MobileVideoSource source) async {
-    final native = _playback.native;
-    if (!widget.highBitrateCache || native == null) return;
-    _videoCache = await MobileVideoCache.prepare(
-      enabled: true,
-      isNetworkVideo: const {'https', 'http'}.contains(source.url.scheme),
-      isCurrent: () => mounted && !_leaving && identical(source, _source),
-      read: (key) => native.getProperty(key, waitForInitialization: false),
-      write: (key, value) =>
-          native.setProperty(key, value, waitForInitialization: false),
+  Future<MobileVideoCache> _cacheFor(MobileVideoSource source) {
+    if (widget.videoCacheMiB == null ||
+        widget.item.isAudio ||
+        !const {'https', 'http'}.contains(source.url.scheme)) {
+      return Future.value(MobileVideoCache.disabled);
+    }
+    return _networkVideoCache ??= MobileVideoCache.resolve(
+      sizeMiB: widget.videoCacheMiB,
+      isNetworkVideo: true,
     );
   }
 
@@ -2250,6 +2264,9 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       '协商的送流方式': _deliveryLabel,
       if (w != null && h != null && w > 0 && h > 0) '内核解码尺寸': '$w × $h',
       ...engine.diagnostics.values,
+      '视频缓存策略': _videoCache.status,
+      if (_media3CacheTargetBytes case final target?)
+        '播放器缓存目标（Media3）': MobileVideoCache.describe('$target'),
       ...timing.rows,
       if (engine.hdr10PlusConfirmed) 'HDR10+': '已读取解码帧动态元数据 · 非屏幕回读',
       if (sourceRange != MobileHdrDiagnostics.unknown)
@@ -2480,7 +2497,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
   }
 
-  Future<void> _seekPreview(BuildContext surface) async {
+  Future<void> _seekPreview(
+      BuildContext surface, MobilePlayerAnchor? anchor) async {
     final current = _plan;
     final duration = _player.state.duration;
     if (!_canUseTools ||
@@ -2491,6 +2509,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
     final next = await showMobileSeekPreview(
       surface,
+      anchor: anchor,
       position: _player.state.position,
       duration: duration,
       loadSource: _loadTrickplay,
@@ -2714,40 +2733,45 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         finish: _leave,
         child: Scaffold(
           backgroundColor: Colors.black,
-          body: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (_dolbyVisible) ...[
-                MobileDolbySurface(
-                  key: ValueKey(_dolbyViewGeneration),
-                  softwareVideo: _media3SoftwareVideo,
-                  verifyHdr10Plus: _media3VerifyHdr10Plus,
-                  onReady: _completeSurface(_dolbySurface),
-                ),
-                if (!_dolbyReady) const ColoredBox(color: Colors.black),
-                Builder(
-                    builder: (_) => KeyedSubtree(
-                        key: ObjectKey(_player),
-                        child: Builder(builder: _playbackControls))),
-              ] else if (_nativeVisible) ...[
-                MobileNativeHdrView(
-                  key: ValueKey(_nativeViewGeneration),
-                  aspect: _nativeAspect,
-                  onReady: _completeSurface(_nativeSurface),
-                ),
-                Builder(builder: _playbackControls),
-              ] else if (_video case final video?)
-                Video(
-                  controller: video,
-                  fit: BoxFit.contain,
-                  pauseUponEnteringBackgroundMode: false,
-                  subtitleViewConfiguration:
-                      const SubtitleViewConfiguration(visible: false),
-                  controls: (_) => Builder(builder: _playbackControls),
-                )
-              else
-                Builder(builder: _playbackControls),
-            ],
+          body: AnnotatedRegion<SystemUiOverlayStyle>(
+            // The video surface and its letterbox stay black, even in light mode.
+            value: CinemaGlassPalette.dark.systemBars,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (_dolbyVisible) ...[
+                  MobileDolbySurface(
+                    key: ValueKey(_dolbyViewGeneration),
+                    softwareVideo: _media3SoftwareVideo,
+                    verifyHdr10Plus: _media3VerifyHdr10Plus,
+                    cacheTargetBytes: _media3CacheTargetBytes,
+                    onReady: _completeSurface(_dolbySurface),
+                  ),
+                  if (!_dolbyReady) const ColoredBox(color: Colors.black),
+                  Builder(
+                      builder: (_) => KeyedSubtree(
+                          key: ObjectKey(_player),
+                          child: Builder(builder: _playbackControls))),
+                ] else if (_nativeVisible) ...[
+                  MobileNativeHdrView(
+                    key: ValueKey(_nativeViewGeneration),
+                    aspect: _nativeAspect,
+                    onReady: _completeSurface(_nativeSurface),
+                  ),
+                  Builder(builder: _playbackControls),
+                ] else if (_video case final video?)
+                  Video(
+                    controller: video,
+                    fit: BoxFit.contain,
+                    pauseUponEnteringBackgroundMode: false,
+                    subtitleViewConfiguration:
+                        const SubtitleViewConfiguration(visible: false),
+                    controls: (_) => Builder(builder: _playbackControls),
+                  )
+                else
+                  Builder(builder: _playbackControls),
+              ],
+            ),
           ),
         ),
       );

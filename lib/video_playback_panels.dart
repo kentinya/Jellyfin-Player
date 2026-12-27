@@ -2,7 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 
-import 'cinema_palette.dart';
+import 'cinema_glass.dart';
 import 'episode_browser.dart';
 import 'jellyfin_api.dart';
 import 'track_labels.dart';
@@ -19,10 +19,6 @@ import 'video_tone_mapping.dart';
 import 'video_tone_mapping_path.dart';
 import 'video_tone_mapping_session.dart';
 import 'video_upscaling.dart';
-
-const _accent = CinemaPalette.accent;
-const _muted = CinemaPalette.muted;
-const _line = CinemaPalette.line;
 
 // These panel builders display playback state supplied by the page. They
 // never mutate the player or its preferences directly.
@@ -69,7 +65,7 @@ Widget buildPlaybackAudioPanel(
         await onSelect(AudioTrack.auto());
         if (ctx.mounted) Navigator.pop(ctx);
       }),
-      if (available.isEmpty) _trackEmpty('当前媒体没有可切换的音轨'),
+      if (available.isEmpty) _trackEmpty(ctx, '当前媒体没有可切换的音轨'),
       for (var i = 0; i < available.length; i++)
         _audioTrackTile(
             ctx, available[i], i + 1, selectedId, metadataPlan, onSelect),
@@ -141,13 +137,13 @@ Widget buildPlaybackSubtitlePanel(
         await onSelect(SubtitleTrack.auto());
         if (ctx.mounted) Navigator.pop(ctx);
       }),
-      if (available.isNotEmpty) _trackSection('内嵌字幕'),
-      if (available.isEmpty) _trackEmpty('当前媒体没有内嵌字幕'),
+      if (available.isNotEmpty) _trackSection(ctx, '内嵌字幕'),
+      if (available.isEmpty) _trackEmpty(ctx, '当前媒体没有内嵌字幕'),
       for (var i = 0; i < available.length; i++)
         _subtitleTrackTile(
             ctx, available[i], i + 1, selectedId, metadataPlan, onSelect),
       if (externalSubtitles.isNotEmpty) ...[
-        _trackSection('外置字幕'),
+        _trackSection(ctx, '外置字幕'),
         for (final subtitle in externalSubtitles)
           _trackOption(ctx,
               title: subtitle.label,
@@ -266,9 +262,6 @@ Widget buildSecondarySubtitlePanel(
 
 Widget buildPlaybackSettingsPanel(
   BuildContext ctx, {
-  required double currentRate,
-  required bool hardwareAcceleration,
-  required bool multichannelAudio,
   required bool hasMultipleSources,
   bool showPictureSettings = false,
   bool showPcmRecovery = false,
@@ -277,7 +270,7 @@ Widget buildPlaybackSettingsPanel(
   bool showChapters = false,
   bool showSecondarySubtitle = false,
 }) =>
-    _trackSheet(ctx, title: '播放设置', subtitle: '速度、解码、媒体源及输出', children: [
+    _trackSheet(ctx, title: '播放设置', subtitle: '画质、字幕及其他选项', children: [
       if (showSecondarySubtitle)
         ListTile(
           leading: const Icon(Icons.subtitles_outlined),
@@ -321,47 +314,65 @@ Widget buildPlaybackSettingsPanel(
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.pop(ctx, 'audio-timing'),
         ),
-      _trackSection('播放速度'),
-      for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
-        ListTile(
-            dense: true,
-            title: Text(rate == 1 ? '正常速度' : '$rate×'),
-            trailing: currentRate == rate
-                ? const Icon(Icons.check_rounded, color: _accent)
-                : null,
-            onTap: () => Navigator.pop(ctx, 'rate:$rate')),
-      _trackSection('解码与输出'),
-      ListTile(
-          title: const Text('自动硬件解码'),
-          trailing: Icon(hardwareAcceleration
-              ? Icons.check_circle
-              : Icons.circle_outlined),
-          onTap: () => Navigator.pop(ctx, 'hw:on')),
-      ListTile(
-          title: const Text('软件解码'),
-          trailing: Icon(!hardwareAcceleration
-              ? Icons.check_circle
-              : Icons.circle_outlined),
-          onTap: () => Navigator.pop(ctx, 'hw:off')),
-      ListTile(
-          title: const Text('按设备自动匹配声道'),
-          trailing: Icon(
-              multichannelAudio ? Icons.check_circle : Icons.circle_outlined),
-          onTap: () => Navigator.pop(ctx, 'audio:auto')),
-      ListTile(
-          title: const Text('立体声输出'),
-          trailing: Icon(
-              !multichannelAudio ? Icons.check_circle : Icons.circle_outlined),
-          onTap: () => Navigator.pop(ctx, 'audio:stereo')),
-      ListTile(
-          title: const Text('音频输出设备'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.pop(ctx, 'output')),
       if (hasMultipleSources)
         ListTile(
             title: const Text('媒体源'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.pop(ctx, 'source')),
+    ]);
+
+Widget buildPlaybackSpeedPanel(BuildContext ctx, double currentRate) =>
+    _trackSheet(ctx, title: '播放速度', subtitle: '选择本次播放的速度', children: [
+      for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
+        _trackOption(ctx,
+          title: rate == 1 ? '正常速度' : '$rate×',
+          detail: '',
+          icon: Icons.speed_rounded,
+          selected: currentRate == rate,
+          onTap: () => Navigator.pop(ctx, rate)),
+    ]);
+
+enum PlaybackOutputChoice {
+  decoder('解码方式', Icons.memory_rounded),
+  channels('声道输出', Icons.surround_sound_rounded),
+  device('音频输出设备', Icons.speaker_rounded);
+
+  const PlaybackOutputChoice(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+Widget buildPlaybackOutputMenu(BuildContext ctx) =>
+    _trackSheet(ctx, title: '播放输出', subtitle: '解码、声道和设备', children: [
+      for (final choice in PlaybackOutputChoice.values)
+        ListTile(
+          leading: Icon(choice.icon),
+          title: Text(choice.label),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.pop(ctx, choice),
+        ),
+    ]);
+
+Widget buildPlaybackDecoderPanel(BuildContext ctx, bool hardwareAcceleration) =>
+    _trackSheet(ctx, title: '解码方式', subtitle: '选择视频解码方式', children: [
+      for (final hardware in [true, false])
+        _trackOption(ctx,
+          title: hardware ? '自动硬件解码' : '软件解码',
+          detail: '',
+          icon: Icons.memory_rounded,
+          selected: hardwareAcceleration == hardware,
+          onTap: () => Navigator.pop(ctx, hardware)),
+    ]);
+
+Widget buildPlaybackChannelPanel(BuildContext ctx, bool multichannelAudio) =>
+    _trackSheet(ctx, title: '声道输出', subtitle: '选择音频声道模式', children: [
+      for (final automatic in [true, false])
+        _trackOption(ctx,
+          title: automatic ? '按设备自动匹配声道' : '立体声输出',
+          detail: '',
+          icon: Icons.surround_sound_rounded,
+          selected: multichannelAudio == automatic,
+          onTap: () => Navigator.pop(ctx, automatic)),
     ]);
 
 Widget buildPlaybackAudioTimingPanel(BuildContext ctx, int current) {
@@ -445,7 +456,7 @@ Widget buildPlaybackPictureCenter(
         _ => '已保存：${startup.label}',
       }),
       _pictureControlTile(ctx, VideoPictureControl.diagnostic, '复制到剪贴板，不含账号或媒体地址'),
-      _trackSection('色彩与清晰度'),
+      _trackSection(ctx, '色彩与清晰度'),
       if (tone?.path.label case final path?)
         ListTile(title: Text('当前路径：$path')),
       for (final option in [
@@ -461,7 +472,7 @@ Widget buildPlaybackPictureCenter(
               unavailable: tone.unavailableReason)
         else
           _pictureControlTile(ctx, option, current[option]),
-      _trackSection('渐变处理'),
+      _trackSection(ctx, '渐变处理'),
       for (final option in [
         VideoPictureControl.deband,
         VideoPictureControl.dither,
@@ -684,76 +695,97 @@ Widget buildPlaybackSourcePanel(
   required List<PlaybackPlan> sources,
   required String? selectedSourceId,
 }) =>
-    SafeArea(
-        child: ListView(shrinkWrap: true, children: [
-      const ListTile(title: Text('切换媒体源')),
+    _trackSheet(ctx, title: '切换媒体源', subtitle: '选择当前播放的片源', children: [
       for (final option in sources)
-        ListTile(
+        _trackOption(ctx,
+          title: option.displayName,
+          detail: option.videoDelivery(serverPath: option.transcodeFirst).label,
+          icon: Icons.video_file_outlined,
           selected: option.mediaSourceId == selectedSourceId,
-          title: Text(option.displayName),
-          subtitle: Text(
-              option.videoDelivery(serverPath: option.transcodeFirst).label),
-          onTap: () => Navigator.pop(ctx, option),
-        ),
-    ]));
-
-Widget _trackSheet(BuildContext ctx,
-        {required String title,
-        required String subtitle,
-        required List<Widget> children}) =>
-    Column(children: [
-      Padding(
-          padding: const EdgeInsets.fromLTRB(22, 18, 12, 16),
-          child: Row(children: [
-            Icon(
-                title == '音频'
-                    ? Icons.graphic_eq_rounded
-                    : Icons.subtitles_rounded,
-                color: _accent),
-            const SizedBox(width: 12),
-            Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text(title,
-                      style: const TextStyle(
-                          fontSize: 22, fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 4),
-                  Text(subtitle,
-                      style: const TextStyle(color: _muted, fontSize: 12)),
-                ])),
-            IconButton(
-                tooltip: '关闭',
-                onPressed: () => Navigator.pop(ctx),
-                icon: const Icon(Icons.close_rounded)),
-          ])),
-      const Divider(height: 1, color: _line),
-      Expanded(
-          child: ListView(
-              padding: const EdgeInsets.fromLTRB(10, 12, 10, 22),
-              children: children)),
+          onTap: () => Navigator.pop(ctx, option)),
     ]);
 
-Widget _trackSection(String label) => Padding(
+Widget buildPlaybackQueuePanel(
+  BuildContext ctx, {
+  required List<JellyfinItem> items,
+  required int currentIndex,
+}) =>
+    _trackSheet(ctx, title: '当前专辑播放队列', subtitle: '选择要播放的曲目', children: [
+      for (var i = 0; i < items.length; i++)
+        _trackOption(ctx,
+          title: items[i].name,
+          detail: '',
+          icon: Icons.music_note_rounded,
+          index: i + 1,
+          selected: i == currentIndex,
+          onTap: () => Navigator.pop(ctx, i)),
+    ]);
+
+Widget _trackSheet(BuildContext ctx, {
+  required String title,
+  required String subtitle,
+  required List<Widget> children,
+}) {
+  final palette = CinemaGlassPalette.of(ctx);
+  return Column(mainAxisSize: MainAxisSize.min, children: [
+    Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 8, 9),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: const TextStyle(
+              fontSize: 18, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 3),
+            Text(subtitle, style: TextStyle(color: palette.muted, fontSize: 12)),
+          ]),
+        ),
+        IconButton(
+          tooltip: '关闭',
+          onPressed: () => Navigator.pop(ctx),
+          icon: const Icon(Icons.close_rounded, size: 20),
+        ),
+      ]),
+    ),
+    Divider(height: 1, color: palette.edge),
+    Flexible(
+      child: ListTileTheme.merge(
+        dense: true,
+        minVerticalPadding: 6,
+        horizontalTitleGap: 10,
+        child: ListView(
+          shrinkWrap: true,
+          primary: false,
+          padding: const EdgeInsets.fromLTRB(7, 6, 7, 9),
+          children: children,
+        ),
+      ),
+    ),
+  ]);
+}
+
+Widget _trackSection(BuildContext ctx, String label) => Padding(
       padding: const EdgeInsets.fromLTRB(12, 15, 12, 7),
       child: Text(label,
-          style: const TextStyle(
-              color: _muted,
+          style: TextStyle(
+              color: CinemaGlassPalette.of(ctx).muted,
               fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.1)),
     );
 
-Widget _trackEmpty(String message) => Padding(
+Widget _trackEmpty(BuildContext ctx, String message) {
+  final muted = CinemaGlassPalette.of(ctx).muted;
+  return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
       child: Row(children: [
-        const Icon(Icons.info_outline_rounded, color: _muted, size: 18),
+        Icon(Icons.info_outline_rounded, color: muted, size: 18),
         const SizedBox(width: 10),
         Expanded(
             child: Text(message,
-                style: const TextStyle(color: _muted, fontSize: 13))),
+                style: TextStyle(color: muted, fontSize: 13))),
       ]),
     );
+}
 
 Widget _trackOption(BuildContext ctx,
         {required String title,
@@ -761,42 +793,45 @@ Widget _trackOption(BuildContext ctx,
         required IconData icon,
         required bool selected,
         required VoidCallback onTap,
-        int? index}) =>
-    Padding(
+        int? index}) {
+    final palette = CinemaGlassPalette.of(ctx);
+    return Padding(
       padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 4),
       child: Material(
-        color: selected ? _accent.withValues(alpha: .13) : Colors.transparent,
+        color: selected
+            ? palette.accent.withValues(alpha: .13)
+            : Colors.transparent,
         borderRadius: BorderRadius.circular(14),
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
           onTap: onTap,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 66),
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+            constraints: const BoxConstraints(minHeight: 49),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
                   color: selected
-                      ? _accent.withValues(alpha: .65)
-                      : Colors.white10),
+                      ? palette.accent.withValues(alpha: .65)
+                      : palette.edge),
             ),
             child: Row(children: [
               Container(
-                  width: 38,
-                  height: 38,
+                  width: 32,
+                  height: 32,
                   decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: .045),
+                      color: palette.selection,
                       borderRadius: BorderRadius.circular(11)),
                   child: Center(
                       child: index == null
                           ? Icon(icon,
-                              color: selected ? _accent : Colors.white70,
+                              color: selected ? palette.accent : palette.muted,
                               size: 19)
                           : Text('$index',
-                              style: const TextStyle(
-                                  color: Colors.white70,
+                              style: TextStyle(
+                                  color: palette.muted,
                                   fontWeight: FontWeight.w700)))),
-              const SizedBox(width: 13),
+              const SizedBox(width: 10),
               Expanded(
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -815,16 +850,17 @@ Widget _trackOption(BuildContext ctx,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style:
-                              const TextStyle(color: _muted, fontSize: 11.5)),
+                              TextStyle(color: palette.muted, fontSize: 11.5)),
                     ],
                   ])),
               const SizedBox(width: 8),
               Icon(
                   selected ? Icons.check_circle_rounded : Icons.circle_outlined,
                   size: 19,
-                  color: selected ? _accent : Colors.white24),
+                  color: selected ? palette.accent : palette.muted),
             ]),
           ),
         ),
       ),
     );
+}

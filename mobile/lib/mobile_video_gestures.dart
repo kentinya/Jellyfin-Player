@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:flutter/services.dart';
 
 import 'mobile_video_options.dart';
@@ -255,6 +256,7 @@ class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
   @override
   Widget build(BuildContext context) {
     final label = _label;
+    final palette = CinemaGlassPalette.of(context);
     return Stack(fit: StackFit.expand, children: [
       Listener(
         // Flutter can call the drag's onEnd after a platform pointer cancel.
@@ -280,7 +282,7 @@ class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
             child: Center(
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: const Color(0xD91B2330),
+                  color: palette.surface.withValues(alpha: .94),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Padding(
@@ -289,8 +291,8 @@ class _MobileVideoGestureSurfaceState extends State<MobileVideoGestureSurface> {
                   child: Text(
                     label,
                     key: const ValueKey('video-gesture-indicator'),
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: palette.foreground,
                       fontWeight: FontWeight.w600,
                       fontSize: 13,
                     ),

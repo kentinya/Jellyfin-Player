@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/video_chapters.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
@@ -46,7 +47,8 @@ class MobileVideoOptionsButton extends StatelessWidget {
   final Duration Function() currentPosition;
   final VideoSegment? Function() readSegment;
   final Future<void> Function(Duration) seekTo;
-  final Future<void> Function(BuildContext)? showSeekPreview;
+  final Future<void> Function(BuildContext, MobilePlayerAnchor?)?
+      showSeekPreview;
   final Future<MobilePlaybackSmoothness?> Function()? readSmoothness;
   final Future<bool> Function(int)? setAudioDelay;
   final MobilePictureQuality? Function()? pictureQuality;
@@ -54,21 +56,23 @@ class MobileVideoOptionsButton extends StatelessWidget {
 
   Widget _option(IconData icon, String name, VoidCallback select,
           [String? value]) =>
-      ListTile(
-        dense: true,
-        minTileHeight: 44,
-        visualDensity: VisualDensity.compact,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-        minLeadingWidth: 18,
-        leading: Icon(icon, size: 19, color: MobilePlayerGlass.muted),
-        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        trailing: value == null
-            ? const Icon(Icons.chevron_right_rounded,
-                size: 17, color: MobilePlayerGlass.muted)
-            : Text(value,
-                style: const TextStyle(color: MobilePlayerGlass.accent)),
-        onTap: select,
-      );
+      Builder(builder: (context) {
+        final palette = CinemaGlassPalette.of(context);
+        return ListTile(
+          dense: true,
+          minTileHeight: 44,
+          visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+          minLeadingWidth: 18,
+          leading: Icon(icon, size: 19, color: palette.muted),
+          title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          trailing: value == null
+              ? Icon(Icons.chevron_right_rounded,
+                  size: 17, color: palette.muted)
+              : Text(value, style: TextStyle(color: palette.accent)),
+          onTap: select,
+        );
+      });
 
   @override
   Widget build(BuildContext context) => IconButton(
@@ -192,7 +196,7 @@ class MobileVideoOptionsButton extends StatelessWidget {
               );
               if (surface.mounted && result != null) await seekTo(result);
             } else if (choice == 'preview') {
-              await showSeekPreview?.call(surface);
+              await showSeekPreview?.call(surface, anchor);
             } else if (choice == 'skip' && segment != null) {
               if (identical(segment, readSegment())) await seekTo(segment.end);
             } else if (choice == 'smoothness' && readSmoothness != null) {
@@ -227,7 +231,8 @@ class MobileVideoOptionsButton extends StatelessWidget {
                 builder: (_) => MobileMediaInfoPanel(plan: plan),
               );
             } else if (choice == 'diagnostics') {
-              await showMobileDiagnostics(surface, read: readDiagnostics);
+              await showMobileDiagnostics(surface,
+                  anchor: anchor, read: readDiagnostics);
             }
           } catch (_) {
             if (surface.mounted) {
@@ -241,16 +246,17 @@ class MobileVideoOptionsButton extends StatelessWidget {
 
   Widget _rateButton(BuildContext sheet, double option, double current) {
     final active = (current - option).abs() < .001;
+    final palette = CinemaGlassPalette.of(sheet);
     return Semantics(
       selected: active,
       child: TextButton(
         style: TextButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 2),
           minimumSize: const Size(40, 44),
-          backgroundColor:
-              active ? const Color(0x359adcf0) : const Color(0x1fdeeaff),
-          foregroundColor:
-              active ? MobilePlayerGlass.accent : MobilePlayerGlass.muted,
+          backgroundColor: active
+              ? palette.accent.withValues(alpha: .16)
+              : palette.selection,
+          foregroundColor: active ? palette.accent : palette.muted,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
         ),
         onPressed: () => Navigator.pop(sheet, option),

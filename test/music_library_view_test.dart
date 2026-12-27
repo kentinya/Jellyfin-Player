@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/cinema_browse.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/library_page.dart';
 import 'package:jellyfin_universal_player/music_library_view.dart';
@@ -57,11 +58,18 @@ http.Response _views() => _page([
     ], 4);
 
 Future<void> _pickLibrary(WidgetTester tester, String id) async {
-  await tester.tap(find.byKey(const ValueKey('desktop-library-dock')));
+  final vertical = find.byWidgetPredicate((widget) =>
+      widget is Scrollable && widget.axisDirection == AxisDirection.down);
+  await tester.scrollUntilVisible(find.text('我的媒体'), 180,
+      scrollable: vertical.first);
   await tester.pumpAndSettle();
-  expect(find.widgetWithText(AppBar, '媒体库'), findsOneWidget);
-  expect(find.byType(SimpleDialog), findsNothing);
-  await tester.tap(find.byKey(ValueKey('library-$id')));
+  final card = find.byKey(ValueKey('home-library-$id'));
+  final horizontal = find.descendant(
+      of: find.byKey(const PageStorageKey('cinema-library-shelf')),
+      matching: find.byType(Scrollable));
+  await tester.scrollUntilVisible(card, 165, scrollable: horizontal);
+  await tester.pumpAndSettle();
+  await tester.tap(card);
   await tester.pumpAndSettle();
 }
 
@@ -147,9 +155,6 @@ void main() {
     expect(find.byType(TextField), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(AppBar, '媒体库'), findsOneWidget);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
     expect(find.text('Home cover'), findsWidgets);
     expect(recentRequests, 1);
     await tester.tap(find.byTooltip('搜索'));
@@ -158,10 +163,12 @@ void main() {
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
-    await tester.pageBack();
+    await tester.tap(find.byKey(const ValueKey('library-home')));
     await tester.pumpAndSettle();
     expect(find.text('Home cover'), findsWidgets);
     expect(recentRequests, 1);
+    await tester.tap(find.byKey(const ValueKey('library-home')));
+    await tester.pumpAndSettle();
     final home = find.byKey(const PageStorageKey('screen-home'));
     await tester.dragFrom(
         tester.getTopLeft(home) + const Offset(540, 100), const Offset(0, 340),
@@ -170,7 +177,9 @@ void main() {
     expect(recentRequests, 2);
   });
 
-  testWidgets('desktop dock opens separate libraries and settings routes', (
+  testWidgets(
+      'desktop main tabs share the dock and settings subpages still open as routes',
+      (
     tester,
   ) async {
     final api = JellyfinApi(
@@ -217,7 +226,9 @@ void main() {
     expect(find.widgetWithText(AppBar, '搜索'), findsOneWidget);
     final editable = tester.widget<EditableText>(find.byType(EditableText));
     expect(editable.focusNode.hasFocus, isTrue);
-    await tester.pageBack();
+    expect(dock, findsOneWidget);
+    expect(find.byType(BackButton), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('library-home')));
     await tester.pumpAndSettle();
     await _pickLibrary(tester, 'cinema4k');
     await tester.pumpAndSettle();
@@ -225,13 +236,9 @@ void main() {
     expect(find.text('Kids fixture'), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(AppBar, '媒体库'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('library-kids')));
-    await tester.pumpAndSettle();
+    await _pickLibrary(tester, 'kids');
     expect(find.text('Kids fixture'), findsOneWidget);
     expect(find.text('Movie fixture'), findsNothing);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
     await tester.pageBack();
     await tester.pumpAndSettle();
 
@@ -256,9 +263,10 @@ void main() {
     expect(
         find.descendant(of: row, matching: find.text(original ? '已关闭' : '已启用')),
         findsOneWidget);
-    await tester.pageBack();
+    expect(tester.widget<CinemaDock>(dock).selected, CinemaTab.settings);
+    await tester.tap(find.byKey(const ValueKey('library-home')));
     await tester.pumpAndSettle();
-    expect(dock, findsOneWidget);
+    expect(tester.widget<CinemaDock>(dock).selected, CinemaTab.home);
     expect(tester.takeException(), isNull);
   });
 

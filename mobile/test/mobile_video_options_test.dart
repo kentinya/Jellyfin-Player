@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellyfin_cinema_mobile/mobile_player_panel.dart';
 import 'package:jellyfin_cinema_mobile/mobile_video_options.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/video_chapters.dart';
 import 'package:jellyfin_universal_player/video_segments.dart';
 
@@ -21,7 +23,9 @@ void main() {
     const skip = VideoSegment(
         VideoSegmentType.intro, Duration(seconds: 10), Duration(seconds: 38));
     var segment = skip as VideoSegment?;
+    const palette = CinemaGlassPalette.light;
     await tester.pumpWidget(MaterialApp(
+      theme: palette.theme,
       home: Scaffold(
         appBar: AppBar(),
         body: MobileVideoOptionsButton(
@@ -44,6 +48,11 @@ void main() {
     }
 
     await open();
+    final glass = find.byType(MobilePlayerGlass);
+    final material =
+        find.descendant(of: glass, matching: find.byType(Material)).first;
+    expect(tester.widget<Material>(material).color,
+        palette.surface.withValues(alpha: .84));
     await tester.tap(find.text('播放速度'));
     await tester.pumpAndSettle();
     final rate = find.text('1.5×');

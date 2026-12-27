@@ -2,9 +2,13 @@ import 'dart:convert';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jellyfin_universal_player/cinema_appearance.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
+import 'package:jellyfin_universal_player/desktop_page_route.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/media_detail_page.dart';
 
@@ -28,10 +32,11 @@ http.Response _json(Map<String, Object> data) =>
         headers: {'content-type': 'application/json'});
 
 Future<void> _mount(WidgetTester tester, JellyfinApi api, JellyfinItem item,
-    Widget Function(JellyfinApi, JellyfinItem) video) async {
+    Widget Function(JellyfinApi, JellyfinItem) video,
+    {bool light = false}) async {
   await tester.binding.setSurfaceSize(const Size(1000, 675));
   addTearDown(() => tester.binding.setSurfaceSize(null));
-  await tester.pumpWidget(MaterialApp(
+  final app = MaterialApp(
       home: DetailPage(
     api: api,
     item: item,
@@ -40,11 +45,70 @@ Future<void> _mount(WidgetTester tester, JellyfinApi api, JellyfinItem item,
       playMusic: (_, item, queue) =>
           fail('Unexpected music action for ${item.id}'),
     ),
-  )));
+  ));
+  if (light) {
+    FlutterSecureStorage.setMockInitialValues(
+        {'cinema_appearance_v1': 'light'});
+  }
+  await tester.pumpWidget(light ? CinemaAppearanceScope(child: app) : app);
   await tester.pumpAndSettle();
 }
 
 void main() {
+  testWidgets('detail slides in before loading richer content and back out',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 675));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var requests = 0;
+    final api = _api((_) async {
+      requests++;
+      return _json({
+        'Id': 'movie',
+        'Name': 'Test Movie',
+        'Type': 'Movie',
+        'Overview': 'Fetched synopsis',
+      });
+    });
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+      body: Builder(
+          builder: (context) => TextButton(
+                onPressed: () => pushDesktopPage<void>(
+                  context,
+                  (_) => DetailPage(
+                    api: api,
+                    item: _movie,
+                    actions: MediaDetailActions(
+                      videoPage: (_, __) => const SizedBox.shrink(),
+                      playMusic: (_, __, ___) {},
+                    ),
+                  ),
+                  mediaDetail: true,
+                ),
+                child: const Text('查看媒体详情'),
+              )),
+    )));
+    final slide = find.byKey(const ValueKey('desktop-detail-route-slide'));
+    double offset() =>
+        tester.widget<FractionalTranslation>(slide).translation.dx;
+    await tester.tap(find.text('查看媒体详情'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(offset(), inExclusiveRange(0, 1));
+    expect(requests, 0);
+    await tester.pumpAndSettle();
+    expect(find.text('Fetched synopsis'), findsOneWidget);
+    expect(requests, 1);
+
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(offset(), inExclusiveRange(0, 1));
+    expect(find.text('查看媒体详情'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(slide, findsNothing);
+  });
+
   testWidgets(
       'movie opens the injected player and refreshes progress on return',
       (tester) async {
@@ -67,6 +131,11 @@ void main() {
       return const Scaffold(body: Text('Video destination'));
     });
     await tester.tap(find.text('播放'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 85));
+    final slide = find.byKey(const ValueKey('video-route-slide'));
+    expect(tester.widget<FractionalTranslation>(slide).translation.dx,
+        allOf(greaterThan(0), lessThan(1)));
     await tester.pumpAndSettle();
     expect(find.text('Video destination'), findsOneWidget);
     tester.state<NavigatorState>(find.byType(Navigator)).pop();
@@ -104,7 +173,12 @@ void main() {
               'Container': 'mxf',
               'Bitrate': 460000000,
               'MediaStreams': [
-                {'Type': 'Video', 'Codec': 'prores', 'Width': 3840, 'Height': 2160},
+                {
+                  'Type': 'Video',
+                  'Codec': 'prores',
+                  'Width': 3840,
+                  'Height': 2160
+                },
                 {'Type': 'Audio', 'Codec': 'flac', 'Channels': 6},
               ],
             },
@@ -113,7 +187,12 @@ void main() {
               'Name': 'Alternative',
               'Container': 'mkv',
               'MediaStreams': [
-                {'Type': 'Subtitle', 'Codec': 'ass', 'Language': 'chi', 'IsExternal': true},
+                {
+                  'Type': 'Subtitle',
+                  'Codec': 'ass',
+                  'Language': 'chi',
+                  'IsExternal': true
+                },
               ],
             },
           ],
@@ -121,11 +200,22 @@ void main() {
       }
       return _json({'Id': 'movie', 'Name': 'Test Movie', 'Type': 'Movie'});
     });
-    await _mount(tester, api, _movie, (_, __) => fail('Media info opened a player'));
+    await _mount(
+        tester, api, _movie, (_, __) => fail('Media info opened a player'),
+        light: true);
+    expect(Theme.of(tester.element(find.byType(AppBar))).brightness,
+        Brightness.light);
     expect(metadataRequests, 0);
     await tester.tap(find.text('媒体信息'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    final expand = find.byKey(const ValueKey('desktop-media-info-expand'));
+    expect(tester.widget<ScaleTransition>(expand).scale.value,
+        inExclusiveRange(.93, 1));
     await tester.pumpAndSettle();
     expect(metadataRequests, 1);
+    expect(tester.widget<AlertDialog>(find.byType(AlertDialog)).backgroundColor,
+        CinemaGlassPalette.light.surface);
     expect(find.textContaining('PRORES · 3840 × 2160'), findsOneWidget);
     expect(find.textContaining('FLAC · 6 声道'), findsOneWidget);
     expect(find.textContaining('总码率  460.00 Mbps'), findsOneWidget);
@@ -135,6 +225,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('ASS · 中文 · 外挂'), findsOneWidget);
     expect(metadataRequests, 1);
+    await tester.tap(find.text('关闭'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.widget<ScaleTransition>(expand).scale.value,
+        inExclusiveRange(.93, 1));
+    await tester.pumpAndSettle();
+    expect(expand, findsNothing);
   });
 
   testWidgets(

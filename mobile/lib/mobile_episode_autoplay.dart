@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:jellyfin_universal_player/cinema_glass.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/track_labels.dart';
 import 'package:media_kit/media_kit.dart';
@@ -172,47 +173,47 @@ class MobileNextEpisodeOverlay extends StatelessWidget {
   final VoidCallback playNow, cancel;
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-        minimum: const EdgeInsets.all(14),
-        child: Align(
-          alignment: AlignmentDirectional.centerEnd,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 310),
-            child: Material(
-              color: const Color(0xf2141a23),
-              borderRadius: BorderRadius.circular(15),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(13, 11, 10, 4),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('下一集 · ${seconds}s',
-                        style: const TextStyle(
-                            color: Color(0xff9adcf0),
-                            fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 4),
-                    Text(next.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white)),
-                    Text(next.subtitle,
-                        style: const TextStyle(
-                            color: Color(0xffc7cfda), fontSize: 12)),
-                    Wrap(
-                      spacing: 6,
-                      children: [
-                        TextButton(
-                            onPressed: cancel, child: const Text('取消连播')),
-                        FilledButton(
-                            onPressed: playNow, child: const Text('立即播放')),
-                      ],
-                    ),
-                  ],
-                ),
+  Widget build(BuildContext context) {
+    final palette = CinemaGlassPalette.of(context);
+    return SafeArea(
+      minimum: const EdgeInsets.all(14),
+      child: Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 310),
+          child: Material(
+            color: palette.surface.withValues(alpha: .95),
+            borderRadius: BorderRadius.circular(15),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(13, 11, 10, 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('下一集 · ${seconds}s',
+                      style: TextStyle(
+                          color: palette.accent, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 4),
+                  Text(next.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: palette.foreground)),
+                  Text(next.subtitle,
+                      style: TextStyle(color: palette.muted, fontSize: 12)),
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      TextButton(onPressed: cancel, child: const Text('取消连播')),
+                      FilledButton(
+                          onPressed: playNow, child: const Text('立即播放')),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
         ),
-      );
+      ),
+    );
+  }
 }

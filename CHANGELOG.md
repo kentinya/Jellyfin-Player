@@ -20,6 +20,7 @@
 - Add independent gamut-mapping controls on Windows. Windows picture presets leave manual HDR tone mapping alone.
 - Add opt-in Android refresh-rate matching, libmpv HDR peak-luminance calibration, and local Shader loading for the highest picture preset.
 - Render Android SDR-to-HDR directly through libmpv gpu-next on supported 10-bit PQ windows, and report the selected output path in playback diagnostics.
+- If Android loses the native libmpv surface during playback, playback pauses and must be reopened instead of falling back to the Flutter texture.
 
 ## [1.1.10](docs/releases/v1.1.10.md)
 

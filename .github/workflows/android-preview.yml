@@ -49,7 +49,6 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     env:
-      CINEMA_MEDIA3_RC: 'true'
       CINEMA_PLAYBACK_DIAGNOSTICS: ${{ inputs.playback_diagnostics == true }}
       RUN_PRODUCTION_SIGNING_SMOKE: ${{ inputs.release_tag == '' && github.ref == 'refs/heads/main' && (inputs.test_production_signing == true || (github.event_name == 'push' && github.event.head_commit.message == 'Validate configured Android signing without uploading assets')) }}
       RUN_DISPOSABLE_SIGNING: ${{ inputs.release_tag == '' && (inputs.test_release_signing == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message != 'Validate configured Android signing without uploading assets')) }}

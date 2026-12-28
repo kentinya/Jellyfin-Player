@@ -8,6 +8,35 @@ import 'package:jellyfin_cinema_mobile/mobile_lan_http.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 
 void main() {
+  test('relay evicts the least recently used ticket when full', () async {
+    final transport = MobileLanHttp(secure: MockClient((_) async {
+      return http.Response('video', HttpStatus.ok);
+    }));
+    addTearDown(transport.close);
+
+    Future<Uri> issue(int id) async => (await transport.relayHttpsVideo(
+          Uri.https('jellyfin.test', '/Videos/$id/stream'),
+          const {},
+        )).url;
+
+    final active = await issue(0);
+    final reissued = await issue(1);
+    final idle = await issue(2);
+    for (var i = 3; i < 12000; i++) {
+      await issue(i);
+    }
+    expect((await http.get(active)).statusCode, HttpStatus.ok);
+    expect(await issue(1), reissued);
+    final invalid = idle.replace(path: '${idle.path}.ts');
+    expect((await http.get(invalid)).statusCode, HttpStatus.notFound);
+
+    await issue(12000);
+    expect((await http.get(idle)).statusCode, HttpStatus.notFound);
+    expect((await http.get(active)).statusCode, HttpStatus.ok);
+    expect((await http.get(reissued)).statusCode, HttpStatus.ok);
+    expect(await issue(2), isNot(idle));
+  });
+
   test('HTTPS playback diagnostic relay preserves byte ranges and body', () async {
     final origin = Uri.parse('https://jellyfin.test/Videos/id/stream');
     final transport = MobileLanHttp(secure: MockClient((request) async {

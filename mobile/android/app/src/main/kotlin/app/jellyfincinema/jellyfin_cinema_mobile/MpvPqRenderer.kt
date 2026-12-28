@@ -224,12 +224,12 @@ internal class MpvPqRenderer(
         worker.post {
             val result = runCatching {
                 stopFrameScheduling()
+                if (render != 0L) freeRender(render)
                 if (events != 0L) {
                     logPlaybackEvents(events)
                     freeEventClient(events)
                     events = 0L
                 }
-                if (render != 0L) freeRender(render)
                 if (egl != EGL14.EGL_NO_DISPLAY) {
                     val detached = EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE,
                         EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)

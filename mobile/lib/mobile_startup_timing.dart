@@ -1,9 +1,19 @@
+import 'dart:async';
+
 abstract final class MobileStartupTiming {
   static const openLimit = Duration(seconds: 30);
   static const inputIdleLimit = Duration(seconds: 30);
   static const frameLimit = Duration(seconds: 12);
   static const surfaceLimit = Duration(seconds: 5);
   static const poll = Duration(milliseconds: 90);
+
+  static Future<T?> waitForSurface<T>(Completer<T?> pending,
+          {Duration limit = surfaceLimit}) =>
+      pending.future.timeout(limit, onTimeout: () {
+        // A late platform-view callback must not complete an expired attempt.
+        if (!pending.isCompleted) pending.complete(null);
+        return null;
+      });
 
   static Future<bool> waitForMpvVideo({
     required Future<String> Function(String) read,

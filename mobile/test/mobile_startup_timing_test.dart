@@ -1,7 +1,22 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_cinema_mobile/mobile_startup_timing.dart';
 
 void main() {
+  test('a surface timeout completes the old waiter before retry', () async {
+    final expired = Completer<String?>();
+    expect(await MobileStartupTiming.waitForSurface(expired, limit: Duration.zero),
+        isNull);
+    expect(expired.isCompleted, isTrue);
+    expect(await expired.future, isNull);
+
+    final retry = Completer<String?>();
+    final ready = MobileStartupTiming.waitForSurface(retry);
+    retry.complete('new surface');
+    expect(await ready, 'new surface');
+  });
+
   test('relay body bytes keep the input wait alive before video discovery',
       () async {
     var reads = 0;

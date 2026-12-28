@@ -216,7 +216,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       return DolbyStartup.pageLeft;
     }
     _videoCache = cache;
-    _dolbySurface = Completer<MethodChannel?>();
+    final surface = _dolbySurface = Completer<MethodChannel?>();
     setState(() {
       ++_dolbyViewGeneration;
       _media3SoftwareVideo = softwareVideo;
@@ -224,10 +224,8 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _media3CacheTargetBytes = cache.targetBytes;
       _dolbyVisible = true;
     });
-    final channel = await _dolbySurface!.future.timeout(
-      MobileStartupTiming.surfaceLimit,
-      onTimeout: () => null,
-    );
+    final channel = await MobileStartupTiming.waitForSurface(surface);
+    if (identical(_dolbySurface, surface)) _dolbySurface = null;
     if (!mounted || _leaving) return DolbyStartup.pageLeft;
     if (channel == null) return DolbyStartup.surfaceUnavailable;
     if (!await _visibility.whenVisible() || !mounted || _leaving) {
@@ -256,7 +254,6 @@ class _MobileVideoPageState extends State<MobileVideoPage>
             setState(() {});
           }
         });
-    _dolby = engine;
     _media3Subtitles = MobileMedia3Subtitles(
       engine: engine,
       current: () =>
@@ -266,6 +263,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       download: widget.api.downloadSubtitle,
     );
     _playback.attachAlternate(engine);
+    _dolby = engine;
     try {
       await _openCurrentFile(source,
               stillOpening: () =>
@@ -1795,14 +1793,14 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     }
 
     _nativeFailed = false;
-    _nativeSurface = Completer<MethodChannel?>();
+    final surface = _nativeSurface = Completer<MethodChannel?>();
     setState(() {
       _nativeViewGeneration++;
       _nativeVisible = true;
       _dolbyQualityAttempt = true;
     });
-    final channel = await _nativeSurface!.future
-        .timeout(MobileStartupTiming.surfaceLimit, onTimeout: () => null);
+    final channel = await MobileStartupTiming.waitForSurface(surface);
+    if (identical(_nativeSurface, surface)) _nativeSurface = null;
     if (!mounted || _leaving) return left;
     if (channel == null) {
       return (
@@ -2112,8 +2110,10 @@ class _MobileVideoPageState extends State<MobileVideoPage>
     _outputBadge.dispose();
     _initialPlaybackDeadline?.cancel();
     final pending = _nativeSurface;
+    _nativeSurface = null;
     if (pending != null && !pending.isCompleted) pending.complete(null);
     final dolbyPending = _dolbySurface;
+    _dolbySurface = null;
     if (dolbyPending != null && !dolbyPending.isCompleted) {
       dolbyPending.complete(null);
     }

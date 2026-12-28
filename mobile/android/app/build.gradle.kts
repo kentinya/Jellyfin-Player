@@ -5,7 +5,6 @@ plugins {
 }
 
 val surfacePreview = System.getenv("CINEMA_SURFACE_PREVIEW") == "true"
-val media3ReleaseCandidate = System.getenv("CINEMA_MEDIA3_RC") != "false"
 
 val releaseSigning = listOf(
     "ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD",
@@ -18,7 +17,7 @@ require(hasReleaseSigning || releaseSigning.values.all { it.isNullOrBlank() }) {
 
 android {
     namespace = "app.jellyfincinema.jellyfin_cinema_mobile"
-    compileSdk = if (media3ReleaseCandidate) 37 else flutter.compileSdkVersion
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -99,16 +98,14 @@ kotlin {
 }
 
 dependencies {
-    val media3Version = if (media3ReleaseCandidate) "1.12.0-rc02" else "1.11.1"
+    val media3Version = "1.12.0-rc02"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-decoder:$media3Version")
     implementation("androidx.media3:media3-extractor:$media3Version")
-    if (media3ReleaseCandidate) {
-        implementation(fileTree("../../build/media3-extensions/jars") {
-            include("*.jar")
-        })
-        compileOnly("com.google.errorprone:error_prone_annotations:2.41.0")
-    }
+    implementation(fileTree("../../build/media3-extensions/jars") {
+        include("*.jar")
+    })
+    compileOnly("com.google.errorprone:error_prone_annotations:2.41.0")
     compileOnly("org.checkerframework:checker-qual:3.13.0")
     compileOnly("org.jspecify:jspecify:1.0.0")
     implementation("androidx.media3:media3-ui:$media3Version")

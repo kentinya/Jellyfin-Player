@@ -90,6 +90,12 @@ extern "C" JNIEXPORT jlong JNICALL BIND(pollFrame)(JNIEnv*, jobject, jlong rende
     if (!before || mpvNow <= 0 || after < before || after - before > 1'000'000) return 0;
     const auto delay = info.target_time - mpvNow;
     // mpv permits up to 1 s of timing headroom. Don't send implausible or expired targets to EGL.
+    if (static thread_local bool warned = false; !warned && (delay < -1'000'000'000 || delay > 1'000'000'000)) {
+        warned = true;
+        __android_log_print(ANDROID_LOG_WARN, "CinemaMpvSurface",
+            "pollFrame: implausible delayNs=%lld targetTime=%lld mpvNowNs=%lld; using mpv timing",
+            static_cast<long long>(delay), static_cast<long long>(info.target_time), static_cast<long long>(mpvNow));
+    }
     if (delay <= 0 || delay > 1'000'000'000) return 0;
     return before + (after - before) / 2 + delay;
 }

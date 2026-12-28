@@ -20,6 +20,13 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+private const val VIDEO_CAPABILITIES_CHANNEL = "app.jellyfincinema/android_video_capabilities"
 
 class MainActivity : FlutterActivity() {
     private var videoPip: VideoPictureInPicture? = null
@@ -27,6 +34,25 @@ class MainActivity : FlutterActivity() {
     private var videoRefreshRate: VideoRefreshRate? = null
 
     private var videoAudioFocus: VideoAudioFocus? = null
+    // Keep a slow document provider from blocking playback capability probes.
+    private val documentReads = boundedWorker("CinemaDocumentRead", 4)
+    private val videoProbes = boundedWorker("CinemaVideoProbe", 32)
+
+    private fun boundedWorker(name: String, queueCapacity: Int): ExecutorService =
+        ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(queueCapacity),
+            { task -> Thread(task, name) })
+
+    private fun runBackground(
+        executor: ExecutorService, result: MethodChannel.Result, busyCode: String,
+        work: () -> Unit,
+    ) {
+        try {
+            executor.execute { work() }
+        } catch (_: RejectedExecutionException) {
+            result.error(busyCode, "Too many pending requests or activity is closing", null)
+        }
+    }
+
     private enum class PlaybackDocument(
         val channel: String,
         val errorPrefix: String,
@@ -76,7 +102,7 @@ class MainActivity : FlutterActivity() {
         }
         // The system grant covers that one document only. Never persist it
         // or pass a URI to either player, and cap bytes regardless of stat.
-        Thread {
+        runBackground(documentReads, callback, "${document.errorPrefix}_picker_busy") {
             val file = runCatching {
                 val name = contentResolver.query(
                     uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
@@ -107,7 +133,7 @@ class MainActivity : FlutterActivity() {
                     ) },
                 )
             }
-        }.start()
+        }
     }
 
     override fun onPictureInPictureModeChanged(active: Boolean, configuration: Configuration) {
@@ -133,6 +159,12 @@ class MainActivity : FlutterActivity() {
         videoRefreshRate?.onStop()
         videoPip?.activityStopped()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        documentReads.shutdown()
+        videoProbes.shutdown()
+        super.onDestroy()
     }
 
     private val regularDecoders by lazy {
@@ -273,7 +305,7 @@ class MainActivity : FlutterActivity() {
         )
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
-            "app.jellyfincinema/android_video_capabilities"
+            VIDEO_CAPABILITIES_CHANNEL,
         ).setMethodCallHandler { call, result ->
             val method = call.method
             if (method == "media3SoftwareVideoInventory") {
@@ -357,7 +389,7 @@ class MainActivity : FlutterActivity() {
             val fps = call.argument<Double>("fps")
             val bitrate = call.argument<Number>("bitrate")?.toLong()
             val software = call.argument<Boolean>("software") == true
-            Thread {
+            runBackground(videoProbes, result, "video_probe_busy") {
                 val answer = runCatching<Any> {
                     when (method) {
                         "hevcProfiles" -> listOf("main", "main 10").filter { mode ->
@@ -391,7 +423,7 @@ class MainActivity : FlutterActivity() {
                         onFailure = { result.error("video_probe_failed", "Unable to query video capabilities", null) }
                     )
                 }
-            }.start()
+            }
         }
     }
 
@@ -406,6 +438,8 @@ class MainActivity : FlutterActivity() {
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, document.channel)
                 .setMethodCallHandler(null)
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VIDEO_CAPABILITIES_CHANNEL)
+            .setMethodCallHandler(null)
         videoLevels?.dispose()
         videoLevels = null
         videoPip?.dispose()

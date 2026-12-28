@@ -535,6 +535,8 @@ class MobileLanHttp extends http.BaseClient {
                 (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'))
             .join();
     if (trace == null) _paths[key] = ticket;
+    // Removing before reinserting moves a reused ticket to the MRU end.
+    if (existing != null) _tickets.remove(existing);
     _tickets[ticket] = (uri, Map.unmodifiable(headers), image, suffix, trace);
     if (_tickets.length > 12000) {
       final oldest = _tickets.keys.first;
@@ -562,8 +564,10 @@ class MobileLanHttp extends http.BaseClient {
     try {
       final match = RegExp(r'^/media/([a-f0-9]{48})(\.[a-z0-9]+)?$')
           .firstMatch(request.uri.path);
-      final entry = match == null ? null : _tickets[match.group(1)];
-      if (entry == null ||
+      final ticket = match?.group(1);
+      final entry = _tickets[ticket];
+      if (ticket == null ||
+          entry == null ||
           request.uri.hasQuery ||
           request.headers.value(HttpHeaders.hostHeader) !=
               '127.0.0.1:${_bridge?.port}' ||
@@ -587,6 +591,8 @@ class MobileLanHttp extends http.BaseClient {
         reply.statusCode = HttpStatus.badRequest;
         return;
       }
+      _tickets.remove(ticket);
+      _tickets[ticket] = entry;
       if (const bool.fromEnvironment('CINEMA_PLAYBACK_DIAGNOSTICS') &&
           uri.scheme == 'https' && trace != null) {
         httpsRead = trace.requests;

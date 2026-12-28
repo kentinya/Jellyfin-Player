@@ -109,7 +109,6 @@ class DesktopShell extends StatefulWidget {
 }
 
 class _DesktopShellState extends State<DesktopShell> with WindowListener {
-  bool get fullscreen => cinemaFullscreen.value;
   bool closing = false;
   bool _choosingClose = false;
 
@@ -118,7 +117,6 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     super.initState();
     windowManager.addListener(this);
     if (Platform.isWindows) CinemaWindow.onTrayExit(_close);
-    _videoHost.nativeVideoVisible.addListener(_shellChanged);
     unawaited(_syncWindow());
   }
 
@@ -131,8 +129,6 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     try { await cinemaFullscreen.setForeground(focused); }
     catch (e) { debugPrint('Window focus sync failed: $e'); }
   }
-
-  void _shellChanged() { if (mounted) setState(() {}); }
 
   Future<void> _close() async {
     if (closing) return;
@@ -164,7 +160,7 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
     }
     _choosingClose = true;
     try {
-      if (fullscreen || cinemaFullscreen.transitioning) {
+      if (cinemaFullscreen.value || cinemaFullscreen.transitioning) {
         await cinemaFullscreen.set(false);
       }
       if (!mounted || closing) return;
@@ -198,18 +194,20 @@ class _DesktopShellState extends State<DesktopShell> with WindowListener {
   void dispose() {
     windowManager.removeListener(this);
     if (Platform.isWindows) CinemaWindow.onTrayExit(null);
-    _videoHost.nativeVideoVisible.removeListener(_shellChanged);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = CinemaAppearanceScope.of(context).palette;
-    final nativeVideo = _videoHost.nativeVideoVisible.value;
     final windows = Platform.isWindows;
-    return Material(
-      type: nativeVideo ? MaterialType.transparency : MaterialType.canvas,
-      color: nativeVideo ? Colors.transparent : palette.canvas,
+    return ValueListenableBuilder<bool>(
+      valueListenable: _videoHost.nativeVideoVisible,
+      builder: (context, nativeVideo, child) => Material(
+        type: nativeVideo ? MaterialType.transparency : MaterialType.canvas,
+        color: nativeVideo ? Colors.transparent : palette.canvas,
+        child: child,
+      ),
       child: DesktopWindowFrame(
         chrome: cinemaFullscreen.windowChrome,
         caption: windows

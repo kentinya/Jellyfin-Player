@@ -22,6 +22,12 @@ class SavedSession {
 abstract class SessionStore {
   Future<SavedSession?> load();
   Future<void> save(SavedSession session);
+
+  /// Forgets the active saved session, if any, without removing other saved
+  /// server sessions or selecting a replacement. Afterward, [load] returns
+  /// `null` until another session is made active.
+  ///
+  /// This does not guarantee deletion of the underlying storage record.
   Future<void> clear();
 }
 

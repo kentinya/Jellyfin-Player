@@ -78,6 +78,7 @@ Future<JellyfinItem?> showMobileEpisodes(
 }
 
 /// Measure and position the scrollable without painting its offset-zero frame.
+/// Keep its subtree and layout space intact when it becomes visible.
 Widget _positionedContent(bool ready, Widget child) => Visibility(
       visible: ready,
       maintainSize: true,
@@ -103,6 +104,7 @@ class _SeasonPicker extends StatefulWidget {
 
 class _SeasonPickerState extends State<_SeasonPicker> {
   final _seasons = <int?, List<JellyfinItem>>{};
+  late final List<int?> _seasonNumbers;
   final _initialChip = GlobalKey();
   late final int? _initialSeason;
   late int? _season;
@@ -116,10 +118,16 @@ class _SeasonPickerState extends State<_SeasonPicker> {
       (_seasons[item.parentIndexNumber] ??= []).add(item);
       if (item.id == widget.activeId) active = item;
     }
+    _seasonNumbers = _seasons.keys.toList()
+      ..sort((a, b) {
+        if (a == null) return b == null ? 0 : 1;
+        if (b == null) return -1;
+        return a.compareTo(b);
+      });
     _season = _initialSeason = active != null
         ? active.parentIndexNumber
-        : _seasons.keys.firstWhere((season) => season != null && season > 0,
-            orElse: () => _seasons.keys.first);
+        : _seasonNumbers.firstWhere((season) => season != null && season > 0,
+            orElse: () => _seasonNumbers.first);
     if (_seasons.length > 1) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -143,7 +151,7 @@ class _SeasonPickerState extends State<_SeasonPicker> {
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
                 child: Row(children: [
-                  for (final season in _seasons.keys)
+                  for (final season in _seasonNumbers)
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: ChoiceChip(
@@ -193,28 +201,33 @@ class _EpisodeList extends StatefulWidget {
 }
 
 class _EpisodeListState extends State<_EpisodeList> {
+  // Reopening a season starts at the active episode (or the top), not at a
+  // previously saved offset.
   final _scroll = ScrollController(keepScrollOffset: false);
-  final _prototype = GlobalKey();
-  bool _positioned = false;
+  final _prototypeRowKey = GlobalKey();
+  bool _initialScrollReady = false;
 
   @override
   void initState() {
     super.initState();
-    final index = widget.items.indexWhere((item) => item.id == widget.activeId);
-    if (index <= 0) {
-      _positioned = true;
+    final activeIndex =
+        widget.items.indexWhere((item) => item.id == widget.activeId);
+    if (activeIndex <= 0) {
+      _initialScrollReady = true;
       return;
     }
+    // The hidden list still lays out, so the prototype height and viewport
+    // bounds are available before the list is shown.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final extent = _prototype.currentContext?.size?.height;
-      if (_scroll.hasClients && extent != null) {
+      final rowHeight = _prototypeRowKey.currentContext?.size?.height;
+      if (_scroll.hasClients && rowHeight != null) {
         final position = _scroll.position;
-        final offset =
-            index * extent - (position.viewportDimension - extent) / 2;
-        _scroll.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
+        final centeredOffset = activeIndex * rowHeight -
+            (position.viewportDimension - rowHeight) / 2;
+        _scroll.jumpTo(centeredOffset.clamp(0.0, position.maxScrollExtent));
       }
-      setState(() => _positioned = true);
+      setState(() => _initialScrollReady = true);
     });
   }
 
@@ -237,7 +250,7 @@ class _EpisodeListState extends State<_EpisodeList> {
     const shape = RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(8)));
     return _positionedContent(
-        _positioned,
+        _initialScrollReady,
         ListView.builder(
           controller: _scroll,
           primary: false,
@@ -246,7 +259,7 @@ class _EpisodeListState extends State<_EpisodeList> {
           // Measure a single-line row at the user's text scale. The fixed
           // extent lets the list jump to a distant episode without building it.
           prototypeItem: ListTile(
-            key: _prototype,
+            key: _prototypeRowKey,
             dense: true,
             visualDensity: VisualDensity.compact,
             minTileHeight: 44,

@@ -2447,6 +2447,17 @@ class _MobileVideoPageState extends State<MobileVideoPage>
         anchor: anchor,
         current: () => _canUseTools && !_background,
       );
+    } catch (error) {
+      _logPlayback('Episode picker failed type=${error.runtimeType}');
+      if (_canUseTools &&
+          !_background &&
+          surface.mounted &&
+          ModalRoute.of(surface)?.isCurrent == true) {
+        ScaffoldMessenger.maybeOf(surface)?.showSnackBar(const SnackBar(
+          content: Text('未能打开选集，请稍后重试。'),
+        ));
+      }
+      return;
     } finally {
       _episodePickerOpen = false;
     }

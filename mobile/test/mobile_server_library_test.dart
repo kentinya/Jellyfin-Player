@@ -33,7 +33,64 @@ class _Store implements ServerSessionStore {
   Future<void> clear() => throw UnimplementedError();
 }
 
+class _CloseTrackingClient extends MockClient {
+  _CloseTrackingClient(super.fn);
+
+  int closeCalls = 0;
+
+  @override
+  void close() {
+    closeCalls++;
+    super.close();
+  }
+}
+
 void main() {
+  for (final switchServer in [false, true]) {
+    testWidgets(
+        'Android leaves the injected client open on unmount '
+        '${switchServer ? 'after switching servers' : 'without switching'}',
+        (tester) async {
+      const second = SavedSession(
+        serverUrl: 'https://second.test/jf',
+        userId: 'second-user',
+        username: 'Second account',
+        token: 'second-token',
+        serverName: 'Second server',
+      );
+      final store = _Store()
+        ..value = SavedServers([_first, second], _first.serverUrl);
+      final client = _CloseTrackingClient((request) async {
+        if (request.url.path.endsWith('/Images/Primary')) {
+          return http.Response('', 404);
+        }
+        return http.Response('{"Items":[],"TotalRecordCount":0}', 200);
+      });
+      final api = JellyfinApi(client: client);
+      addTearDown(api.dispose);
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MobileApp(api: api, sessions: store));
+      await tester.pumpAndSettle();
+      expect(api.token, _first.token);
+
+      if (switchServer) {
+        await tester.tap(find.byTooltip('切换 Jellyfin 服务器'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Second server'));
+        await tester.pumpAndSettle();
+        expect(store.value.active?.serverUrl, second.serverUrl);
+        expect(api.token, isNull);
+        expect(client.closeCalls, 0);
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(api.onSessionExpired, isNull);
+      expect(client.closeCalls, 0);
+    });
+  }
+
   testWidgets(
       'Android switches between saved servers and handles an expired target',
       (tester) async {

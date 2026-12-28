@@ -169,12 +169,18 @@ void main() {
     expect(find.byType(MobilePlayerGlass), findsNothing);
   });
 
-  testWidgets('specials and unnumbered episodes have separate groups',
+  testWidgets('orders season chips and keeps unnumbered episodes last',
       (tester) async {
     const episodes = [
       JellyfinItem(id: 'other', name: '未分季的一集', type: 'Episode'),
+      // Exercise a numbered season beyond sortEpisodes' missing-number value.
       JellyfinItem(
-          id: 'one', name: '正片', type: 'Episode', parentIndexNumber: 1),
+          id: 'later',
+          name: '后续季',
+          type: 'Episode',
+          parentIndexNumber: 1000000),
+      JellyfinItem(
+          id: 'two', name: '正片', type: 'Episode', parentIndexNumber: 2),
       JellyfinItem(
           id: 'special', name: '番外', type: 'Episode', parentIndexNumber: 0),
     ];
@@ -195,13 +201,21 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     expect(
+      tester
+          .widgetList<ChoiceChip>(find.byType(ChoiceChip))
+          .map((chip) => (chip.label as Text).data),
+      ['特别篇', '第 2 季', '第 1000000 季', '其他剧集'],
+    );
+    expect(
         tester
             .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '其他剧集'))
             .selected,
         isTrue);
     expect(find.text('未分季的一集').hitTestable(), findsOneWidget);
     expect(find.text('番外'), findsNothing);
-    await tester.tap(find.widgetWithText(ChoiceChip, '特别篇'));
+    final specials = find.widgetWithText(ChoiceChip, '特别篇');
+    await tester.ensureVisible(specials);
+    await tester.tap(specials);
     await tester.pumpAndSettle();
     expect(find.text('未分季的一集'), findsNothing);
     expect(selected, isNull);

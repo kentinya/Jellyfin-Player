@@ -49,6 +49,9 @@ class MobileApp extends StatefulWidget {
     this.sessions = const SecureSessionStore(),
     this.playbackBuilder,
   });
+
+  /// Optional caller-owned API for this widget's lifetime. Keep its HTTP
+  /// client open while mounted, including after switching servers.
   final JellyfinApi? api;
   final SessionStore sessions;
   final Widget Function(JellyfinApi api, JellyfinItem item)? playbackBuilder;
@@ -65,8 +68,9 @@ class _MobileAppState extends State<MobileApp> {
   bool _confirmingLan = false;
   late final _servers = ServerSessions(widget.sessions);
   bool _changingServer = false;
+  late final _injectedApi = widget.api;
   late JellyfinApi _api =
-      widget.api ?? JellyfinApi(client: _lan, deviceLabel: 'Android');
+      _injectedApi ?? JellyfinApi(client: _lan, deviceLabel: 'Android');
   late MobileMusicPlayback _music = MobileMusicPlayback(api: _api);
   final _server = TextEditingController();
   final _user = TextEditingController();
@@ -91,6 +95,15 @@ class _MobileAppState extends State<MobileApp> {
     _lan.onTrustRequired = _showLanWarning;
     _lan.onTrustRestored =
         () => _messages.currentState?.hideCurrentMaterialBanner();
+  }
+
+  void _disposeConnection(JellyfinApi api, MobileLanHttp transport) {
+    api.onSessionExpired = null;
+    mobileLanSessions[api] = null;
+    if (!identical(api, _injectedApi)) api.dispose();
+    // Without injection, the API owns this transport. With injection, the
+    // app owns the LAN helper separately and never closes the borrowed client.
+    if (_injectedApi != null) transport.close();
   }
 
   Future<void> _restore({bool approveChangedLan = false}) async {
@@ -154,7 +167,7 @@ class _MobileAppState extends State<MobileApp> {
       return;
     }
     final network = saved.lanNetwork, peer = saved.lanPeer;
-    if (widget.api != null || network == null || peer == null) {
+    if (_injectedApi != null || network == null || peer == null) {
       throw const FormatException('保存的局域网会话未绑定可信网络');
     }
     await transport.authorize(target,
@@ -367,7 +380,7 @@ class _MobileAppState extends State<MobileApp> {
     // A fresh login must never send the token from a previous connection.
     api.logout();
     if (target.scheme == 'http') {
-      if (widget.api != null) {
+      if (_injectedApi != null) {
         throw const FormatException('此连接未使用安全局域网传输。');
       }
       await transport.authorize(target);
@@ -418,7 +431,7 @@ class _MobileAppState extends State<MobileApp> {
     _changingServer = true;
     final transport = MobileLanHttp();
     final target =
-        _api.newConnection(client: widget.api == null ? transport : null);
+        _api.newConnection(client: _injectedApi == null ? transport : null);
     var adopted = false;
     try {
       List<JellyfinLibrary>? views;
@@ -483,10 +496,8 @@ class _MobileAppState extends State<MobileApp> {
         return warning;
       });
       if (!mounted) return;
-      oldApi.onSessionExpired = null;
       oldApi.logout();
-      oldLan.close();
-      if (!identical(oldApi, widget.api)) oldApi.dispose();
+      _disposeConnection(oldApi, oldLan);
       _messages.currentState?.clearMaterialBanners();
       _server.text = target.baseUrl;
       _user.text = target.username ?? '';
@@ -518,8 +529,7 @@ class _MobileAppState extends State<MobileApp> {
       _changingServer = false;
       if (!adopted) {
         target.logout();
-        target.dispose();
-        transport.close();
+        _disposeConnection(target, transport);
       }
       if (mounted && _api.token == null) _onSessionExpired();
     }
@@ -527,11 +537,8 @@ class _MobileAppState extends State<MobileApp> {
 
   @override
   void dispose() {
-    _api.onSessionExpired = null;
     _music.dispose();
-    _api.dispose();
-    if (!identical(_api, widget.api)) widget.api?.dispose();
-    _lan.close();
+    _disposeConnection(_api, _lan);
     _server.dispose();
     _user.dispose();
     _password.dispose();

@@ -12,6 +12,13 @@ class MobilePlaybackPresentation {
   bool _closed = false;
   Future<void> _work = Future<void>.value();
 
+  bool isFullscreen(FlutterView? view) {
+    if (!_entered || _closed || view == null) return false;
+    // Requesting immersive landscape does not guarantee a full-sized window.
+    final size = view.physicalSize;
+    return !size.isEmpty && size == view.display.size;
+  }
+
   Future<void> prepareEntrance(
     FlutterView view, {
     required bool Function() current,

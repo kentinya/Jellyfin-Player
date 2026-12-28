@@ -133,8 +133,8 @@ internal class HdrDialogueLayer(
             width, bottom - top, Bitmap.Config.RGBA_F16, true,
             ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB),
         )
-        val bytes = ByteBuffer.allocate(staging.byteCount).order(ByteOrder.nativeOrder())
         try {
+            val bytes = ByteBuffer.allocate(staging.byteCount).order(ByteOrder.nativeOrder())
             for (y in top until bottom) {
                 bytes.position((y - top) * staging.rowBytes)
                 for (x in 0 until width) {
@@ -145,27 +145,31 @@ internal class HdrDialogueLayer(
             bytes.rewind()
             staging.copyPixelsFromBuffer(bytes)
             val gpu = staging.copy(Bitmap.Config.HARDWARE, false) ?: return false
+            var hardwareBuffer: HardwareBuffer? = null
             try {
-                val buffer = gpu.hardwareBuffer
-                buffer.use {
-                    if (buffer.format != HardwareBuffer.RGBA_FP16) return false
-                    val current = layer ?: SurfaceControl.Builder()
-                        .setName("Cinema HDR dialogue").setParent(parent)
-                        .setOpaque(false).setHidden(true).build().also { layer = it }
-                    val sx = video.width.toFloat() / width
-                    val sy = video.height.toFloat() / height
-                    SurfaceControl.Transaction().use {
-                        it.setLayer(current, 1)
-                            .setPosition(current, 0f, top * sy)
-                            .setScale(current, sx, sy)
-                            .setDataSpace(current, DataSpace.DATASPACE_BT2020_PQ)
-                            .setBuffer(current, buffer)
-                            .setVisibility(current, true)
-                            .apply()
-                    }
+                val buffer = gpu.hardwareBuffer.also { hardwareBuffer = it }
+                if (buffer.format != HardwareBuffer.RGBA_FP16) return false
+                val current = layer ?: SurfaceControl.Builder()
+                    .setName("Cinema HDR dialogue").setParent(parent)
+                    .setOpaque(false).setHidden(true).build().also { layer = it }
+                val sx = video.width.toFloat() / width
+                val sy = video.height.toFloat() / height
+                SurfaceControl.Transaction().use {
+                    it.setLayer(current, 1)
+                        .setPosition(current, 0f, top * sy)
+                        .setScale(current, sx, sy)
+                        .setDataSpace(current, DataSpace.DATASPACE_BT2020_PQ)
+                        .setBuffer(current, buffer)
+                        .setVisibility(current, true)
+                        .apply()
                 }
             } finally {
-                gpu.recycle()
+                // Keep the buffer open until the hardware bitmap is recycled.
+                try {
+                    gpu.recycle()
+                } finally {
+                    hardwareBuffer?.close()
+                }
             }
             dialogue.alpha = 0f
             return true

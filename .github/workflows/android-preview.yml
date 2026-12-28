@@ -72,12 +72,16 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          pubspec_version="$(sed -nE 's/^version: ([^+ ]+)\+([0-9]+)$/\1/p' pubspec.yaml)"
+          pubspec="$(sed -n 's/^version: //p' pubspec.yaml)"
+          [[ "$pubspec" =~ ^([^+[:space:]]+)\+([0-9]+)$ ]] || { echo 'Expected version: MAJOR.MINOR.PATCH+VERSION_CODE in mobile/pubspec.yaml' >&2; exit 1; }
+          pubspec_version="${BASH_REMATCH[1]}"
+          pubspec_code="${BASH_REMATCH[2]}"
           tag="${RELEASE_TAG:-v$pubspec_version}"
           [[ "$tag" =~ ^v([1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || { echo 'Expected vMAJOR.MINOR.PATCH' >&2; exit 1; }
           version="${tag#v}"
           code=$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
-          test "$pubspec_version" = "$version"
+          [[ "$pubspec_version" == "$version" ]] || { echo "Android version $pubspec_version does not match $tag" >&2; exit 1; }
+          [[ "$pubspec_code" == "$code" ]] || { echo "Android versionCode $pubspec_code does not match $code for $tag" >&2; exit 1; }
           mode=debug
           suffix=-preview
           if [[ -n "$RELEASE_TAG" || "$RUN_DISPOSABLE_SIGNING" == true || "$RUN_PRODUCTION_SIGNING_SMOKE" == true ]]; then

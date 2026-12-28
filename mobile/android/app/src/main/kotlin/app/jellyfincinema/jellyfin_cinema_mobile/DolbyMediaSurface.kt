@@ -418,9 +418,9 @@ private class DolbyMediaSurface(
         if (Build.VERSION.SDK_INT >= 34) hdrDialogueLayer?.schedule()
     }
 
-    private var prepared = false
-    private var disposed = false
-    private var firstFrame = false
+    @Volatile private var prepared = false
+    @Volatile private var disposed = false
+    @Volatile private var firstFrame = false
     // Frame metadata arrives on Media3's playback thread, not the UI thread.
     @Volatile private var frameOutputTransfer: Int? = null
     @Volatile private var frameOutputStandard: Int? = null

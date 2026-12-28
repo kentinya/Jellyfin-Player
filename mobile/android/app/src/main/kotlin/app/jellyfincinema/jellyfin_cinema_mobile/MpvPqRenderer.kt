@@ -29,7 +29,7 @@ internal class MpvPqRenderer(
     private val thread = HandlerThread("CinemaMpvPq").apply { start() }
     private val worker = Handler(thread.looper)
     private val closing = AtomicBoolean(false)
-    private var closeResult: Result<Unit>? = null
+    @Volatile private var closeResult: Result<Unit>? = null
     private val afterClose = mutableListOf<(Result<Unit>) -> Unit>()
     private var egl = EGL14.EGL_NO_DISPLAY
     private var gl = EGL14.EGL_NO_CONTEXT
@@ -61,7 +61,7 @@ internal class MpvPqRenderer(
     }
     private val frameWatchdog = object : Runnable {
         override fun run() {
-            if (closing.get()) return
+            if (closing.get() || choreographer == null) return
             val silenceMs = SystemClock.uptimeMillis() - lastVsyncAtMs
             if (silenceMs >= FRAME_WATCHDOG_INTERVAL_MS) {
                 if (!usingWatchdog) {

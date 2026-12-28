@@ -25,7 +25,8 @@ constexpr uint64_t kNewFrame = 1;
 constexpr uint64_t kFramePresent = 1, kFrameRedraw = 1 << 1, kFrameBlockVsync = 1 << 3;
 constexpr int kNoEvent = 0, kStartFile = 6, kEndFile = 7, kFileLoaded = 8;
 struct Api {
-    void* library = dlopen("libmpv.so", RTLD_NOW | RTLD_LOCAL);
+    // Fail closed rather than load another copy for a handle owned by media_kit.
+    void* library = dlopen("libmpv.so", RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
     int (*create)(mpv_render_context**, mpv_handle*, RenderParam*) = load<decltype(create)>("mpv_render_context_create");
     uint64_t (*update)(mpv_render_context*) = load<decltype(update)>("mpv_render_context_update");
     int (*getInfo)(mpv_render_context*, RenderParam) = load<decltype(getInfo)>("mpv_render_context_get_info");

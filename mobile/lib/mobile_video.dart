@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show FlutterView;
 
 // ignore: deprecated_member_use
 import 'package:flutter/foundation.dart';
@@ -143,6 +144,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _canUseTools &&
       _hasShownInitialPicture &&
       !_background &&
+      _presentation.isFullscreen(_playbackView) &&
       (_pip?.fullSizeVisible ?? true) &&
       (_pipPlaying ||
           (_playback.requestedPlaying &&
@@ -517,6 +519,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   @override
   void didChangeMetrics() {
+    _syncRefreshRate();
     if (_picture?.alignsTexture != true) return;
     _pictureExtentDebounce?.cancel();
     _pictureExtentDebounce = Timer(const Duration(milliseconds: 300), () {
@@ -552,6 +555,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
 
   late final _presentation =
       widget.presentation ?? MobilePlaybackPresentation();
+  FlutterView? _playbackView;
   Future<void>? _entrance;
 
   late final _subtitles = MobileSubtitleSelection(
@@ -863,11 +867,13 @@ class _MobileVideoPageState extends State<MobileVideoPage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final view = View.of(context);
+    _playbackView = view;
     if (_entrance != null) return;
     _entrance = widget.hdr10Trial
         ? WidgetsBinding.instance.endOfFrame
         : _presentation.prepareEntrance(
-            View.of(context),
+            view,
             current: () => mounted && !_leaving && !_disposeStarted,
           );
     unawaited(_open());
@@ -1938,6 +1944,7 @@ class _MobileVideoPageState extends State<MobileVideoPage>
       _report.begin(plan,
           position: _position, paused: false, playMethod: _reportMethod);
     }
+    _heartbeat?.cancel();
     _heartbeat = PlaybackReporter.heartbeat(() async {
       if (!_retrying) {
         _report.progress(position: _position, paused: _pausedForReport);

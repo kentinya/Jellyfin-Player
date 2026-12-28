@@ -70,6 +70,27 @@ void main() {
     expect(orientations().last, isEmpty);
   });
 
+  testWidgets('fullscreen requires an active presentation and a full display',
+      (tester) async {
+    stub();
+    const display = Size(2560, 1600);
+    tester.view.display.size = display;
+    tester.view.physicalSize = display;
+    addTearDown(tester.view.reset);
+    final presentation = MobilePlaybackPresentation();
+    expect(presentation.isFullscreen(tester.view), isFalse);
+
+    await presentation.enter();
+    expect(presentation.isFullscreen(tester.view), isTrue);
+    tester.view.physicalSize = const Size(1280, 1600);
+    expect(presentation.isFullscreen(tester.view), isFalse);
+    tester.view.physicalSize = display;
+    expect(presentation.isFullscreen(tester.view), isTrue);
+
+    await presentation.release();
+    expect(presentation.isFullscreen(tester.view), isFalse);
+  });
+
   testWidgets('phone paints its cover and waits for rotation before startup',
       (tester) async {
     stub();

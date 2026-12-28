@@ -11,9 +11,87 @@ import 'package:jellyfin_universal_player/cinema_home_atmosphere.dart';
 import 'package:jellyfin_universal_player/desktop_server_avatar.dart';
 import 'package:jellyfin_universal_player/jellyfin_api.dart';
 import 'package:jellyfin_universal_player/library_page.dart';
+import 'package:jellyfin_universal_player/server_sessions.dart';
 import 'package:jellyfin_universal_player/session_store.dart';
 
+class _CloseTrackingClient extends MockClient {
+  _CloseTrackingClient(super.fn);
+
+  int closeCalls = 0;
+
+  @override
+  void close() {
+    closeCalls++;
+    super.close();
+  }
+}
+
 void main() {
+  for (final switchServer in [false, true]) {
+    testWidgets(
+        'desktop leaves the injected client open on unmount '
+        '${switchServer ? 'after switching servers' : 'without switching'}',
+        (tester) async {
+      const first = SavedSession(
+        serverUrl: 'https://first.test/jf',
+        userId: 'first-user',
+        username: 'First account',
+        token: 'first-token',
+        serverName: 'First server',
+      );
+      const second = SavedSession(
+        serverUrl: 'https://second.test/jf',
+        userId: 'second-user',
+        username: 'Second account',
+        token: 'second-token',
+        serverName: 'Second server',
+      );
+      FlutterSecureStorage.setMockInitialValues({});
+      const store = SecureSessionStore();
+      await store.saveServers(SavedServers([first, second], first.serverUrl));
+      final client = _CloseTrackingClient((request) async {
+        if (request.url.path.endsWith('/Images/Primary')) {
+          return http.Response('', 404);
+        }
+        return http.Response('{"Items":[],"TotalRecordCount":0}', 200);
+      });
+      final api = JellyfinApi(client: client);
+      addTearDown(api.dispose);
+      await tester.binding.setSurfaceSize(const Size(1100, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MaterialApp(
+        home: LibraryPage(
+          api: api,
+          sessionStore: store,
+          openMediaDetails: (_, __) => const SizedBox.shrink(),
+          openVideo: (_, __) => const SizedBox.shrink(),
+          playMusic: (_, __, ___) {},
+          stopMusic: () async {},
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(api.token, first.token);
+      expect(api.onSessionExpired, isNotNull);
+
+      if (switchServer) {
+        await tester.tap(find.byTooltip('切换 Jellyfin 服务器 · First server'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Second server'));
+        await tester.pumpAndSettle();
+        expect((await store.load())?.serverUrl, second.serverUrl);
+        expect(api.token, isNull);
+        expect(client.closeCalls, 0);
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(api.onSessionExpired, isNull);
+      expect(client.closeCalls, 0);
+      if (switchServer) first.restoreOn(api);
+      expect(await api.fetchLibraries(), isEmpty);
+    });
+  }
+
   testWidgets('desktop adds a server, isolates content and remembers selection',
       (tester) async {
     FlutterSecureStorage.setMockInitialValues({

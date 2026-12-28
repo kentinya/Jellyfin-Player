@@ -49,6 +49,9 @@ class LibraryPage extends StatefulWidget {
   final LibraryRoute? openHomeDetails;
   final LibraryMusicAction playMusic;
   final Future<void> Function() stopMusic;
+
+  /// Optional caller-owned API for this widget's lifetime. Keep its HTTP
+  /// client open while mounted, including after switching servers.
   final JellyfinApi? api;
   final SessionStore sessionStore;
   @override
@@ -57,7 +60,9 @@ class LibraryPage extends StatefulWidget {
 
 class _LibraryPageState extends State<LibraryPage>
     with SingleTickerProviderStateMixin {
-  late final _initialApi = widget.api ?? JellyfinApi();
+  late final _injectedApi = widget.api;
+  // Sessions created during a server switch share this API's HTTP client.
+  late final _initialApi = _injectedApi ?? JellyfinApi();
   late JellyfinApi api = _initialApi;
   late final _servers = ServerSessions(widget.sessionStore);
   var _homeCache = ScreenLibraryHomeCache();
@@ -105,7 +110,7 @@ class _LibraryPageState extends State<LibraryPage>
   Future<void> _ensureDeviceIdentity() async {
     if (_deviceIdentityReady) return;
     final store = widget.sessionStore;
-    if (widget.api == null && store is SecureSessionStore) {
+    if (_injectedApi == null && store is SecureSessionStore) {
       api.useStoredDeviceId(await store.loadOrCreateDeviceId());
     }
     _deviceIdentityReady = true;
@@ -232,7 +237,7 @@ class _LibraryPageState extends State<LibraryPage>
   void dispose() {
     api.onSessionExpired = null;
     if (!identical(api, _initialApi)) api.dispose();
-    _initialApi.dispose();
+    if (_injectedApi == null) _initialApi.dispose();
     server.dispose();
     username.dispose();
     password.dispose();
